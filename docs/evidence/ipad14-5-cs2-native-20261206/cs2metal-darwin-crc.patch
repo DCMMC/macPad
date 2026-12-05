@@ -1,0 +1,41 @@
+diff --git a/native/fex/frontend.cpp b/native/fex/frontend.cpp
+index 53ec0a8..8f52b5b 100644
+--- a/native/fex/frontend.cpp
++++ b/native/fex/frontend.cpp
+@@ -37,6 +37,7 @@
+ #include <FEXCore/Utils/LogManager.h>
+ #include <FEXCore/Utils/Threads.h>
+
++#include <cerrno>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -151,10 +152,17 @@ fextl::unique_ptr<FEXCore::Threads::Thread> create_host_thread(FEXCore::Threads:
+     return fextl::make_unique<HostThread>(func, arg, flags);
+ }
+
+-bool feat(const char *name) {
++bool feat(const char *name, const char *legacy_name = nullptr) {
+     int v = 0;
+     size_t n = sizeof v;
+-    return sysctlbyname(name, &v, &n, nullptr, 0) == 0 && v;
++    if (sysctlbyname(name, &v, &n, nullptr, 0) == 0) {
++        return v != 0;
++    }
++    if (errno != ENOENT || !legacy_name) {
++        return false;
++    }
++    n = sizeof v;
++    return sysctlbyname(legacy_name, &v, &n, nullptr, 0) == 0 && v != 0;
+ }
+
+ FEXCore::HostFeatures host_features() {
+@@ -162,7 +170,7 @@ FEXCore::HostFeatures host_features() {
+     hf.DCacheLineLog2 = 4;
+     hf.SupportsCacheMaintenanceOps = true;
+     hf.SupportsAES = feat("hw.optional.arm.FEAT_AES");
+-    hf.SupportsCRC = feat("hw.optional.arm.FEAT_CRC32");
++    hf.SupportsCRC = feat("hw.optional.arm.FEAT_CRC32", "hw.optional.armv8_crc32");
+     hf.SupportsSHA = feat("hw.optional.arm.FEAT_SHA1") && feat("hw.optional.arm.FEAT_SHA256");
+     hf.SupportsAtomics = feat("hw.optional.arm.FEAT_LSE");
+     hf.SupportsAFP = feat("hw.optional.arm.FEAT_AFP");

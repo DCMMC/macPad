@@ -84,6 +84,10 @@ packages. A source-level Ventura/iPadOS port remains untested.
 
 ## Acceptance status
 
+The [native host follow-up](ipad14-5-cs2-native-20261206/README.md) records an
+on-device x86-64 ELF pass, execution of Valve's Linux launcher, and the
+separate Metal shader and full-depot installation blockers.
+
 The MacPad session did not start CS2. No frame, input delivery, or
 in-match timing was measured. This investigation left the Steam library and
 device runtime in place. A future local compatibility port needs a stable
