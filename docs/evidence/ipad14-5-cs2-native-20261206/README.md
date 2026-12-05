@@ -267,6 +267,29 @@ The subsequent canonical `cs2metal shims` command generated the SDL,
 Vulkan and Steam bridges with 1,302, seven and 41 exported functions,
 respectively, against the downloaded Linux build and installed Steam.
 
+### Guest SDL window creation
+
+The x86-64 Linux [SDL guest probe](sdl_guest_probe.c) with its
+[ELF entry point](sdl_guest_start.S) used the generated SDL shim to
+initialize video and create an AppKit-backed window through the bundled
+host SDL. The plain
+400×240 window succeeded. The same probe with `SDL_WINDOW_VULKAN` initially
+returned `SDL_CreateWindow: Failed to load Vulkan Portability library`.
+The bundled SDL's executable contains the `SDL_VULKAN_LIBRARY` setting.
+Setting it to the same absolute loader path as `CS2METAL_VULKAN_LOADER`
+allowed SDL's internal Vulkan load to complete in the same process.
+
+```text
+SDL guest status=42
+cs2metal: SDL bridge bound 1270 of 1302 functions
+SDL_WINDOW ready 400x240
+```
+
+Runtime-confirmed in `sdl-guest-probe-vulkan-explicit.log`. The probe
+verified the requested drawable size and pumped SDL events briefly before
+destroying the window. The game can still exercise missing SDL functions,
+dynamic renderer shaders and separate input paths.
+
 Thermal samples during bounded probes showed nominal thermal state. The
 samples during direct downloads and in the native Vulkan control were
 29.79 °C and 29.19 °C respectively. No game frame, gameplay input or
