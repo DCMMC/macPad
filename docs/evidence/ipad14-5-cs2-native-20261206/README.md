@@ -65,7 +65,16 @@ The [source change](cs2metal-darwin-crc.patch) consults the older key only when
 the newer key does not exist. The [updated ELF probe](elf_probe.S) checks the
 reported CPUID bit, executes an x86 CRC32C instruction, and checks the
 independently computed result `0x09c50b11`. The rebuilt host ran this probe
-on the development Mac and returned 42.
+on the development Mac and the target iPad, returning 42 on both. The
+target's official CS2 executable then advanced past the CPU check and
+produced the following expected error for the staged executable-only control:
+
+```text
+Launcher Error: Failed to load tier0
+```
+
+Its preceding dynamic-loader error was `libtier0.so` missing from the
+probe directory. The production Steam library was not used by this run.
 
 ## Vulkan and Metal
 
@@ -91,8 +100,24 @@ The reconstructed command source was 27,930 bytes, SHA-256
 `0bf3563aa019c5399a27b088971028e3698c0ec185f7295dcd8e41011ea562de`.
 The same library-format error occurred for that source and a minimal kernel
 at Metal language versions 2.3, 2.4 and 3.0. The compiler separately rejected
-language versions 3.1 and 3.2 as unknown. A compiler request/reply capture is
-needed to establish the target format for these particular source requests.
+language versions 3.1 and 3.2 as unknown.
+
+Runtime-confirmed by compiler worker 62981. The kind-0xd requests for both
+sources reached the service with a macOS Metal language setting but only a
+working-directory option under the private probe directory. For example,
+the minimal Metal 2.3 request's argument string was:
+
+```text
+-ffast-math -std=macos-metal2.3 --driver-mode=metal -x metal -working-directory "<private probe directory>"
+```
+
+The six successful compilation replies all contained an iOS archive header
+`4d544c42010002000700008210000000` and target `air64-apple-ios16.0.0`.
+The two source request sizes were 251 and 28,063 bytes when using the
+`macos-metal2.x` token. The compatibility adapter's ordinary source route
+requires a chroot module-cache argument, which was absent in these requests.
+The observed compiler outputs locate the mismatch before Vulkan submission.
+The session cleared its compiler diagnostics marker at the end of capture.
 
 ## Alternative Wine route and depot access
 
@@ -110,6 +135,8 @@ Windows PE entry and x64 FEX through Wine remain unverified.
 
 Valve's universal SteamCMD was obtained through its public package manifest.
 The ARM64 client ran and rejected the staging filesystem as case-sensitive.
+An isolated case-insensitive APFS sparse-image attach was attempted through
+the chroot's hdiutil and returned `Device not configured`. It produced no mount.
 The standalone ARM64 DepotDownloader got as far as creating its SteamKit
 client on the iPad, where .NET failed with an access violation. On the
 development Mac the same release acquired the official Linux depot manifest
