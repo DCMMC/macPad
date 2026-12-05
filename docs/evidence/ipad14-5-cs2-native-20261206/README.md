@@ -119,6 +119,73 @@ requires a chroot module-cache argument, which was absent in these requests.
 The observed compiler outputs locate the mismatch before Vulkan submission.
 The session cleared its compiler diagnostics marker at the end of capture.
 
+### Catalyst compute and Vulkan readback
+
+The same captured kernel was loaded in three forms on the M2 iPad. Its
+original iOS archive failed the Ventura library-format check. Repacking it
+for `air64-apple-macosx13.0.0` admitted one function, but native AGX refused
+the pipeline with `Target OS is incompatible.` The executable Catalyst
+archive rebuilt for `air64-apple-ios16.0.0-macabi` satisfied both layers:
+
+```text
+AGX pipeline=created error=
+AGX completion=4 readback=42 error=
+```
+
+The [Metal readback probe](metal_readback.m) dispatches the captured kernel
+with one thread and checks the shared result after command-buffer completion.
+The captured minimal iOS MTLB SHA-256 was
+`c22389049f4c8c9c2f60f681fc8808cdbade56601008cd5de3cbef6f5a1e73c2`.
+The Catalyst conversion SHA-256 was
+`f44a4521c4b5def520c1330a848a7415a8ed1ea19692d3fc15e897d4bcf11ef0`.
+
+The [Vulkan readback probe](vk_clear.c) then passed through the same released
+Vulkan loader and MoltenVK. The [process-local replay](mvk_command_replay.m)
+loads a Catalyst archive only for the byte-equal captured command source,
+preserves the Metal method's retained return convention and forwards every
+other request to the original method. The archive was rebuilt from the real
+iPad compiler reply with all 30 AIR functions preserved. The iOS input and
+Catalyst output SHA-256 values were
+`9b6bf9d5b53e3eb0db4677d570d9af5ba6de368ad8ba9f30adaa583430447e10` and
+`3ed65256ff5a8db78fa0d67912aae63392c489f6c86ef9eab71c5892099068b3`.
+
+```text
+MoltenVK command source replay: bytes=27930 functions=30 result=loaded
+device=Apple M1 vendor=0x106b
+vulkan buffer readback matched=1024/1024 value=0x42abf120
+thermal-state=nominal raw=0 low-power=no battery-temp-centic=2919 virtual-temp-centic=2919 effective-temp-centic=2919 uptime=53744.563
+```
+
+Runtime-confirmed in `vulkan-clear-macabi-owned.log`. This exercises real
+Vulkan command submission and native GPU execution. Dynamic MSL generated
+from the game's shaders, image rendering, presentation, and gameplay input
+still require their own witnesses.
+
+### Source-to-Vulkan path without replay
+
+The same Metal 3.0 source probe succeeded with the existing process-scoped
+`MACWS_SYNTHETIC_MOBILE_USER=1` setting on uid 501. The source options now
+carried the active MacPad `/var/folders/zz/macws_uid501` compiler cache path.
+Compiler worker 67834 recorded the 28,130-byte MoltenVK request with
+`cacheOffset=28056 adapted=1 cacheAdapter=1`. The unmodified compiler
+reply `reply-67834-002-139995-cbf7dd92f1b6949e.bin` contained
+`cmdFillBuffer31001.643.5air64-apple-ios19.0.0-macabi`. The MSL 2.3 and 2.4
+controls still failed opening their separate module-cache output paths.
+
+The original Vulkan probe was then rerun with the uid-501 setting and
+stock MoltenVK source compilation, without the archive-replay code or a
+compiler diagnostics marker. `vulkan-clear-synthetic-user.log` again
+reported `vulkan buffer readback matched=1024/1024 value=0x42abf120`.
+No change to MacPad's production compiler service was needed for this test.
+
+To repeat either staged conversion, use `misc/repack_metallib_macabi.py`
+with LLVM 15 and `--container-target macabi --target-triple
+air64-apple-ios16.0.0-macabi --target-major 16 --target-minor 0`. The replay
+sources are compiled with the Ventura SDK and `-mmacosx-version-min=13.0`.
+For the Vulkan probe compile `vk_clear.c` with the Vulkan 1.4 headers and
+`-Dmain=RunVulkanTrial`, and link its object with the Objective-C replay
+under ARC and Foundation/Metal.
+
 ## Alternative Wine route and depot access
 
 The Irz-Z Wine v0.1.0 Darwin library failed to load
@@ -144,9 +211,66 @@ and successfully fetched the selected executable. The full installation
 requires the platform depot, shared content depots and Steam Linux Runtime
 libraries.
 
+### Direct Steam CDN download on the iPad
+
+The experimental downloader was built on the iPad from
+[fresh-steamer](https://github.com/itchio/fresh-steamer) revision
+`384b262158c8424e74f2ff4888b66effdd9272b2`, with anonymous login to the
+public depots and per-endpoint connection retries. The Go 1.26.11 ARM64
+toolchain and module archives were fetched by the iPad. The pinned module
+checksums were retained. The available iOS installer and the previous
+Steam library were left untouched.
+
+Runtime-confirmed in `device-manifest-go.log`: the MacPad process timed out
+in the HTTPS handshake for the Steam connection-manager list. Native iOS
+curl also timed out on this API in a separate trial, while the Steam
+content servers and Valve's runtime mirror remained reachable. The
+development Mac obtained public depot manifests through Steam, and the
+iPad ran a private cache reader that requested the actual game chunks
+directly from the Steam CDN and checked each chunk's SHA-1 and checksum
+before committing it to the download journal.
+
+```text
+cached depot 2347773 manifest 4380993310429599899
+81/81 files, 100.0%
+done, 0 bytes skipped as unchanged, 0 bytes reused from old files
+```
+
+The three public manifests together reported 71,088,487,146 uncompressed
+bytes (about 66.2 GiB). The 305,704,048-byte Valve Steam Linux Runtime
+archive also downloaded directly to the iPad, matched SHA-256
+`12bbd6bbeab9749e6f147848cc7b7d745c308fa80d1a8835ca134ac4dcefb6d0`,
+and supplied all 25 required runtime libraries.
+Shared depot `2347774` also completed, at 12 of 12 files. The iPad
+retrieved the much larger `2347770` manifest itself using a short-lived
+request code obtained from Steam through the anonymous public session.
+The downloader saved a resumable journal while that depot was in flight.
+
+The CS2 ELF and `libtier0.so` from that device download matched the
+manifest SHA-1 values independently. Runtime-confirmed in
+`cs2-full-linux-depot-launch.log` with the same rebuilt ARM64 host:
+
+```text
+Loaded <game bin>/libengine2.so, got 0x280027b90
+Loaded <game bin>/libvconcomm.so, got 0x28006c5e0
+Loaded <game bin>/libtier0.so, got 0x280012490
+Loaded libSDL3.so.0, got (nil)
+Error: FATAL ERROR: Application unable to load gameinfo.gi file from directory "csgo"
+Can't read 'csgo/gameinfo.gi'
+cs2metal: fatal signal 11 in guest code, address 0
+```
+
+The paths are abbreviated. This was a raw ELF launch with the Linux
+program depot alone. The shared content depot was still missing and the
+upstream full-install launcher had not yet constructed its SDL shims.
+The subsequent canonical `cs2metal shims` command generated the SDL,
+Vulkan and Steam bridges with 1,302, seven and 41 exported functions,
+respectively, against the downloaded Linux build and installed Steam.
+
 Thermal samples during bounded probes showed nominal thermal state. The
-latest sample during the official launcher and Metal-source controls was
-29.50 °C. No game frame, gameplay input or performance result was recorded.
+samples during direct downloads and in the native Vulkan control were
+29.79 °C and 29.19 °C respectively. No game frame, gameplay input or
+performance result was recorded.
 
 ## Reproduce the host build
 
