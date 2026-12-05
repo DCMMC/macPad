@@ -290,6 +290,24 @@ verified the requested drawable size and pumped SDL events briefly before
 destroying the window. The game can still exercise missing SDL functions,
 dynamic renderer shaders and separate input paths.
 
+The separate [Vulkan presentation guest](sdl_vulkan_guest.c) used
+`SDL_CreateWindowWithProperties`, the same bridge entry as the game.
+Runtime-confirmed in `sdl-vulkan-guest-v4.log`:
+
+```text
+cs2metal: vkCreateSwapchainKHR returned 0 (call 1)
+cs2metal: swapchain made: window 400x240 points, 400x240 pixels, layer drawable 400x240 gravity resize filters nearest/nearest
+cs2metal: vkAcquireNextImageKHR returned 0 (call 1)
+cs2metal: vkQueueSubmit returned 0 (call 1)
+cs2metal: vkQueuePresentKHR returned 0 (call 1)
+cs2metal: vkQueueWaitIdle returned 0 (call 1)
+SDL_VULKAN presented 400x240 image=0
+```
+
+This probe draws a known color with the real Vulkan guest bridge and
+records Vulkan presentation success. It does not verify the final MacPad
+drawable visible in iPadOS, the game's own rendering, or physical input.
+
 Thermal samples during bounded probes showed nominal thermal state. The
 samples during direct downloads and in the native Vulkan control were
 29.79 °C and 29.19 °C respectively. No game frame, gameplay input or
