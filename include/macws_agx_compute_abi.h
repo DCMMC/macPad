@@ -18,12 +18,20 @@ static inline uint32_t MacWSAGXRead32(const void *bytes, size_t offset) {
 // shader payload and synchronization state are deliberately never rewritten.
 // Caller must first validate the complete segment list, then propagate the
 // returned shrink to every affected range and the storage current pointer.
-static inline int MacWSAGXIsTrailerlessCompute(const void *bytes, size_t size) {
+static inline int MacWSAGXIsTrailerlessComputeWithOpcodeZero(
+        const void *bytes, size_t size, int allow_opcode_zero) {
     if (!bytes || size != 0x1f0) return 0;
     const unsigned char *record = bytes;
+    const uint32_t opcode = MacWSAGXRead32(record, 8);
+    // The M2 CS2Metal trace retained this exact trailerless topology at
+    // submit 2, which completed with 0x103. The process-scoped control
+    // admitted it and reached Vulkan presentation with opcode untouched.
+    const int observed_opcode_zero = allow_opcode_zero && opcode == 0 &&
+        MacWSAGXRead32(record, 0x120) == 5 &&
+        MacWSAGXRead32(record, 0x128) == 1;
     if (MacWSAGXRead32(record, 0) != 0x10000 ||
         MacWSAGXRead32(record, 4) != size ||
-        MacWSAGXRead32(record, 8) != 4 ||
+        (opcode != 4 && !observed_opcode_zero) ||
         MacWSAGXRead32(record, 0x24) != 0 ||
         MacWSAGXRead32(record, 0x28) != 0x1e8 ||
         MacWSAGXRead32(record, 0x2c) != 0x1b8 ||
@@ -35,6 +43,10 @@ static inline int MacWSAGXIsTrailerlessCompute(const void *bytes, size_t size) {
     for (size_t i = 0x1e0; i < 0x1ec; i++)
         if (record[i] != 0xff) return 0;
     return 1;
+}
+
+static inline int MacWSAGXIsTrailerlessCompute(const void *bytes, size_t size) {
+    return MacWSAGXIsTrailerlessComputeWithOpcodeZero(bytes, size, 0);
 }
 
 // Runtime-paired on the same device/build, 2026-09-13, using the public

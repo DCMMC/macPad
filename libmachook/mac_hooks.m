@@ -20634,7 +20634,8 @@ static unsigned macws_translate_agx_segment_list_records(
         *(uint32_t *)(commands + 0x30) == 0x30 &&
         *(uint32_t *)(commands + 0x34) == 2;
     BOOL direct_trailerless_compute = direct_list && count == 1 &&
-        MacWSAGXIsTrailerlessCompute(commands, total);
+        MacWSAGXIsTrailerlessComputeWithOpcodeZero(
+            commands, total, macws_agx_opcode_zero_compat_enabled());
     BOOL direct_mode2_resource_compute = direct_list && count == 1 &&
         MacWSAGXIsMode2ComputeWithResourceTrailer(commands, total);
     // Runtime-confirmed by VS Code 1.130 Aquarium submit serial 155 on
@@ -21385,7 +21386,8 @@ static unsigned macws_translate_agx_segment_list_records(
             subtype3_all_ones_resource_family ||
             subtype3_stray_resource_compat;
         BOOL trailerless_compute = (fragmented_list || structured_compute_list) &&
-            MacWSAGXIsTrailerlessCompute(record, span);
+            MacWSAGXIsTrailerlessComputeWithOpcodeZero(
+                record, span, macws_agx_opcode_zero_compat_enabled());
         if (!subtype1_anchors && !subtype2_anchors && !subtype3_anchors &&
             !subtype3_mode2_resource_compute &&
             !subtype3_ue4_resource_anchors &&

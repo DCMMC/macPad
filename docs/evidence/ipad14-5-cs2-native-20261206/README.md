@@ -304,14 +304,127 @@ cs2metal: vkQueueWaitIdle returned 0 (call 1)
 SDL_VULKAN presented 400x240 image=0
 ```
 
-This probe draws a known color with the real Vulkan guest bridge and
-records Vulkan presentation success. It does not verify the final MacPad
-drawable visible in iPadOS, the game's own rendering, or physical input.
+The fullscreen MacPad workspace showed the entire green client area inside
+the titled `MacPad Vulkan presentation control` window. The separate Host
+capture was runtime-confirmed in `MacWSHost.log`:
+
+```text
+1796501909.882 rendered-drawable-snapshot written=YES bytes=11690968 size=2732x2048 pixel-format=80 status=4
+```
+
+The recovered 1280×960 JPEG decoded through its end marker and displayed
+the expected green rectangle. This verifies the actual Host drawable for
+the probe. The game's own rendering and physical input require separate
+acceptance.
 
 Thermal samples during bounded probes showed nominal thermal state. The
-samples during direct downloads and in the native Vulkan control were
-29.79 °C and 29.19 °C respectively. No game frame, gameplay input or
-performance result was recorded.
+samples during early direct downloads and in the native Vulkan control
+were 29.79 °C and 29.19 °C, respectively.
+
+### Full installation and the first real graphics failure
+
+After depot `2347770` returned `3035/3035 files, 100.0%`, the CS2Metal
+installation baseline recorded 3,128 files and 71.1 GB in 21 seconds.
+The iPad's thermal reader reported 35.50 °C and nominal state at the end
+of hashing. The full launcher verified the baseline, created the real
+game's SDL window and Vulkan swapchain, and acquired an image. The normal
+local practice launch then lost the GPU device. Runtime-confirmed in
+`cs2-offline-first.log`:
+
+```text
+cs2metal: vkCreateSwapchainKHR returned 0 (call 1)
+cs2metal: vkAcquireNextImageKHR returned 0 (call 1)
+[mvk-error] VK_ERROR_OUT_OF_DEVICE_MEMORY: Lost VkDevice after MTLCommandBuffer "vkQueueSubmit MTLCommandBuffer on Queue 0-0" execution failed (code 1): Internal Error (00000103:Internal Error)
+cs2metal: vkAcquireNextImageKHR returned -4 (call 2)
+```
+
+The same Metal error reproduced with asynchronous pipelines disabled.
+The command-buffer observer in `cs2-offline-agx.log` matched submit serial
+2 to `MTLCommandBufferErrorDomain`, code 1, detail `00000103`.
+The 1,344-byte command stream and 424-byte segment list had one translated
+subtype-3 range at `0..0x338`, one unchanged range at `0x338..0x528`, and
+the trailing type-5 signal. Their SHA-256 values, respectively, were
+`722cad0faf7fbdc6b554ac9bb546df662435a9d0fe6e230d716c7e7fd3f5d84d`
+and `0fab96263863f0b3da6fc9438227bbce67bdd05bf9fc8ec4a33d4ce7d7b6b0f1`.
+
+The untouched range was a `0x1f0`-byte trailerless compute record with
+opcode zero, core `0x1e8/0x1b8`, topology words `5/1`, zero bytes
+`[0x1c8,0x1e0)`, and the three all-ones words at `0x1e0`.
+The installed trailerless compute adapter admits opcode `4`; preserving
+the opcode-zero record explains why only one of the two ranges was
+translated. Whether this alone explains the hardware error requires a
+scoped A/B run.
+
+Three iOS-native controls on the same iPad used `AGXG14GDevice` and
+completed with `status=4 error=nil`: regular compute, concurrent compute
+and texture blit. Their subtype-3 cores all used `0x1d8/0x1a8` and put
+the all-ones words at `0x1d0`. These controls corroborate the narrow core
+layout adaptation. Each reference used a resource trailer and opcode `4`.
+
+An isolated arm64 libmachook rebuilt from the checked-in source admitted only
+the captured `5/1` opcode-zero trailerless topology when explicitly opted
+into the existing opcode-zero policy. At the selector-0x1a adapter it used
+the existing validated list walk and the existing `[0x1d0,0x1e0)` shrink,
+retaining the opcode, every resource entry and the signal command. The
+experimental host used its own staged loader and did not replace a shared
+dylib. `cs2-offline-kcmd-b.log` then reported
+`cs2metal: vkQueuePresentKHR returned 0 (call 1)` and loaded `libserver.so`
+and `libclient.so`. Host snapshots before and after the first presentation
+were entirely black and byte-identical. The 210-second run stopped at its
+timeout with nominal temperature, approximately 29.4 °C.
+
+The stalled process's two-second sample contained bundled SDL 3.4.16 UUID
+`5402DE31-E0AD-3DAF-9A28-1C93D25440F8`, with frames at `+0x15e160`,
+`+0x15d398`, `+0x15d7a8`, `+0x7086c`, `+0x6fa34`, and `+0x1692c8`.
+Disassembly of this exact SDL image resolves the final call at `+0x1692c4`
+to `_pthread_cond_wait`. As an audio isolation control, SDL's dummy driver
+yielded `Sound Initialization: Finish, Device Sampling Rate: 44100`, then
+the engine reported `Cannot create IPC pipe to Steam client process`.
+This driver served only to measure the audio initialization boundary.
+
+The MacPad Steam launcher started the real local Steam process. Launching
+the isolated CS2 bundle with its Steam home then passed the IPC boundary
+and reached app-730 networking and later texture allocation. The bundled
+test used the ordinary Steam session and a local `-insecure` game launch.
+`cs2-offline-steam-control.log` later aborted in
+`_mtlValidateStrideTextureParameters:1843`:
+
+```text
+IOSurface texture: bytesPerRow (3840) must be greater or equal to (7680) bytes
+```
+
+The following bounded allocation trace matched the assertion to the plain
+`MTLPixelFormatRG32Float` target. The relevant `cs2-offline-stride-control.log`
+line was:
+
+```text
+#### MTL_TEX STRIDE-DIAG #6 desc=(pf=105 type=2 w=960 h=600 d=1 mips=1 arr=1 samples=1 storage=2 usage=0x5) selected=(bpe=4 fcc=0x42475241) surface=(0x16eead9d0 id=267 w=960 h=600 bpr=3840 bpe=4 fcc=0x42475241 planes=0 alloc=2310144)
+```
+
+The compatible allocator now uses CoreVideo's `2C0f` two-component float
+layout and eight bytes per element for Metal format 105. This preserves the
+render target's original descriptor and gives the surface the stride Metal
+requires. No usable map pixels, gameplay input or physical sound had been
+accepted at this point.
+
+The corrected allocation reached local `de_dust2`. The engine logged
+`Loading map "de_dust2"`, `CL:  Connected to 'loopback:1'` and
+`CNetworkGameClient::OnSwitchLoopModeFinished( game : success )`.
+The active scene showed two distinct Host drawable screenshots: the CS2
+loading screen and the T/CT selection screen. Vulkan logged successful
+present calls at least through call 128. The highest two loading intervals
+contained 84 and 97 presents per ten-second reporting period, with
+73.8 ms and 61.4 ms median intervals. These are loading measurements.
+
+The window catalog matched the 1366×1024 `Counter-Strike 2` window to the
+bundled process and its live AppInput socket. Host probes sent Return and
+W and a pointer hover to that exact window. `SDL_PeepEvents` recorded mouse
+motion (`0x400`), but the run supplied no key-dispatch or character-movement
+acceptance. At map initialization, MoltenVK began reporting
+`VK_ERROR_INITIALIZATION_FAILED` for render and compute pipelines with
+`Compiler encountered an internal error.` The engine logged
+`vkCreateGraphicsPipelines failed after 10 retries. Giving up.` The scoped
+210-second test ended by timeout at 29.29 °C with nominal thermal state.
 
 ## Reproduce the host build
 

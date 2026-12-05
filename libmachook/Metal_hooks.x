@@ -13409,6 +13409,12 @@ static void macws_log_plain_texture_surface_layout(
             // real AGXG13GFamilyTexture.
             fmt4cc = 'l64r'; bpe = 8;
         }
+        else if (pf == MTLPixelFormatRG32Float) {
+            // The M2 CS2Metal trace allocated a 3,840-byte BGRA8 row for
+            // a 960-pixel RG32Float target. Metal requires a 7,680-byte row.
+            // CoreVideo's two-component float layout preserves both channels.
+            fmt4cc = '2C0f'; bpe = 8;
+        }
         else if (pf == 115) { fmt4cc = 'RGhA'; bpe = 8; }
         else if (pf == 125) {
             // Chromium 148 creates a 16x16 RGBA32Float Viz texture during
