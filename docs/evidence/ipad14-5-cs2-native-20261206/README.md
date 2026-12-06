@@ -525,6 +525,33 @@ the existing Stray-only rule. Record 40 retained the macOS subtype-2
 words `+0x304=0x300` and `+0x308=2`. This is a submission-side
 compatibility candidate alongside the earlier shader compile errors.
 
+The next isolated arm64 candidate used the existing anchored layout
+conversions for those observations while preserving the payload fields.
+The actual game again reached local sign-on. The callback matched a new
+error to serial 931. Its full 254,408-byte command stream held 141
+normalized vendor records and one still-macOS subtype-2 record. The
+remaining record again had `+0x304=0x300`, but now `+0x308=1`. All four
+subtype-1 records missing in the earlier trial were accounted for. The
+command error remained `00000102`, and the previously identified shader
+compile failures were still present. The unmodified shared runtime was
+used outside the isolated game.
+
+The follow-up admitted both observed `+0x308` values with all other
+subtype-2 checks unchanged. With this isolated candidate, the local
+server sign-on succeeded and the game kept presenting after the earlier
+failure point. The 1280×960 Host capture showed the Dust II Deathmatch
+loading screen. A later capture was black even though the renderer still
+reported presents. Sent Return and W records to the catalog-matched
+window, without a visible movement or key-dispatch witness.
+
+The run still failed. It contained repeated code-3 compute and render
+pipeline errors and ended with `VK_ERROR_DEVICE_LOST` after
+`00000103` and a guest signal 11. The callback for that final error had
+`submitSerial=0`; the capture supplied no matching command payload.
+Do not attribute the new error to a specific outstanding command record.
+The endpoint reported nominal thermal state at 27.69 °C. The runner
+restored the original staged hook and removed its diagnostic sentinel.
+
 ## Reproduce the host build
 
 Apply `fexcore-ventura.patch` after the AArchX port as pinned by
