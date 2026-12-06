@@ -1159,6 +1159,8 @@ Host-presented intervals with the exact game PID. The
 | Stock Low, residency and descriptor patches, detailed trace | 16.22, 26.14, 22.63, 22.00 | 14.99 |
 | Stock Low, staged baseline, pacing trace | 21.21, 27.44, 26.49, 23.87 | 19.99 |
 | Stock Low, residency and descriptor patches, pacing trace | 36.10, 37.42, 30.87, 34.89 | 23.99 |
+| Stock Low, same candidate with `FEX_MAXINST=1000` | 10.26, 29.59, 27.18, 25.87 | 8.00 |
+| Stock Low, same candidate with a 1,024-entry encoder coverage cache | 35.81, 35.55, 23.06, 21.01 | 23.99 |
 
 The pacing-only baseline in `ab800-pacing-control.ixclRZBE` pooled
 24.62 FPS over 55.65 sampled seconds. The candidate pooled 34.87 FPS,
@@ -1180,6 +1182,14 @@ The run had no IOGPU completion error and still logged render pipeline
 code 3. The best verified interval is 2.58 FPS below the community
 reference, and the pooled result is 5.13 FPS below it. Whole-match
 cadence and complete material coverage remain open.
+
+`ab800-fex-block-size.HfI0pDoK` pooled 22.75 FPS with the smaller
+translation block limit. The default block limit is 5,000. The
+extra coverage cache in `ab800-coverage-cache.ED3AvCew` pooled
+28.92 FPS and finished at 25.19 °C with nominal thermal state.
+Both experiments were slower than the retained candidate across
+the sampled windows. The normal test runner restored the original
+video settings and staged host files after each run.
 
 ## Reproduce the host build
 
