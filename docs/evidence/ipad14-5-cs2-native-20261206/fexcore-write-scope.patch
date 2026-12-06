@@ -1,0 +1,56 @@
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -872,7 +872,6 @@
+
+   auto Thread = Frame->Thread;
+   FEXCORE_PROFILE_SCOPED("CompileBlock");
+-  FEXCore::Utils::JITWriteScope WriteScope;
+   FEXCORE_PROFILE_ACCUMULATION(Thread, AccumulatedJITTime);
+
+   static_cast<ContextImpl*>(Thread->CTX)->SyscallHandler->PreCompile();
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -541,7 +541,6 @@
+ }
+
+ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEXCore::Context::ExitFunctionLinkData* Record) {
+-  FEXCore::Utils::JITWriteScope WriteScope;
+   auto Thread = Frame->Thread;
+   bool TFSet = Thread->CurrentFrame->State.flags[X86State::RFLAG_TF_RAW_LOC];
+   uintptr_t HostCode {};
+@@ -587,6 +586,7 @@
+   // be generated avoiding any false positives.
+   uintptr_t KnownCallMarkerAddr = CallerAddress - 0x8;
+   uint32_t KnownCallMarkerInst = *reinterpret_cast<uint32_t*>(KnownCallMarkerAddr);
++  FEXCore::Utils::JITWriteScope WriteScope;
+   if (ARMEmitter::Emitter::IsInt26(BranchOffset)) {
+     // Directly patch the callsite with the appropriate branch instruction.
+     uint32_t BranchInst = 0;
+@@ -855,9 +855,6 @@
+ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
+                                                    FEXCore::Core::DebugData* DebugData, bool CheckTF) {
+   FEXCORE_PROFILE_SCOPED("Arm64::CompileCode");
+-  // Before the restart point below, so a long jump back to it keeps the scope.
+-  FEXCore::Utils::JITWriteScope WriteScope;
+-
+   const auto PrevNumAllocations = Relocations.size();
+
+   this->Entry = Entry;
+@@ -1143,13 +1140,14 @@
+     CodeBegin += Delta;
+     CodeData.HostCodeOffset = CodeData.BlockBegin - CurrentCodeBuffer->GetBufferBase();
+
+-    // Copy over CodeBuffer contents
++    // The emitter writes to a non-executable temporary buffer. Only
++    // the publication copy writes the executable allocation.
++    FEXCore::Utils::JITWriteScope WriteScope;
+     memcpy(AllocatedInfo.BufferAllocationOffset, TempCodeBuffer, CodeData.Size);
++    ClearICache(CodeBegin, CodeOnlySize);
+   }
+
+   TempCodeBufferAllocator.DelayedDisownBuffer();
+-
+-  ClearICache(CodeBegin, CodeOnlySize);
+
+ #ifdef VIXL_DISASSEMBLER
+   if (Disassemble() & FEXCore::Config::Disassemble::STATS) {

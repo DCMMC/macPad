@@ -835,6 +835,65 @@ still returned code 3. The engine subsequently logged
 nominal, from 23.29 °C at launch to 24.19 °C at cleanup. There is still no
 scored gameplay interval or valid comparison with MacBook FPS.
 
+### First-person Dust II and FEX write scopes
+
+The target was Steam App ID `730`, using Valve's Linux
+`game/bin/linuxsteamrt64/cs2`. The local practice launch selected Dust II
+with `+game_type 0 +game_mode 0 +map de_dust2`.
+
+In `map-structural.8qcwMS0l`, the IOGPU callback and error getter both
+identified submit `1043` for error `00000102`. The capture contains
+290,440 command bytes and 72,320 list bytes. Of 156 records, record 46
+at flattened command offset `0x100f0` was the sole untranslated
+macOS-layout subtype-2 record. It had span `0x418`, `+0x304 = 0x300`,
+and `+0x308 = 0`, and retained the structural and zero-hole anchors
+used by the existing experimental translator. The CS2 capture profile
+accepted `+0x308` values 1 and 2 at this point. A staged candidate
+accepted 0 under the same process, layout and field checks.
+
+In `map-submit-1043.6weiFXLq`, the 960×600 CMAA2/FSR-off practice run
+produced a fresh 1280×960 Host capture of first-person Dust II. The
+buildings, floor, hands, teammate indicators and HUD were visible. The
+P2000 appeared as a black silhouette. The game HUD reported about
+7 average FPS. Later ten-second periods recorded 59–62 Vulkan presents.
+The game subsequently lost the device with `00000103`, `submitSerial=0`.
+The nearby captured submissions did not establish the failing record.
+Temperature went from 28.69 °C to 29.69 °C, both nominal. The staged
+subtype-2 change is an ABI experiment pending broader validation.
+
+The optional [FEX write-scope patch](fexcore-write-scope.patch) limits
+executable-memory write access to copying and flushing completed blocks
+and patching resolved exit links under the existing locks. The FEX
+emitter already writes to a non-executable scratch buffer. The resulting
+host passed the SSE4.2 CRC/ELF probe with exit 42 on the development M1
+Mac and the iPad14,5. The legacy MacPad W^X mode was retained.
+
+With the narrower scopes, `map-write-scope.GCJHS8Yf` logged 147–155
+Vulkan presents in later ten-second periods at 101–110 ms p99, then
+lost the device with `00000103`, `submitSerial=0`. An additional run
+(`map-write-direct.aIIMWz9L`) with the GPU callback diagnostics off
+and the direct producer enabled reached 196–198 presents per ten seconds
+before later periods of 162–181, followed by the same device-loss code.
+The render thread reached `VKRenderThread 100%` in the later periods.
+The latter run remained nominal from 27.19 °C to 28.09 °C. These are
+Vulkan submission counts. Host cadence and movement remain unscored.
+
+The `map-write-scope.GCJHS8Yf` callback dumped the failing storage
+before invoking the original handler. Its `+0x28/30/38` values were
+`0x787600000/0x787685420/0x787700000` and its segment list occupied
+`0x1d820` bytes. That is `0x85420` command bytes in a `0x100000`
+allocation. The inspector in `libmachook/mac_hooks.m` continues past
+descriptors over `0x80000` before opening a recorder token or applying
+translation. This accounts for the missing serial on that callback.
+
+Turning off deferred graphics pipelines (`map-sync-pipelines.iKJzbQZg`)
+gave host captures that remained on the loading screen and reached the
+seven-minute deadline. The game still logged Metal render pipeline code 3.
+MacPad imported 93 exact-PID direct frames in one captured interval and
+submitted zero of them directly. The visible loading-screen frames cannot
+be scored as gameplay, and the input broker's two W events in that interval
+do not establish movement. Temperature stayed nominal.
+
 Use Dust II practice with the fixed 960×600 profile for the first scored
 test. Record the actual Host-presented unique frames, average FPS, 1% low,
 start/end thermal state, and a visible movement witness. Keep the map,
@@ -845,7 +904,9 @@ first target is 40 average visible FPS, followed by 50–60 FPS if feasible.
 
 Apply `fexcore-ventura.patch` after the AArchX port as pinned by
 `tools/fex-build.sh` in CS2Metal v0.1.16 and apply
-`cs2metal-darwin-crc.patch` to CS2Metal itself. Build FEX with a recent CLT
+`cs2metal-darwin-crc.patch` to CS2Metal itself. To reproduce the JIT
+write-window control, apply `fexcore-write-scope.patch` to FEX after the
+Ventura patch. Build FEX with a recent CLT
 SDK and `CMAKE_OSX_DEPLOYMENT_TARGET=13.0`, then set
 `MACOSX_DEPLOYMENT_TARGET=13.0` and point `CS2METAL_FEX_DIR` at the root
 holding `FEX/` and `build/` for `cargo build --release --locked -p
