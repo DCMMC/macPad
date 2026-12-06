@@ -1,0 +1,28 @@
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+@@ -554,0 +555,9 @@
++		if (isUseResource(op.opcode)) {
++			// Residency lasts for the encoder. Check it before walking the
++			// descriptor layout. Mark only after all operations, since a
++			// multi-planar binding can need more than one operation.
++			if (bindings.descriptorSetResourceUse[op.set].get(op.bindingIdx))
++				continue;
++			didUseResource = true;
++		}
++
+@@ -563,9 +571,0 @@
+-
+-		if (isUseResource(op.opcode)) {
+-			// Unlike binds, useResource can't be undone by binding something else
+-			// So we can store a list of which resources have been used in a bit array and use that to early exit on repeat binds
+-			// Some resources (e.g. multi-planar textures) can require multiple bind ops to fully bind, mark in a separate pass after all bind ops have executed
+-			if (bindings.descriptorSetResourceUse[op.set].get(op.bindingIdx))
+-				continue;
+-			didUseResource = true;
+-		}
+@@ -891 +891 @@
+-	auto res = used.emplace(resource, info);
++	auto res = used.try_emplace(resource, info);
+@@ -905 +905 @@
+-	auto res = used.emplace(resource, info);
++	auto res = used.try_emplace(resource, info);

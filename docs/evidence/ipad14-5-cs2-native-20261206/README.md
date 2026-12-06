@@ -1127,11 +1127,59 @@ Both MoltenVK patches apply with `git apply --unidiff-zero` to
 independently and `MACWS_MVK_FRAGMENT_BINDINGS=1` enables its per-stage
 breakdown. These patches are for staged testing.
 
-Use Dust II practice with the fixed 960×600 profile for the first scored
-test. Record the actual Host-presented unique frames, average FPS, 1% low,
-start/end thermal state, and a visible movement witness. Keep the map,
-workload, FSR and launch path fixed when comparing 2× MSAA to CMAA2. The
-first target is 40 average visible FPS, followed by 50–60 FPS if feasible.
+### 1280×800 Low comparison (2026-12-07)
+
+[MacGamingDB's M2 MacBook Air entry](https://macgamingdb.app/games/counter-strike-2)
+reports 40 FPS at 1280×800 on Low through CrossOver and D3DMetal, on an
+8-GPU-core, 8-GB M2. Its map, anti-aliasing and FSR settings are unpublished.
+The iPad tested Dust II practice with the stock Low values recorded by
+CS2Metal from the game: anti-aliasing disabled and FSR setting `3`.
+Vulkan recorded a 755×471 copy and 1280×800 render targets. The UIKit
+presentation used its own display dimensions. A 1280×800 control with
+CMAA2 and FSR off was scored separately.
+
+The [descriptor binding patch](moltenvk-descriptor-bind-fast-path.patch)
+checks the encoder's existing residency bit before loading the descriptor
+layout. It keeps the existing second pass so multi-planar resources
+complete all their operations. The map uses `try_emplace` to avoid
+allocating a node for an existing resource. Access and stage upgrades
+still use the full tracking path. Apply this patch after
+`moltenvk-resource-residency.patch` with `git apply --unidiff-zero`.
+The optional encoding profiler can then be applied separately.
+
+The runs used the same staged CS2 host, async Vulkan submission and
+Dock/Host presentation path. Each row contains four separate 13–16-second
+Host-presented intervals with the exact game PID. The
+1% low is derived from p99 frame time for the highest average interval.
+
+| iPad profile | Host FPS by interval | 1% low for best interval |
+| --- | --- | ---: |
+| Low quality values, CMAA2, FSR off, detailed Vulkan trace | 23.88, 19.48, 21.34, 20.94 | 17.13 |
+| Stock Low, staged baseline, detailed trace | 13.73, 15.52, 15.84, 14.57 | 8.00 |
+| Stock Low, residency and descriptor patches, detailed trace | 16.22, 26.14, 22.63, 22.00 | 14.99 |
+| Stock Low, staged baseline, pacing trace | 21.21, 27.44, 26.49, 23.87 | 19.99 |
+| Stock Low, residency and descriptor patches, pacing trace | 36.10, 37.42, 30.87, 34.89 | 23.99 |
+
+The pacing-only baseline in `ab800-pacing-control.ixclRZBE` pooled
+24.62 FPS over 55.65 sampled seconds. The candidate pooled 34.87 FPS,
+an increase of about 42% in the sampled intervals. Match timing and
+camera views can differ, so this does not isolate the contribution of
+each patch.
+
+The pacing-trace result comes from `ab800-stock-low-pacing.YsD7ddkQ`.
+The 37.42-FPS window counted 503 unique visible frames and its snapshot
+showed the CT spawn, pistol and HUD. The four windows totalled 55.78
+sampled seconds. The device stayed nominal from 23.79 to 24.39 °C.
+Eighteen `powermetrics` samples per pacing run reported 7.14 W CPU
+and 0.54 W GPU for the baseline, and 6.23 W CPU and 0.83 W GPU for the
+candidate. GPU active residency was about 45% and 59%, respectively.
+These samples measure package activity across the device. The views
+changed within each match, so the readings do not establish a sustained
+power saving.
+The run had no IOGPU completion error and still logged render pipeline
+code 3. The best verified interval is 2.58 FPS below the community
+reference, and the pooled result is 5.13 FPS below it. Whole-match
+cadence and complete material coverage remain open.
 
 ## Reproduce the host build
 
