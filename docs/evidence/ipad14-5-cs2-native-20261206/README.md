@@ -1178,10 +1178,10 @@ candidate. GPU active residency was about 45% and 59%, respectively.
 These samples measure package activity across the device. The views
 changed within each match, so the readings do not establish a sustained
 power saving.
-The run had no IOGPU completion error and still logged render pipeline
-code 3. The best verified interval is 2.58 FPS below the community
-reference, and the pooled result is 5.13 FPS below it. Whole-match
-cadence and complete material coverage remain open.
+That run had no IOGPU completion error and still logged render pipeline
+code 3. Its best verified interval was 2.58 FPS below the community
+reference, and its pooled result was 5.13 FPS below it. The public
+reference does not identify an exact matching camera view or FSR mode.
 
 `ab800-fex-block-size.HfI0pDoK` pooled 22.75 FPS with the smaller
 translation block limit. The default block limit is 5,000. The
@@ -1190,6 +1190,81 @@ extra coverage cache in `ab800-coverage-cache.ED3AvCew` pooled
 Both experiments were slower than the retained candidate across
 the sampled windows. The normal test runner restored the original
 video settings and staged host files after each run.
+
+## Material pipeline recovery on 2026-12-07
+
+The control `ab800-render-control.kElRwdol` used the same 1280×800 stock
+Low settings, without AA and with FSR setting `3`. It logged 47 render
+pipeline failures, including:
+
+```text
+MacPad MoltenVK render failure: vs=ddfa1eed31d2013a fs=a24f1551a7f2ffe0 depth=260 stencil=260 samples=1
+MacPad MoltenVK render failure: vs=3c0c91d3996f5188 fs=7c25d38edcd1c081 depth=0 stencil=0 samples=1
+```
+
+`ab800-render-air-replay.HbeUNH8H` reproduced both failures in the
+game process via synchronous Metal pipeline creation. Turning blending
+off preserved the failure. The first pair's two original shader stages and
+captured pipeline descriptor compiled on the same iPad's native
+`AGXG14GDevice`; changing the source `switch` branches to scoped `if`
+chains preserved the failure in the game. On MacPad, both native
+iPadOS 16 AIR libraries could be loaded after rebuilding for Catalyst,
+but combining them in the original render pipeline still returned:
+
+```text
+MacPad render replay fs=a24f1551a7f2ffe0 variant=ios16-air-both state=nil domain=AGXMetal13_3 error=3 detail={
+    NSLocalizedDescription = "Compiler encountered an internal error";
+}
+```
+
+The vertex-only diagnostic failed for the first pair and built a pipeline
+for the second. The exact first vertex MSL includes a scalar walk that
+combines `spvFindLSB` with `mask & (mask - 1)` to enumerate bits. The
+remaining fragment MSL does the same over two 32-bit words. The bounded
+replacement enumerates the same set bits in order and keeps each branch's
+shader work and outputs. The vector path keeps shifts in `0...31` even in
+inactive SIMD lanes. Unmatched shapes retain their original source.
+
+The [MoltenVK patch](moltenvk-legacy-mask-scan.patch) adds only the
+vertex and two-word extensions to the staged driver. It applies to
+`5189f8de86ec365860f63bf1da736815cfaea5cd` and uses `git apply --unidiff-zero` alongside
+the existing residency and descriptor patches. The staged driver still
+uses the previously validated compute and fragment mask handling and
+legacy argument encoders. Enable the new extensions with
+`MACWS_MVK_SCAN_VERTEX_MASK=1` and `MACWS_MVK_SCAN_VECTOR_MASK=1` in the
+CS2 process. Each switch has its own pipeline-cache UUID bit.
+
+| Dust II run | Render pipeline failures | Exact-window result |
+| --- | ---: | --- |
+| Original mask handling | 47 | Four sampled intervals pooled 30.64 FPS |
+| Scalar vertex extension | 1 | Four sampled intervals pooled 33.90 FPS |
+| Scalar vertex and two-word fragment extensions | 0 | CT spawn and moving camera visible, first captured interval 27.70 FPS |
+| Combined extensions, second run | 0 | Four intervals pooled 32.57 FPS, best 36.27 FPS with 26.65 FPS 1% low |
+
+The vertex-only run `ab800-render-vertex-scan.eAWNntio` retained the
+failure for `7c25d38edcd1c081`. The combined run
+`ab800-render-full-mask.WsvDm9o6` logged that module's vector rewrite and
+had zero Metal pipeline creation or IOGPU completion errors in the
+245-second run. Its matching snapshots show Dust II geometry, floor
+and wall textures, shadows, the pistol and HUD before and after a routed
+`W` input. The separate `ab800-render-mask-retest.Ohxlr4A6` run also
+logged zero render pipeline and IOGPU completion errors. The matching
+T-side images show visible storefront and street geometry, lighting,
+the held C4 model and HUD through a second round. The four scored Host
+windows contain 1,830 visible frames over 56.18 seconds. Both runs stayed
+nominal, with thermal endpoints between 23.50 and 24.39 °C. The evidence
+covers the exercised Dust II views. Different match views and rounds
+prevent treating the cadence numbers as a controlled performance gain.
+The original staged host executable and video settings were restored.
+
+The highest short interval in the scalar-only control was 42.74 FPS
+with a 34.26 FPS 1% low. That run still had one material pipeline failure.
+The combined, visually verified run did not reach 40 FPS at these settings.
+
+The Ventura `AGXMetalG14G` control successfully loaded the bundle and
+selected `AGXG14GDevice`, but reported `00000103:Internal Error` on its
+first Vulkan submissions and exited before the map. The retained CS2
+path uses the existing driver and the demonstrated shader transformations.
 
 ## Reproduce the host build
 

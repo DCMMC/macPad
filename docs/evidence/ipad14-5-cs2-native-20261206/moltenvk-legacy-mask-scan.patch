@@ -1,0 +1,228 @@
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+@@ -21,0 +22,2 @@
++#include "MaskScanControl.h"
++#include "VectorMaskScanControl.h"
+@@ -427,0 +430,14 @@
++	const auto vertexScan = getenv("MACWS_MVK_SCAN_VERTEX_MASK");
++	if (wasConverted && vertexScan && !strcmp(vertexScan, "1") &&
++	    pShaderConfig->options.entryPointStage == spv::ExecutionModelVertex &&
++	    MacWSMaskScanControl::rewrite(conversionResult.msl)) {
++	    fprintf(stderr, "MacPad vertex mask scan applied module=%016zx\n", _key.codeHash);
++	}
++
++	const auto vectorScan = getenv("MACWS_MVK_SCAN_VECTOR_MASK");
++	if (wasConverted && vectorScan && !strcmp(vectorScan, "1") &&
++	    pShaderConfig->options.entryPointStage == spv::ExecutionModelFragment &&
++	    MacWSVectorMaskScanControl::rewrite(conversionResult.msl)) {
++	    fprintf(stderr, "MacPad vector mask scan applied module=%016zx\n", _key.codeHash);
++	}
++
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -3315,0 +3316,4 @@
++	const auto vertexScan = getenv("MACWS_MVK_SCAN_VERTEX_MASK");
++	if (vertexScan && !strcmp(vertexScan, "1")) mtlFeatures |= 1 << 15;
++	const auto vectorScan = getenv("MACWS_MVK_SCAN_VECTOR_MASK");
++	if (vectorScan && !strcmp(vectorScan, "1")) mtlFeatures |= 1 << 16;
+--- /dev/null
++++ b/MoltenVK/MoltenVK/GPUObjects/MaskScanControl.h
+@@ -0,0 +1,119 @@
++// Isolated control for a canonical SPIRV-Cross set-bit walk. Verify the
++// header, loop-carried update, mask use, and continue edges before editing.
++#pragma once
++#include <algorithm>
++#include <regex>
++#include <sstream>
++#include <string>
++#include <vector>
++
++namespace MacWSMaskScanControl {
++static bool rewrite(std::string& source) {
++    if (source.size() > 512 * 1024 || source.find("spvFindLSB(") == std::string::npos) return false;
++    std::vector<std::string> lines;
++    std::istringstream input(source);
++    for (std::string line; std::getline(input, line);) lines.push_back(line);
++    const std::regex initializer(R"(^( +)uint (_[0-9]+) = (_[0-9]+);$)");
++    const std::regex declaration(R"(^ *(?:float|uint|bool) _[0-9]+ = [^;]+;$)");
++    unsigned rewrites = 0;
++    for (size_t i = lines.size(); i-- > 0;) {
++        std::smatch match;
++        if (!std::regex_match(lines[i], match, initializer)) continue;
++        const std::string indent = match[1], mask = match[2], seed = match[3];
++        const std::string branch = indent + "    ";
++        size_t loop = i + 1;
++        while (loop < lines.size() && lines[loop].compare(0, indent.size(), indent) == 0 &&
++               std::regex_match(lines[loop], declaration)) ++loop;
++        if (loop + 5 >= lines.size() || lines[loop] != indent + "for (;;)" ||
++            lines[loop + 1] != indent + "{" || lines[loop + 2] != branch + "if (!(" + mask + " != 0u))" ||
++            lines[loop + 3] != branch + "{") continue;
++        size_t exitEnd = loop + 4;
++        while (exitEnd < lines.size() && lines[exitEnd] != branch + "}") ++exitEnd;
++        if (exitEnd + 1 >= lines.size() || lines[exitEnd - 1] != branch + "    break;") continue;
++        size_t loopEnd = exitEnd + 1;
++        while (loopEnd < lines.size() && lines[loopEnd] != indent + "}") ++loopEnd;
++        if (loopEnd == lines.size()) continue;
++        const std::regex clearExpr("^" + branch + "(_[0-9]+) = " + mask + " & \\(" + mask + " - 1u\\);$");
++        const std::regex maskUse("\\b" + mask + "\\b");
++        const std::string scan = "macws_bit" + mask;
++        size_t clear = loopEnd, lookupCount = 0;
++        std::string carry;
++        for (size_t j = exitEnd + 1; j < loopEnd; ++j) {
++            if (!std::regex_match(lines[j], match, clearExpr)) continue;
++            if (clear != loopEnd) { clear = loopEnd; break; }
++            clear = j;
++            carry = match[1];
++        }
++        if (clear == loopEnd) continue;
++        size_t carryDecl = i;
++        while (carryDecl > 0 && lines[carryDecl] != indent + "uint " + carry + ";") --carryDecl;
++        if (lines[carryDecl] != indent + "uint " + carry + ";") continue;
++        // The carry is scratch local to this loop and adjacent declaration.
++        const std::regex carryUse("\\b" + carry + "\\b");
++        bool eligible = true;
++        for (size_t j = carryDecl + 1; j < exitEnd + 1; ++j) {
++            if (std::regex_search(lines[j], carryUse) ||
++                ((j < i || j > loop + 2) && std::regex_search(lines[j], maskUse))) eligible = false;
++        }
++        if (!eligible) continue;
++        // Iterate in source order. A nested matching loop has already been
++        // rewritten and is retained unchanged by the outer transformation.
++        std::vector<std::string> body;
++        size_t updates = 0;
++        const std::string find = "spvFindLSB(" + mask + ")";
++        const std::regex carryAssign("^ +" + mask + " = " + carry + ";$");
++        for (size_t j = exitEnd + 1; j < loopEnd; ++j) {
++            if (j == clear) continue;
++            std::string line = lines[j];
++            if (std::regex_match(line, carryAssign)) {
++                // The original applies the next mask immediately before
++                // each continue edge. Reaching the brace has the same
++                // iteration effect, but only after this same update.
++                const auto first = line.find_first_not_of(' ');
++                const std::string sameIndent = line.substr(0, first);
++                if (j <= clear || (j + 1 != loopEnd &&
++                        lines[j + 1] != sameIndent + "continue;")) eligible = false;
++                ++updates;
++                continue;
++            }
++            if (line == branch + "continue;" || (line.find_first_not_of(' ') != std::string::npos &&
++                  line.substr(line.find_first_not_of(' ')) == "continue;")) {
++                // The generated loops in this profile only continue
++                // after their latch update. Reject ambiguous inner
++                // continues instead of editing an unverified loop.
++                if (j == 0 || !std::regex_match(lines[j - 1], carryAssign)) eligible = false;
++            }
++            for (size_t pos = line.find(find); pos != std::string::npos; pos = line.find(find, pos + scan.size())) {
++                line.replace(pos, find.size(), scan);
++                ++lookupCount;
++            }
++            if (std::regex_search(line, maskUse) || std::regex_search(line, carryUse)) eligible = false;
++            body.push_back(std::move(line));
++        }
++        if (!eligible || !updates || lookupCount != 1 ||
++            (!std::regex_match(lines[loopEnd - 1], carryAssign) &&
++             lines[loopEnd - 1] != branch + "continue;" &&
++             lines[loopEnd - 1] != branch + "break;")) continue;
++        std::vector<std::string> replacement(lines.begin() + i + 1, lines.begin() + loop);
++        replacement.push_back(indent + "for (uint " + scan + " = 0u; " + scan + " <= 32u; ++" + scan + ")");
++        replacement.push_back(indent + "{");
++        replacement.push_back(branch + "if (" + scan + " == 32u)");
++        replacement.push_back(branch + "{");
++        replacement.insert(replacement.end(), lines.begin() + loop + 4, lines.begin() + exitEnd + 1);
++        replacement.push_back(branch + "if ((" + seed + " & (1u << " + scan + ")) == 0u)");
++        replacement.push_back(branch + "{");
++        replacement.push_back(branch + "    continue;");
++        replacement.push_back(branch + "}");
++        replacement.insert(replacement.end(), body.begin(), body.end());
++        lines.erase(lines.begin() + i, lines.begin() + loopEnd);
++        lines.insert(lines.begin() + i, replacement.begin(), replacement.end());
++        lines.erase(lines.begin() + carryDecl);
++        --i;
++        ++rewrites;
++    }
++    if (!rewrites) return false;
++    source.clear();
++    for (const auto& line : lines) { source += line; source += '\n'; }
++    return true;
++}
++}
+--- /dev/null
++++ b/MoltenVK/MoltenVK/GPUObjects/VectorMaskScanControl.h
+@@ -0,0 +1,76 @@
++#pragma once
++
++#include <regex>
++#include <string>
++
++namespace MacWSVectorMaskScanControl {
++
++// Recognize just the SPIRV-Cross uint2 bit walk. The two halves are
++// consumed in ascending order, with every original live output preserved.
++inline bool rewrite(std::string& source) {
++    using namespace std::regex_constants;
++    if (source.size() > 512 * 1024 || source.find("!= uint2(0u)") == std::string::npos) return false;
++    static const std::regex header(
++        R"(^( +)for \(;;\)\n\1\{\n)"
++        R"(\1    if \(!any\((_[0-9]+) != uint2\(0u\)\)\)\n\1    \{\n\1        break;\n\1    \}\n)"
++        R"(\1    uint (_[0-9]+);\n\1    if \(\2\.x != 0u\)\n\1    \{\n)"
++        R"(\1        uint2 (_[0-9]+) = \2;\n\1        \4\.x = \2\.x & \(\2\.x - 1u\);\n)"
++        R"(\1        (_[0-9]+) = \4;\n\1        \3 = spvFindLSB\(\2\.x\);\n\1    \}\n)"
++        R"(\1    else\n\1    \{\n\1        uint2 (_[0-9]+) = \2;\n)"
++        R"(\1        \6\.y = \2\.y & \(\2\.y - 1u\);\n\1        \5 = \6;\n)"
++        R"(\1        \3 = 32u \+ spvFindLSB\(\2\.y\);\n\1    \}\n)", ECMAScript | multiline);
++    std::smatch match;
++    if (!std::regex_search(source, match, header)) return false;
++    const std::string indent = match[1];
++    const std::string mask = match[2];
++    const std::string index = match[3];
++    const std::string carry = match[5];
++    const std::string branch = indent + "    ";
++    const std::string scan = "macws_bit" + index;
++    const std::string word = "macws_word" + index;
++    const std::string update = mask + " = " + carry + ";";
++    const auto start = static_cast<size_t>(match.position());
++    const auto bodyStart = start + match.length();
++    const auto close = source.find("\n" + indent + "}\n", bodyStart);
++    if (close == std::string::npos || close <= bodyStart ||
++        source.find(scan) != std::string::npos || source.find(word) != std::string::npos) return false;
++
++    const std::regex scratch("\\b(?:" + mask + "|" + carry + ")\\b");
++    const auto rest = source.substr(close + 1);
++    const auto prior = source.substr(0, start);
++    if (std::regex_search(rest, scratch) || prior.rfind("\n" + indent + "uint2 " + carry + ";\n") == std::string::npos) return false;
++    const auto body = source.substr(bodyStart, close + 1 - bodyStart);
++    const auto latch = branch + update + "\n" + branch + "continue;\n";
++    if (body.size() < latch.size() || body.compare(body.size() - latch.size(), latch.size(), latch) != 0) return false;
++
++    std::string newBody;
++    for (size_t start = 0; start < body.size();) {
++        const auto end = body.find('\n', start);
++        if (end == std::string::npos) return false;
++        const auto statement = body.find_first_not_of(' ', start);
++        if (statement >= end || body.compare(statement, end - statement, update) != 0) {
++            newBody.append(body, start, end + 1 - start);
++        } else {
++            const auto next = body.substr(start, statement - start) + "continue;\n";
++            if (body.compare(end + 1, next.size(), next) != 0) return false;
++        }
++        start = end + 1;
++    }
++    if (std::regex_search(newBody, scratch)) return false;
++    const std::regex writableIndex("\\b" + index + R"(\s*[-+*/%&|^]?=(?!=)|\b)" +
++                                   index + R"(\b\s*(?:\+\+|--))");
++    if (std::regex_search(newBody, writableIndex)) return false;
++
++    std::string result = prior;
++    result += indent + "for (uint " + scan + " = 0u; " + scan + " < 64u; ++" + scan + ")\n";
++    result += indent + "{\n";
++    result += branch + "const uint " + index + " = " + scan + ";\n";
++    result += branch + "const uint " + word + " = " + index + " < 32u ? " + mask + ".x : " + mask + ".y;\n";
++    result += branch + "if ((" + word + " & (1u << (" + index + " & 31u))) == 0u)\n";
++    result += branch + "{\n" + branch + "    continue;\n" + branch + "}\n";
++    result += newBody + rest;
++    source.swap(result);
++    return true;
++}
++
++} // namespace MacWSVectorMaskScanControl
