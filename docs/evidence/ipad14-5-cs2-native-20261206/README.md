@@ -426,6 +426,44 @@ acceptance. At map initialization, MoltenVK began reporting
 `vkCreateGraphicsPipelines failed after 10 retries. Giving up.` The scoped
 210-second test ended by timeout at 29.29 °C with nominal thermal state.
 
+### Map pipeline controls
+
+The low-quality control with Metal argument buffers disabled failed during
+shader conversion. The fragment shader required arrays of 65,536 textures
+and 2,048 samplers that could not be assigned direct Metal resource slots.
+MoltenVK's argument-buffer path is required for this game workload.
+
+The run with argument buffers retained, fast math disabled and shader
+diagnostics enabled still failed. The source-stage compiler observer recorded
+successful kind-13 Catalyst AIR replies, including the
+`air64-apple-ios19.0.0-macabi` target. The later kind-1 reply
+`reply-78404-030` began with `02000000-00000000-05000000`. A subsequent
+run with the released driver and its ordinary fast-math setting reproduced
+the following errors in `cs2-offline-pipeline-control.log`:
+
+```text
+[mvk-error] VK_ERROR_INITIALIZATION_FAILED: Compute pipeline compile failed (Error code 3):
+Compiler encountered an internal error.
+[mvk-error] VK_ERROR_INITIALIZATION_FAILED: Render pipeline compile failed (Error code 3):
+Compiler encountered an internal error.
+[mvk-error] VK_ERROR_OUT_OF_DEVICE_MEMORY: Lost VkDevice after MTLCommandBuffer "vkQueueSubmit MTLCommandBuffer on Queue 0-0" execution failed (code 1): Internal Error (00000102:Internal Error)
+```
+
+The final temperature of that run was 30.09 °C with nominal thermal state.
+The compiler's error does not identify an unsupported instruction or
+descriptor. Treat a GPU backend problem and a descriptor-encoding mismatch
+as separate hypotheses until isolated controls distinguish them.
+
+The pinned MoltenVK source already has two argument-buffer encoders.
+`MVKDevice.mm` selects the Metal 3 path when its OS and GPU capability
+checks pass. `MVKDescriptorSet.mm` otherwise uses a Metal argument encoder
+and keeps argument buffers enabled. The rebuilt control selects the latter
+path in one process and gives it a distinct Vulkan pipeline-cache UUID.
+The Metal compiler on the development M1 Mac compiled a standalone compute
+shader that dynamically indexes arrays of the same sizes used by the game.
+That result applies only to the development Mac's compiler. The iPad's
+native compiler and the MacPad compiler path require separate measurements.
+
 ## Reproduce the host build
 
 Apply `fexcore-ventura.patch` after the AArchX port as pinned by
