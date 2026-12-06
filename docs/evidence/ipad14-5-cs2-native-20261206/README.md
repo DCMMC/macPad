@@ -552,6 +552,18 @@ Do not attribute the new error to a specific outstanding command record.
 The endpoint reported nominal thermal state at 27.69 °C. The runner
 restored the original staged hook and removed its diagnostic sentinel.
 
+The repeated standalone probe exited 137 before reaching its output.
+The known source-only control still compiled the exact 7,993-byte
+compute source into a one-function Metal library on the iPad. A scoped
+MoltenVK replay then compiled that source and called Metal's compute
+pipeline API before returning the Vulkan device to CS2. The library
+loaded with fast math enabled and disabled. Both fast-math-enabled
+pipeline requests returned `AGXMetal13_3` code 3, with the default
+threadgroup limit and with the game's limit of 32. Disabling fast math
+still returned code 3 with the default limit. The deadline ended before
+a fourth result. This independently reproduces the compute error before
+map rendering, input, or a GPU command from the game can be involved.
+
 ## Reproduce the host build
 
 Apply `fexcore-ventura.patch` after the AArchX port as pinned by
