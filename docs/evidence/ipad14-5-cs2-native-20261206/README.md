@@ -1087,6 +1087,41 @@ with `computeFunction must not be nil` in
 `map-cs2-size-profile.mS0mho3X`. That result applies to the full
 compile-options change.
 
+A fragment-only control kept compute and vertex library options at their
+defaults. In `map-cs2-fragment-size.XRNcRlas`, the Host recorded 781
+distinct sequences at 53.79 FPS, but the matching screenshot was black.
+The game log reported `fatal error: could not build module
+'monolithic_metal'`. The compiler observer in
+`map-cs2-fragment-cache-observe.Qgsniik0.compiler` confirmed that the
+existing path translation was active and that the translated
+`mkdir` for the profile leaf `1Z6MIMMV4L8LS` returned
+`result=-1 errno=13`. The iOS compiler worker ran as uid 501, and
+the translated cache root was `root:mobile` with mode `0755`. The
+53.79-FPS counter is excluded from gameplay results.
+
+Creating just that compiler cache leaf as `501:501` with mode `0750`
+allowed the compiler to produce the 5,678,476-byte
+`monolithic_metal.pcm`. The same fragment-only build then produced
+visible Dust II gameplay in `map-cs2-fragment-cache-owned.gUOq0wD4`,
+including the Terrorist spawn and keyboard movement, without the
+library-cache error. The four Host intervals averaged 24.08, 29.55,
+26.10 and 24.10 FPS. The best had 397 unique frames and a 23.99 FPS
+1% low. Temperature stayed nominal from 23.00 to 23.69 °C.
+Pipeline code 3 still occurred for
+`a24f1551a7f2ffe0` and `bfbb755363760af1`; the cache repair resolves
+the source-library failure only. The exact generated cache leaf is a
+device-side repair. It is left in place for further tests.
+
+With the cache warm, the fragment size profile and the original
+residency optimization were tested with detailed timers off in
+`map-cs2-fragment-size-residency.Z8273NLB`. The four Host averages
+were 24.58, 29.28, 24.77 and 19.78 FPS. The run showed Dust II at CT
+spawn with keyboard movement, reported no shader library failures or
+IOGPU completion errors, and still logged render pipeline code 3. It
+stayed nominal from 23.79 to 24.29 °C. These results did not improve
+on the 33.92-FPS interval and do not justify making the size profile
+the default.
+
 Both MoltenVK patches apply with `git apply --unidiff-zero` to
 `5189f8de86ec365860f63bf1da736815cfaea5cd`. The profiler can be applied
 independently and `MACWS_MVK_FRAGMENT_BINDINGS=1` enables its per-stage
