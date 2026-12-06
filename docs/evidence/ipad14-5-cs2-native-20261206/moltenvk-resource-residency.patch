@@ -1,0 +1,23 @@
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
+@@ -160,0 +161 @@
++	bool covers(id<MTLResource> resource, MVKResourceUsageStages stage, bool write) const;
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+@@ -533 +533,2 @@
+-				if (resource) {
++				if (auto& residency = mvkEncoder.getState().mtlShared()._useResource;
++				    resource && !residency.covers(resource, useResourceStage, target)) {
+@@ -536 +537 @@
+-						mvkEncoder.getState().mtlShared()._useResource.addImmediate(resource, encoder, binder.useResource, useResourceStage, target);
++						residency.addImmediate(resource, encoder, binder.useResource, useResourceStage, target);
+@@ -876,0 +878,9 @@
++}
++
++// The used map belongs to the current Metal encoder. When this exact
++// resource is already covered, addImmediate would perform no Metal call.
++// Keep checking liveness before any new binding or access upgrade.
++bool MVKUseResourceHelper::covers(id<MTLResource> resource,
++                                 MVKResourceUsageStages stage, bool write) const {
++	const auto it = used.find(resource);
++	return it != used.end() && isCompatible(it->second, {stage, write, false});

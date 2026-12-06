@@ -1013,8 +1013,84 @@ MacPad draw stages draws=50000 state_ms=2.42 vertex_ms=494.22 fragment_ms=2497.0
 ```
 
 The fast-math-off control reached 23.67 visible FPS and 19.99 FPS 1% low
-over its best sampled interval. The highest visible average observed
-across these controls remains 24.59 FPS with queue offload.
+over its best sampled interval.
+
+### Repeated Metal resource residency checks
+
+The fragment-binding breakdown in `map-cs2-resource-profile.5Q6O91Ov`
+located the bulk of fragment CPU time inside the descriptor operation
+loop. Neither binding the argument buffers themselves nor scanning
+GPU-addressable buffers accounted for that interval:
+
+```text
+MacPad fragment bindings draws=50000 operations=241972 address_scans=0 set_ms=0.79 ops_ms=1601.69 address_ms=0.32 implicit_ms=0.90
+```
+
+The [residency patch](moltenvk-resource-residency.patch) reuses the active
+Metal encoder's existing resource-usage record. It avoids reacquiring
+the live-list lock only when the exact resource pointer already has
+coverage for the requested stages and access. New resources and usage
+upgrades still take the live-list lock before sending or upgrading the
+Metal residency declaration. MoltenVK clears the record when it resets
+the encoder, so subsequent encoders declare their resources again.
+
+On Dust II with 960×600, CMAA2, FSR off and queue offload held constant,
+`map-cs2-residency-covered.cZN6OLeU` recorded these Host intervals:
+
+| Window | Visible FPS | 1% low from p99 | Unique frames |
+| --- | ---: | ---: | ---: |
+| 1796576737 | 15.75 | 8.00 | 262 |
+| 1796576771 | 20.50 | 11.99 | 275 |
+| 1796576800 | 29.48 | 19.99 | 397 |
+| 1796576830 | 28.34 | 19.99 | 380 |
+
+The run includes a Host capture of the map, a P2000, another player
+model, and the HUD. The last profiles followed exact-window `W` reports
+from the Host input probe. Late draw aggregates in this test included:
+
+```text
+MacPad fragment bindings draws=50000 operations=245362 address_scans=0 set_ms=0.73 ops_ms=1146.21 address_ms=0.27 implicit_ms=0.84
+```
+
+The matched operation counts provide a CPU comparison.
+The instrumented runs cover different gameplay intervals, so the peak
+FPS difference is only an observed improvement. The device stayed
+nominal from 22.09 to 22.89 °C. No IOGPU completion error was logged
+in this run. Render pipeline creation still produced Metal compiler
+error 3, so full material coverage and the 40-FPS target remain open.
+
+An encoder-local direct-mapped cache was tested separately in
+`map-cs2-residency-cache.uSE1jEeM`. It memoized successful coverage
+queries and fell back to the same residency map for every other query.
+At the same settings, the four Host intervals averaged 28.92, 33.92,
+33.19 and 24.24 FPS. The 33.92-FPS interval counted 455 unique frames
+with a 26.65 FPS 1% low. A contemporaneous view toward the Terrorist
+spawn clearly showed the map, weapon equipment and HUD. The device
+stayed nominal from 22.19 to 23.00 °C. Different in-map views and
+rounds caused different workloads. The fastest window alone does not
+establish an independent cache speedup.
+
+A descriptor-rebind control reused residency tracking only for the
+same bound descriptor set and exact pipeline layout, with mutable and
+push descriptors excluded and implicit-buffer invalidation preserved.
+It reached 24.72 average visible FPS at best and 19.99 FPS 1% low in
+`map-cs2-static-rebind.LESsKkZL`. The test stayed nominal, from
+23.09 to 23.59 °C. It reproduced the material pipeline failure:
+
+```text
+MacPad MoltenVK render failure: vs=ddfa1eed31d2013a fs=a24f1551a7f2ffe0 depth=260 stencil=260 samples=1
+MacPad MoltenVK render failure: vs=7e78c2da1ec4892e fs=bfbb755363760af1 depth=260 stencil=260 samples=1
+```
+
+An all-stage Metal size-optimization control aborted before map load
+with `computeFunction must not be nil` in
+`map-cs2-size-profile.mS0mho3X`. That result applies to the full
+compile-options change.
+
+Both MoltenVK patches apply with `git apply --unidiff-zero` to
+`5189f8de86ec365860f63bf1da736815cfaea5cd`. The profiler can be applied
+independently and `MACWS_MVK_FRAGMENT_BINDINGS=1` enables its per-stage
+breakdown. These patches are for staged testing.
 
 Use Dust II practice with the fixed 960×600 profile for the first scored
 test. Record the actual Host-presented unique frames, average FPS, 1% low,

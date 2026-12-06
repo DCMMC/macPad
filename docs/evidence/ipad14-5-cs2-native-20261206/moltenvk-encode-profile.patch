@@ -53,7 +53,57 @@
 +    }
 --- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
-@@ -1442,0 +1443,15 @@
+@@ -631,0 +632,14 @@
++namespace {
++struct FragmentBindingSample {
++    unsigned draws = 0;
++    uint64_t operations = 0;
++    unsigned addressScans = 0;
++    double descriptorSet = 0, bindOps = 0, deviceAddress = 0, implicit = 0;
++};
++thread_local FragmentBindingSample fragmentBindingSample;
++bool measureMacPadFragmentBindings() {
++    static const bool enabled = getenv("MACWS_MVK_FRAGMENT_BINDINGS") != nullptr;
++    return enabled;
++}
++}
++
+@@ -642,0 +657,2 @@
++    const auto setStart = (vkStage == kMVKShaderStageFragment && measureMacPadFragmentBindings())
++        ? mvkGetTimestamp() : 0;
+@@ -652,0 +669 @@
++    const auto opsStart = setStart ? mvkGetTimestamp() : 0;
+@@ -653,0 +671 @@
++    const auto addressStart = setStart ? mvkGetTimestamp() : 0;
+@@ -662,2 +680,4 @@
+-	}
+-
++        if (setStart) ++fragmentBindingSample.addressScans;
++	}
++
++    const auto implicitStart = setStart ? mvkGetTimestamp() : 0;
+@@ -726,2 +746,18 @@
+-		bindings.buffers[idx] = MVKStageResourceBindings::InvalidBuffer();
+-	}
++        bindings.buffers[idx] = MVKStageResourceBindings::InvalidBuffer();
++    }
++    if (setStart) {
++        fragmentBindingSample.operations += resources.bindScript.ops.contents().size();
++        fragmentBindingSample.descriptorSet += mvkGetElapsedMilliseconds(setStart, opsStart);
++        fragmentBindingSample.bindOps += mvkGetElapsedMilliseconds(opsStart, addressStart);
++        fragmentBindingSample.deviceAddress += mvkGetElapsedMilliseconds(addressStart, implicitStart);
++        fragmentBindingSample.implicit += mvkGetElapsedMilliseconds(implicitStart);
++        if (++fragmentBindingSample.draws == 50000) {
++            fprintf(stderr, "MacPad fragment bindings draws=%u operations=%llu address_scans=%u"
++                            " set_ms=%.2f ops_ms=%.2f address_ms=%.2f implicit_ms=%.2f\n",
++                    fragmentBindingSample.draws, (unsigned long long)fragmentBindingSample.operations,
++                    fragmentBindingSample.addressScans, fragmentBindingSample.descriptorSet,
++                    fragmentBindingSample.bindOps, fragmentBindingSample.deviceAddress,
++                    fragmentBindingSample.implicit);
++            fragmentBindingSample = {};
++        }
++    }
+@@ -1442,0 +1479,15 @@
 +namespace {
 +struct DrawStageSample {
 +    unsigned draws = 0;
@@ -69,15 +119,15 @@
 +}
 +}
 +
-@@ -1468,0 +1484 @@
+@@ -1468,0 +1520 @@
 +    const auto stateStart = macwsMeasureDrawStages() ? mvkGetTimestamp() : 0;
-@@ -1469,0 +1486 @@
+@@ -1469,0 +1522 @@
 +    const auto vertexStart = stateStart ? mvkGetTimestamp() : 0;
-@@ -1477,0 +1495 @@
+@@ -1477,0 +1531 @@
 +    const auto fragmentStart = stateStart ? mvkGetTimestamp() : 0;
-@@ -1478,0 +1497 @@
+@@ -1478,0 +1533 @@
 +    const auto residencyStart = stateStart ? mvkGetTimestamp() : 0;
-@@ -1479,0 +1499,13 @@
+@@ -1479,0 +1535,13 @@
 +    if (stateStart) {
 +        drawStageSample.state += mvkGetElapsedMilliseconds(stateStart, vertexStart);
 +        drawStageSample.vertex += mvkGetElapsedMilliseconds(vertexStart, fragmentStart);
