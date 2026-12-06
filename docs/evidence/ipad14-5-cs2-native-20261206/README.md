@@ -477,6 +477,35 @@ by GPU command error `00000102` and a guest signal 11. Temperature at the
 end was 26.19 °C with nominal thermal state. Retaining the legacy encoder
 therefore did not make this map playable.
 
+The exact shader observer in `cs2-offline-exact-shader.log` identified the
+compute module `d35c14da434414f8` with an `8×4×1` threadgroup, and
+reproduced the first shadow pipeline failure with vertex module
+`8a8651a55bd30a9b` and fragment module `cced53bc3a837b7a`. All three
+private captures passed SPIRV-Tools validation for Vulkan 1.3 with
+scalar block layout. The exact compute MSL also compiled into a real
+pipeline on the development Mac. The failing compute and fragment modules
+both contain `OpGroupNonUniformBitwiseOr`, translated to `simd_or` in
+their captured MSL. This is a shared operation, not a confirmed cause.
+
+A scoped MoltenVK build selected Depth32Float backing for Vulkan
+`VK_FORMAT_D16_UNORM` across Metal descriptors. This reproduced the same
+compute error and failed the same shader pair at depth format 252 instead
+of 250. The driver also correctly rejected buffer-to-image copies whose
+element width had changed. Runtime-confirmed in
+`cs2-offline-depth32-control.log`; the run again ended at
+`VK_ERROR_DEVICE_LOST`. This trial did not establish any valid format
+substitution.
+
+A second scoped driver lowered unsigned `simd_or` into per-bit
+`simd_any` votes in three identified modules. The development M1 Mac
+returned `ffffffff` for both implementations in two real 32-lane
+subgroups, and compiled both forms of the game's compute MSL. On the M2
+iPad, `cs2-offline-simd-or-control.log` confirmed that the driver rewrote
+one reduction in the compute module and four each in two fragment
+modules. The original compute module still failed, another rewritten
+fragment module still failed, and the run again reached command error
+`00000102`. The reduction alone does not explain the failures.
+
 ## Reproduce the host build
 
 Apply `fexcore-ventura.patch` after the AArchX port as pinned by
