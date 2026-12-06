@@ -894,6 +894,62 @@ submitted zero of them directly. The visible loading-screen frames cannot
 be scored as gameplay, and the input broker's two W events in that interval
 do not establish movement. Temperature stayed nominal.
 
+### Larger command batches and completed game pixels
+
+A structurally checked shader scan accepted all ten masks of the 397-KiB
+fragment module `53d105079f8b4a6f` after raising the isolated converter's
+input bound from 256 to 512 KiB. The driver (`map-mask-512.4VaoLj6F`)
+logged the applied scan and again lost the device with `00000103` and
+`submitSerial=0`. That second callback showed `0x89ef0` command bytes
+in a `0x100000` allocation, with `0x1c4e0` segment bytes.
+
+In `map-kcmd-large.JZlVXdWh`, the same driver and FEX build used a staged
+inspector accepting the observed 1-MiB allocation class for the CS2 test
+process. The run reached its seven-minute deadline with no IOGPU callback
+errors and periods of 146–171 Vulkan presents per ten seconds. The sampled
+Host frames were black. Temperature stayed nominal at 23.19 °C to 22.89 °C.
+
+An optional forward compactor moves only each record and the intervening
+bytes while applying the same size and range adjustments. The existing
+23 focused ABI tests passed on the staged source. A local 360-record replay
+assembled from the exact Weather fixture produced identical command bytes,
+list bytes and record counts. The median in-process replay time on the
+development Mac fell from 5.046 ms to 0.115 ms over 30 paired samples.
+Absolute timings include the replay harness and do not measure the iPad.
+
+The compactor with direct production enabled (`map-kcmd-linear-direct.twsgoEZW`)
+reached the seven-minute deadline with no IOGPU callback errors. A completed
+drawable, sequence 1225 at 1366×1024, showed first-person Dust II with a
+textured P2000, hands, walls and HUD. The same run's Host captures still
+showed the loading screen. Host logged `capability=NO` and
+`heartbeat-window=0` with the correct producer sequence advancing. One
+test interval reported two key events at the SDL pump, with 12.17 ms
+event age. This did not establish on-screen movement. In the later periods,
+the game recorded 184–214 Vulkan presents per ten seconds. Temperature
+remained nominal from 22.59 °C to 23.69 °C. Metal pipeline errors remain.
+
+### Visible gameplay through the exact fullscreen window
+
+The [staged gameplay patch](cs2-gameplay-bringup.patch) adds the existing
+fullscreen canvas capability for the exact `local.cs2metal.macpad` bundle
+and `cs2` executable. It leaves the Host's independent focus, geometry,
+heartbeat and completed-drawable requirements in force. In
+`map-cs2-canvas.DcXC7Lal`, the Host recorded
+`catalyst-drawable presented pid=87615 surface=258 sequence=500 size=1366x1024 status=4 error=nil`,
+then `authoritative=YES` with window 87 and the matched producer size.
+Two rendered Host captures before and after a 0.8-second W hold show the
+player moving toward the Dust II archway. The P2000 material is visible
+in both. SDL reported two key events in the corresponding run interval.
+
+Six exact-PID Host samples at 960×600, CMAA2 and FSR off measured
+16.71, 19.01, 17.69, 17.56, 17.68 and 18.44 average visible FPS.
+The 19.01-FPS interval counted 255 unique presented frames over a
+13.36-second span, with 108.40 ms p99 and a corresponding 9.23 FPS
+1% low. The slower intervals include the initial map transition and
+shader compilation. This validates first-person display and keyboard
+movement in local practice. Physical mouse capture and full material
+coverage still need testing. The runtime experiment remains staged.
+
 Use Dust II practice with the fixed 960×600 profile for the first scored
 test. Record the actual Host-presented unique frames, average FPS, 1% low,
 start/end thermal state, and a visible movement witness. Keep the map,

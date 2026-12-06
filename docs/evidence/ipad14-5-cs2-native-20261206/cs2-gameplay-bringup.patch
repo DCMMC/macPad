@@ -1,0 +1,220 @@
+--- a/libmachook/mac_hooks.m
++++ b/libmachook/mac_hooks.m
+@@ -19092,7 +19092,7 @@
+ #define MACWS_AGX_KCMD_INSPECT_MAX 0x80000u
+ #define MACWS_AGX_SEGMENT_INSPECT_MAX 0x40000u
+ #define MACWS_FAST_SUBMIT_RING_COUNT 48u
+-#define MACWS_FAST_SUBMIT_COMMAND_CAP MACWS_AGX_KCMD_INSPECT_MAX
++#define MACWS_FAST_SUBMIT_COMMAND_CAP 0x100000u
+ #define MACWS_FAST_SUBMIT_SEGMENT_CAP MACWS_AGX_SEGMENT_INSPECT_MAX
+
+ struct macws_fast_submit_entry {
+@@ -20919,8 +20919,10 @@
+         atomic_fetch_add(&g_macws_multisegment_log_batches, 1) < 4;
+
+     unsigned fixed = 0;
+-    for (uint32_t reverse = count; reverse > 0; reverse--) {
+-        uint32_t i = reverse - 1;
++    size_t copied_through = 0;
++    size_t removed = 0;
++    uint32_t signal_index = 0;
++    for (uint32_t i = 0; i < count; i++) {
+         unsigned char *range = segment_list + pair_offsets[i];
+         uint32_t start = *(uint32_t *)(range + 0x00);
+         uint32_t end = *(uint32_t *)(range + 0x04);
+@@ -20959,9 +20961,14 @@
+         // ABI window.  Admit the observed value only under the Stray contract
+         // and preserve it byte-for-byte instead of turning payload semantics
+         // into a layout discriminator.
++        // Diagnostic A/B from CS2 submit 863. All independent subtype-1
++        // layout anchors still apply before either zero window is removed.
++        BOOL cs2_kcmd_diagnostic =
++            !strcmp(getprogname(), "cs2") &&
++            getenv("MACWS_CS2_KCMD_CAPTURE_AB") != NULL;
+         BOOL subtype1_field_4d0_ffff_compat =
+             subtype1_field_4d0 == 0xffff &&
+-            macws_stray_agx_compat_enabled();
++            (macws_stray_agx_compat_enabled() || cs2_kcmd_diagnostic);
+         int subtype1_anchors = subtype1 && span <= 0x1000 &&
+             memcmp(record + 0xd8,
+                 "\x03\x00\x6b\x00\x12\x00\x3a\x00", 8) == 0 &&
+@@ -21009,7 +21016,12 @@
+             *(uint64_t *)(record + 0x1f8) == 0x100000 &&
+             *(uint64_t *)(record + 0x200) != 0 &&
+             macws_submit_bytes_are_zero(record + 0x288, 0x10) &&
+-            *(uint32_t *)(record + 0x304) == 0x100 &&
++            (*(uint32_t *)(record + 0x304) == 0x100 ||
++             (cs2_kcmd_diagnostic &&
++              *(uint32_t *)(record + 0x304) == 0x300 &&
++              (*(uint32_t *)(record + 0x308) == 0 ||
++               *(uint32_t *)(record + 0x308) == 1 ||
++               *(uint32_t *)(record + 0x308) == 2))) &&
+             // Do not constrain +0x308: runtime controls have now observed
+             // 0, 1 and 0x10291939 here.  Paired producer disassembly places
+             // it after the deleted window, so it is payload to shift rather
+@@ -21392,27 +21404,25 @@
+             !subtype3_mode2_resource_compute &&
+             !subtype3_ue4_resource_anchors &&
+             !trailerless_compute &&
+-            !subtype3_resource_compat)
++            !subtype3_resource_compat) {
++            *(uint32_t *)(range + 0x00) = start - (uint32_t)removed;
++            *(uint32_t *)(range + 0x04) = end - (uint32_t)removed;
+             continue;
++        }
+
+         uint32_t shrink = subtype1_anchors ? 0x20 : 0x10;
++        if (removed && start > copied_through) {
++            memmove(commands + copied_through - removed,
++                    commands + copied_through, start - copied_through);
++        }
+         if (subtype1_anchors) {
+-            // Delete both macOS-only zero windows from the complete remaining
+-            // storage tail.  Later segments have already been normalized and
+-            // are intentionally shifted together with that tail.
+-            memmove(record + 0x4c0, record + 0x4d0,
+-                    total - ((size_t)start + 0x4d0));
+-            total -= 0x10;
+-            memmove(record + 0x1c0, record + 0x1d0,
+-                    total - ((size_t)start + 0x1d0));
+-            total -= 0x10;
++            memmove(record + 0x4c0, record + 0x4d0, span - 0x4d0);
++            memmove(record + 0x1c0, record + 0x1d0, span - 0x1e0);
+             *(uint32_t *)(record + 0x28) = 0x7f8;
+             *(uint32_t *)(record + 0x2c) = 0x7c8;
+             macws_subtype1_semantic_field_diagnostic(sequence, i, record);
+         } else if (subtype2_anchors) {
+-            memmove(record + 0x288, record + 0x298,
+-                    total - ((size_t)start + 0x298));
+-            total -= 0x10;
++            memmove(record + 0x288, record + 0x298, span - 0x298);
+             *(uint32_t *)(record + 0x28) = 0x3e0;
+             *(uint32_t *)(record + 0x2c) = 0x3b0;
+         } else {
+@@ -21431,8 +21441,7 @@
+                  subtype3_resource_compat)
+                     ? 0x1d0 : 0x1cc;
+             memmove(record + delete_offset, record + delete_offset + 0x10,
+-                    total - ((size_t)start + delete_offset + 0x10));
+-            total -= 0x10;
++                    span - delete_offset - 0x10);
+             *(uint32_t *)(record + 0x28) = 0x1d8;
+             *(uint32_t *)(record + 0x2c) = 0x1a8;
+             if (subtype3_resource_compat &&
+@@ -21446,38 +21455,23 @@
+                     *(uint32_t *)(record + 0x128));
+             }
+         }
+-        memset(commands + total, 0, shrink);
+         *(uint32_t *)(record + 0x04) = (uint32_t)(span - shrink);
+-
+-        // This segment's end and every later segment's start/end are offsets
+-        // into the same compacted KCMD storage.
+-        *(uint32_t *)(range + 0x04) = end - shrink;
+-        for (uint32_t later = i + 1; later < count; later++) {
+-            unsigned char *later_range =
+-                segment_list + pair_offsets[later];
+-            *(uint32_t *)(later_range + 0x00) -= shrink;
+-            *(uint32_t *)(later_range + 0x04) -= shrink;
+-        }
+-        // Fragmented native IOGPU lists retain signal events between vendor
+-        // records.  A shrink in an earlier vendor record shifts the matching
+-        // signal and every later signal in the shared KCMD storage.  Earlier
+-        // signal ranges have already completed before this record and must
+-        // remain unchanged.
+-        for (uint32_t signal_index = 0;
+-             signal_index < signal_pair_count; signal_index++) {
+-            unsigned char *signal_range =
+-                segment_list + signal_pair_offsets[signal_index];
+-            if (*(uint32_t *)(signal_range + 0x00) >= end) {
+-                *(uint32_t *)(signal_range + 0x00) -= shrink;
+-                *(uint32_t *)(signal_range + 0x04) -= shrink;
+-            }
+-        }
+-        if (wrapper_pair_offset != UINT32_MAX) {
+-            unsigned char *wrapper_range =
+-                segment_list + wrapper_pair_offset;
+-            *(uint32_t *)(wrapper_range + 0x00) -= shrink;
+-            *(uint32_t *)(wrapper_range + 0x04) -= shrink;
+-        }
++        if (removed) memmove(record - removed, record, span - shrink);
++
++        // Vendor and signal ranges were validated in stream order. Publish
++        // each translated range once and copy each intervening byte once.
++        *(uint32_t *)(range + 0x00) = start - (uint32_t)removed;
++        while (signal_index < signal_pair_count) {
++            unsigned char *signal = segment_list + signal_pair_offsets[signal_index];
++            uint32_t signal_start = *(uint32_t *)(signal + 0x00);
++            if (signal_start >= end) break;
++            *(uint32_t *)(signal + 0x00) = signal_start - (uint32_t)removed;
++            *(uint32_t *)(signal + 0x04) -= (uint32_t)removed;
++            signal_index++;
++        }
++        removed += shrink;
++        copied_through = end;
++        *(uint32_t *)(range + 0x04) = end - (uint32_t)removed;
+         fixed++;
+         if (log_segments) fprintf(stderr,
+                 "#### AGX_SUBMIT_DIAG #%u TEMP-KCMD-SEGMENT-LIST-FIX "
+@@ -21485,8 +21479,26 @@
+                 "shrink=%#x storage=%#zx wrappedTail=%s\n",
+                 sequence, i, count,
+                 subtype1_anchors ? 1 : (subtype2_anchors ? 2 : 3),
+-                start, end, end - shrink, shrink, total,
++                start, end, end - (uint32_t)removed, shrink, total - removed,
+                 wrapper_pair_offset == UINT32_MAX ? "NO" : "YES");
++    }
++    if (removed) {
++        if (copied_through < total) {
++            memmove(commands + copied_through - removed,
++                    commands + copied_through, total - copied_through);
++        }
++        total -= removed;
++        memset(commands + total, 0, removed);
++        for (; signal_index < signal_pair_count; signal_index++) {
++            unsigned char *signal = segment_list + signal_pair_offsets[signal_index];
++            *(uint32_t *)(signal + 0x00) -= (uint32_t)removed;
++            *(uint32_t *)(signal + 0x04) -= (uint32_t)removed;
++        }
++        if (wrapper_pair_offset != UINT32_MAX) {
++            unsigned char *wrapper = segment_list + wrapper_pair_offset;
++            *(uint32_t *)(wrapper + 0x00) -= (uint32_t)removed;
++            *(uint32_t *)(wrapper + 0x04) -= (uint32_t)removed;
++        }
+     }
+
+     // Runtime-confirmed native framing A/B for the first fully matched VS
+@@ -21706,9 +21718,18 @@
+                 result.sequence, descriptor_index,
+                 (unsigned long long)state, (unsigned long long)start,
+                 (unsigned long long)current, (unsigned long long)end);
++        // Staged CS2 A/B: the matched 0x103 command was 0x85420 bytes
++        // in a 0x100000 allocation. Keep the standard limit for other
++        // producers and retain all existing structure checks.
++        const BOOL inspect_cs2_large =
++            end > start && end - start == 0x100000 &&
++            !strcmp(getprogname(), "cs2") &&
++            getenv("MACWS_CS2_KCMD_CAPTURE_AB") != NULL;
++        const size_t command_inspect_limit = inspect_cs2_large
++            ? 0x100000U : MACWS_AGX_KCMD_INSPECT_MAX;
+         if (!macws_plausible_agx_pointer(start_raw, 1) ||
+             current <= start ||
+-            current - start > MACWS_AGX_KCMD_INSPECT_MAX || end < current) {
++            current - start > command_inspect_limit || end < current) {
+             if (verbose) fprintf(stderr,
+                     "#### AGX_SUBMIT_DIAG #%u descriptor[%u] KCMD bounds invalid\n",
+                     result.sequence, descriptor_index);
+--- a/libmachook/AppInputBridge.m
++++ b/libmachook/AppInputBridge.m
+@@ -8745,7 +8745,10 @@
+     return [identifier isEqualToString:
+                 MacWSRuntimeString("com.annapurnainteractive.Stray")] ||
+         [identifier isEqualToString:
+-                MacWSRuntimeString("com.The-Fun-Pimps.7-Days-To-Die")];
++                MacWSRuntimeString("com.The-Fun-Pimps.7-Days-To-Die")] ||
++        ([identifier isEqualToString:
++                MacWSRuntimeString("local.cs2metal.macpad")] &&
++         strcmp(getprogname(), "cs2") == 0);
+ }
+
+ static NSSet *MacWSVisibleWindowNumberSnapshot(id application) {
