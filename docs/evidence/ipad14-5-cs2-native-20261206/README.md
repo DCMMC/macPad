@@ -461,8 +461,21 @@ and keeps argument buffers enabled. The rebuilt control selects the latter
 path in one process and gives it a distinct Vulkan pipeline-cache UUID.
 The Metal compiler on the development M1 Mac compiled a standalone compute
 shader that dynamically indexes arrays of the same sizes used by the game.
-That result applies only to the development Mac's compiler. The iPad's
-native compiler and the MacPad compiler path require separate measurements.
+The corresponding standalone iPad probes exited 137 before printing a
+compiler result. They cannot establish support or rejection on the device.
+
+The actual game did start with the rebuilt driver, and
+`cs2-offline-encoder-control.log` confirmed both the selected encoder
+and `vkCreateDevice returned 0`. The 1280×960 Host drawable showed CS2
+loading. Three depth-only render pipelines failed with
+`errorDomain=AGXMetal13_3 errorCode=3`. Pipelines 40 and 41 both used
+`MainVs/MainPs`, zero color formats, Metal depth format 250, stencil
+format 0, and one sample. Pipeline 40 failed and pipeline 41 returned a
+real pipeline, so those descriptor fields and display names alone do not
+distinguish the failing shaders. A compute pipeline also failed, followed
+by GPU command error `00000102` and a guest signal 11. Temperature at the
+end was 26.19 °C with nominal thermal state. Retaining the legacy encoder
+therefore did not make this map playable.
 
 ## Reproduce the host build
 
