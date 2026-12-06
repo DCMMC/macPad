@@ -1,0 +1,93 @@
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -415,0 +416,18 @@
++namespace {
++struct EncodeSample {
++    double total = 0;
++    double beginRenderPass = 0;
++    double drawState = 0;
++    unsigned buffers = 0;
++    unsigned commands = 0;
++    unsigned renderPasses = 0;
++    unsigned draws = 0;
++};
++thread_local EncodeSample encodeSample;
++thread_local bool sampleThisBuffer = false;
++bool macwsMeasureEncode() {
++    static const bool enabled = getenv("MACWS_MVK_ENCODE_PROFILE") != nullptr;
++    return enabled;
++}
++}
++
+@@ -419,0 +438,2 @@
++    sampleThisBuffer = macwsMeasureEncode();
++    const auto sampledStart = sampleThisBuffer ? mvkGetTimestamp() : 0;
+@@ -422,0 +443,12 @@
++    if (sampleThisBuffer) {
++        encodeSample.total += mvkGetElapsedMilliseconds(sampledStart);
++        if (++encodeSample.buffers == 1200) {
++            fprintf(stderr, "MacPad encode profile buffers=%u commands=%u total_ms=%.2f "
++                            "render_passes=%u render_pass_ms=%.2f draws=%u draw_state_ms=%.2f\n",
++                    encodeSample.buffers, encodeSample.commands, encodeSample.total,
++                    encodeSample.renderPasses, encodeSample.beginRenderPass,
++                    encodeSample.draws, encodeSample.drawState);
++            encodeSample = {};
++        }
++        sampleThisBuffer = false;
++    }
+@@ -454,0 +487 @@
++        if (sampleThisBuffer) ++encodeSample.commands;
+@@ -772,0 +806 @@
++    const auto sampledStart = sampleThisBuffer ? mvkGetTimestamp() : 0;
+@@ -852,0 +887,4 @@
++    if (sampledStart) {
++        encodeSample.beginRenderPass += mvkGetElapsedMilliseconds(sampledStart);
++        ++encodeSample.renderPasses;
++    }
+@@ -965,0 +1004 @@
++    const auto sampledStart = sampleThisBuffer ? mvkGetTimestamp() : 0;
+@@ -976,0 +1016,4 @@
++    if (sampledStart) {
++        encodeSample.drawState += mvkGetElapsedMilliseconds(sampledStart);
++        ++encodeSample.draws;
++    }
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+@@ -1442,0 +1443,15 @@
++namespace {
++struct DrawStageSample {
++    unsigned draws = 0;
++    double state = 0;
++    double vertex = 0;
++    double fragment = 0;
++    double residency = 0;
++};
++thread_local DrawStageSample drawStageSample;
++bool macwsMeasureDrawStages() {
++    static const bool enabled = getenv("MACWS_MVK_DRAW_STAGES") != nullptr;
++    return enabled;
++}
++}
++
+@@ -1468,0 +1484 @@
++    const auto stateStart = macwsMeasureDrawStages() ? mvkGetTimestamp() : 0;
+@@ -1469,0 +1486 @@
++    const auto vertexStart = stateStart ? mvkGetTimestamp() : 0;
+@@ -1477,0 +1495 @@
++    const auto fragmentStart = stateStart ? mvkGetTimestamp() : 0;
+@@ -1478,0 +1497 @@
++    const auto residencyStart = stateStart ? mvkGetTimestamp() : 0;
+@@ -1479,0 +1499,13 @@
++    if (stateStart) {
++        drawStageSample.state += mvkGetElapsedMilliseconds(stateStart, vertexStart);
++        drawStageSample.vertex += mvkGetElapsedMilliseconds(vertexStart, fragmentStart);
++        drawStageSample.fragment += mvkGetElapsedMilliseconds(fragmentStart, residencyStart);
++        drawStageSample.residency += mvkGetElapsedMilliseconds(residencyStart);
++        if (++drawStageSample.draws == 50000) {
++            fprintf(stderr, "MacPad draw stages draws=%u state_ms=%.2f vertex_ms=%.2f "
++                            "fragment_ms=%.2f residency_ms=%.2f\n",
++                    drawStageSample.draws, drawStageSample.state, drawStageSample.vertex,
++                    drawStageSample.fragment, drawStageSample.residency);
++            drawStageSample = {};
++        }
++    }

@@ -950,6 +950,72 @@ shader compilation. This validates first-person display and keyboard
 movement in local practice. Physical mouse capture and full material
 coverage still need testing. The runtime experiment remains staged.
 
+### Queue offload and rendering profile (2026-12-07)
+
+With the same video configuration, `MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0`
+moved encoding off `VKRenderThread`. In `map-cs2-async-submit.nXHYDWr0`,
+the Host scored 18.65, 17.85 and 24.59 FPS. The best interval contained
+329 unique visible frames, with a 17.13 FPS 1% low by the same p99
+calculation. The coincident Host capture shows Dust II mid doors, the
+weapon and the HUD. Some material defects remain, including a black
+section of the truck model. Temperature was nominal, 23.19–23.29 °C.
+The engine later reached 278 Vulkan presents per ten seconds, without a
+coincident scored Host interval at that rate.
+
+The FSR setting 3 control reached 18.0 visible FPS in the first exact-PID
+interval and 187–196 Vulkan presents per ten seconds after warm-up. Its
+temperature was nominal at 23.50–23.69 °C. The separate instrumented
+queue-offload run (`map-cs2-submit-profile.ycHS5mzP`) reported 21.282 ms
+per Vulkan submit encoding interval and 11.839 ms per GPU command buffer.
+These averages have different denominators and must not be added as a
+frame time. A 16-ms guest-thread sampler attributed 22.2% of its 13,580
+samples to `_kernelrpc_mach_vm_protect_trap`, mostly on `main`. Native
+MoltenVK worker threads are outside that sampler. The ordinary W^X adapter
+passed the CRC/ELF probe with exit 42. A separate page-fault write control
+reached 34 successful write faults and 32 restores, then timed out.
+
+A source-checked experiment relocated the final discard operation while
+retaining each original predicate. The driver logged the change for four
+fragment modules, including `a24f1551a7f2ffe0` and `26a34f78cc3dd1c6`.
+All four still had render pipeline failures in the reported run. The
+result does not support moving discard as a general shader fix.
+
+Deferred Metal command buffer prefilling reached 22.00 visible FPS with
+17.13 FPS 1% low at 960×600. An independent 720×480 control with queue
+offload, CMAA2 and FSR disabled reached 20.95 visible FPS with 8.57 FPS
+1% low. The upstream low preset at 960×600 with FSR held off reached
+21.53 visible FPS in its best sampled interval. Disabling fast math did
+not resolve the repeated `a24f1551a7f2ffe0` and `bfbb755363760af1`
+pipeline errors. All these runs stayed in nominal thermal state.
+
+The [MoltenVK encoding profiler](moltenvk-encode-profile.patch) adds
+opt-in aggregate timing to revision `5189f8de86ec365860f63bf1da736815cfaea5cd`.
+`MACWS_MVK_ENCODE_PROFILE=1` reports after 1,200 command buffers per
+encoding thread. `MACWS_MVK_DRAW_STAGES=1` breaks down draw-state work
+after 50,000 draws. The first profile (`map-cs2-encode-profile.EoXdjTp0`)
+included the following steady interval:
+
+```text
+MacPad encode profile buffers=1200 commands=1582697 total_ms=12393.84 render_passes=55380 render_pass_ms=1061.82 draws=237956 draw_state_ms=10497.50
+```
+
+Draw-state work occupied about 85% of sampled encoding time in this
+interval. Render-pass setup took about 9%. The measurement includes
+clock-read overhead, and each aggregate is per encoding thread.
+
+The next profile (`map-cs2-state-profile.0pYMNs39`) reported the following
+draw-state breakdown. Fragment stage resource binding consumed about
+83% of the instrumented draw-state time in this sample. Fixed-function
+state and the final residency calls were each under 0.2%.
+
+```text
+MacPad draw stages draws=50000 state_ms=2.42 vertex_ms=494.22 fragment_ms=2497.07 residency_ms=3.55
+```
+
+The fast-math-off control reached 23.67 visible FPS and 19.99 FPS 1% low
+over its best sampled interval. The highest visible average observed
+across these controls remains 24.59 FPS with queue offload.
+
 Use Dust II practice with the fixed 960×600 profile for the first scored
 test. Record the actual Host-presented unique frames, average FPS, 1% low,
 start/end thermal state, and a visible movement witness. Keep the map,
