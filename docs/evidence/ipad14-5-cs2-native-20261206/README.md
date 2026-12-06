@@ -506,6 +506,25 @@ modules. The original compute module still failed, another rewritten
 fragment module still failed, and the run again reached command error
 `00000102`. The reduction alone does not explain the failures.
 
+### GPU submission after the pipeline errors
+
+The full IOGPU observer separately matched the command-buffer callback and
+the error getter to submit serial 863, which reported
+`MTLCommandBufferErrorDomain` code 1, detail `00000102`. The flight recorder
+saved the complete 254,512-byte command stream and 44,288-byte list.
+Their SHA-256 values are, respectively,
+`cd1ddf0eb4ff13cb5de062c92601bc93f2229cd624c88fc990b2b2ae199e9376`
+and `5d230fbf5e8bccf03cd6f5ee77a944199c7a62e891d1d387496d185e7f9ee6ec`.
+
+The offline decoder validated one fragment with 142 vendor records and
+two event ranges. Of the 142 vendor records, 137 had been translated.
+Untranslated subtype-1 records 16, 19, 20 and 21 retained the macOS
+`0x818/0x7e8` core and the preserved payload `+0x4d0=0xffff` covered by
+the existing Stray-only rule. Record 40 retained the macOS subtype-2
+`0x3f0/0x3c0` core. It passed the other subtype-2 anchors but had payload
+words `+0x304=0x300` and `+0x308=2`. This is a submission-side
+compatibility candidate alongside the earlier shader compile errors.
+
 ## Reproduce the host build
 
 Apply `fexcore-ventura.patch` after the AArchX port as pinned by
