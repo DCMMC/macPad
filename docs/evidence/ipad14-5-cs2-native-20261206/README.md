@@ -812,6 +812,16 @@ nominal, 30.29 °C to 30.59 °C. This rules out the direct Metal 3
 argument encoder as a necessary condition for the black output in this
 profile. The readback probe was off for that run.
 
+Keeping the same legacy-encoder build and CMAA2 profile, a follow-up
+changed only `videocfg_fsr_detail` from 2 to 0
+(`mask-tail-legacy-fsr-off.JuUKIgNC`). It reached the deadline with
+four render pipeline failures, zero compute pipeline failures and no
+logged device loss. The late capture was taken after the deadline and
+showed the desktop, so it supplies no in-map rendering evidence. The
+run stayed nominal from 30.09 °C to 30.39 °C. Cleanup verified the
+baseline 960×600, 2× MSAA and FSR 2 profile, the original staged hook
+hash, and the absence of the game process and diagnostic markers.
+
 ### Anti-aliasing control
 
 The isolated anti-aliasing trial kept 960×600 and FSR setting `2`, changed
