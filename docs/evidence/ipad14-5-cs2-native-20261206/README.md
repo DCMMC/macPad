@@ -564,6 +564,273 @@ still returned code 3 with the default limit. The deadline ended before
 a fourth result. This independently reproduces the compute error before
 map rendering, input, or a GPU command from the game can be involved.
 
+### Native M2 compute control and CMAA2 trial
+
+The native iPadOS control fed the same 7,993-byte `MainCs` Metal source
+(SHA-256 `7ff1061c2e34552c4f0a3d8f2fa98fd5f3161c3ffbae60386d63e645fde353fc`)
+to the iPad's `AGXG14GDevice`. The first attempts without the GPU
+user-client entries from the project's native probe profile did not obtain a
+device. With those entries, `native-capture.log` recorded real Metal 3.0
+pipelines for both threadgroup limits:
+
+```text
+device=Apple M2 GPU command_source_bytes=7993
+source=moltenvk language=0x30000 library=yes functions=1 error=
+pipeline maxThreads=0 result=yes domain=- code=0 description=-
+pipeline maxThreads=32 result=yes domain=- code=0 description=-
+```
+
+The macOS M1 control also created both pipelines. Together with the pre-map
+MacPad replay, these results locate a compatibility failure in MacPad's
+Metal path on this device. They leave the cause within that path open.
+
+With the [Metal library export probe](../../../misc/ios_metal_library_export_probe.m)
+set to Metal 3.0, native Metal serialized the real one-function library to
+11,552 bytes (SHA-256
+`3316bb6e3ad7fee0ef6bdf10a9731ecf894e919e16863460a2ff248acd8d35e4`).
+The existing iPadOS external-compute probe loaded it and returned a real
+`AGXG14GFamilyComputePipeline` with `error-code=0`, without submitting work.
+The same native loader rejected the archive converted to the Mac Catalyst
+container and `air64-apple-ios16.0.0-macabi`, citing `This library format is
+not supported on this platform (or was built with an old version of the tools)`.
+MacPad's macOS Metal loader accepted that same converted archive (SHA-256
+`d8908fa561a57f905cf5bd7c57ca581c6434af7cc37bee84315c81889df6f549`).
+In `macpad-archive-replay.log` a private MoltenVK build used the returned
+`MainCs` function to request a real compute pipeline before Vulkan device
+creation finished:
+
+```text
+MacPad archive replay: load=1 domain=- code=0 error=-
+MacPad archive replay: compute=0 domain=AGXMetal13_3 code=3 error=Compiler encountered an internal error
+cs2metal: vkCreateDevice returned 0
+```
+
+Changing the source compiler or target version alone did not produce a
+usable pipeline. The archive conversion still changes the AIR target and
+container, and this experiment does not identify which MacPad codegen
+input or backend behavior requires adaptation.
+
+A second replay replaced the full game with the existing Vulkan buffer
+readback probe and the installed libmachook. `macpad-archive-vulkan-probe.log`
+recorded the same `MacPad archive replay: compute=0 domain=AGXMetal13_3 code=3`
+failure, then `vulkan buffer readback matched=1024/1024 value=0x42abf120`.
+The `macpad-compiler-new.log` trace saw the same 9,184-byte kind-1 request
+enter three compiler workers (49263–49265), with request hash
+`42fb4d34012984f1` and no corresponding reply in this observer. The raw
+request SHA-256 was
+`5e882e9bd5c5107bd2b8601eb0f5a8973174916715ccb4e0bd7fe82f245e1536`.
+It contains `MainCs` AIR targeting `air64-apple-ios16.0.0-macabi`.
+The absence of a reply in this observer does not distinguish a worker
+failure from an unobserved reply path. The exact cached macOS images are
+`AGXMetal13_3` UUID `727C250E-554D-3921-A5B3-48DAE6195B79` and
+`AGXCompilerCore` UUID `06D0220B-1AAF-31C7-9336-4C6FC22A375B`.
+
+A native iPadOS control renamed only the entry point to `MainCsControl`
+so an earlier pipeline cache entry could not satisfy the request. The
+native worker accepted a kind-1 input beginning
+`00000086-0104c604-d0000000-24000000`, and its 5,760-byte reply began
+`03000000-00000000-02000000-00000000-14080000-00000000`. The native and
+MacPad request captures both contain AIR, but differ in envelope offsets
+and bitcode encoding. In particular, the native payload starts with the
+raw LLVM bitcode signature at `+0x118`. The replay's payload at `+0x120`
+is an LLVM wrapper around that encoding. These observations are candidates
+for controlled comparison, without evidence that any single field explains
+the failure.
+
+The on-device Apple LLVM reader parsed both the original AIR and the
+LLVM-15-converted AIR with `status=0` and `error=nil`. The same Apple LLVM
+then rewrote the original module's target to `air64-apple-ios16.0.0-macabi`.
+The archive rebuilt around that module (SHA-256
+`cfecab82e398b49ef784ed6b1f99049cbb2e8edfd243168775eb680540c1826d`)
+also loaded, and the same Vulkan probe again returned code 3 while its
+buffer readback passed. In `macpad-apple-writer-compiler.log` the request
+shrank to 8,800 bytes and retained the `e0000000` envelope field. This
+rules out the use of the external LLVM writer as a necessary condition for
+the observed failure. The compiler's actual rejection has not been traced.
+
+### Bit-mask iteration control
+
+With the same MacPad Vulkan readback probe, an ordinary compute shader, a
+shader using the captured CS2 argument-buffer layout, and a shader computing
+only the subgroup OR and storing its mask all created real pipelines. Each
+also returned a kind-1 compiler reply despite using the same `e0000000`
+envelope field as the failing request. The full compute shader still failed
+after initializing its two loop-carried booleans. A reduced shader retaining
+the data-dependent `ctz(mask)` and `mask &= mask - 1` loop failed both with
+the subgroup OR and with the original per-lane mask.
+
+For the full `MainCs` shader, replacing only the outer bit-mask walk with
+an ascending 32-bit scan succeeded (`macpad-fixed-vulkan-probe.log`):
+
+```text
+MacPad archive replay: load=1 domain=- code=0 error=-
+MacPad archive replay: compute=1 domain=- code=0 error=-
+vulkan buffer readback matched=1024/1024 value=0x42abf120
+```
+
+The scan visits exactly the set bits in the original order and retains the
+per-bit conditions and output writes. A separate GPU readback compared both
+full kernels with a CPU reference on the M2 iPad's native Metal and on the
+development M1 Mac. All 32 lanes matched for each of six masks, including
+zero, the high bit, a sparse combination, and all bits set. This is a
+compute-output witness. The fragment variants still require visual validation.
+
+An isolated MoltenVK build applied the scan to the exact SPIR-V/MSL pair for
+`d35c14da434414f8` and to the four matching loops of fragment module
+`cced53bc3a837b7a`. The stock game exercised both rewrites in
+`mask-scan-game.ne81fDol`. That run logged no compute-pipeline error. It
+reported four render-pipeline errors across fragment modules
+`98edf34e07a7066c`, `7dcf97c5ea061d05`, and `56c208b6faf12dd5`, then
+`VK_ERROR_DEVICE_LOST` with command error `00000102`. All three modules
+contain four instances of the same mask iteration shape. The run stayed
+nominal, from 23.79 °C to 24.59 °C. No gameplay interval was scored.
+
+The next build also scanned those three fragment modules. The four prior
+render failures disappeared from the 2× MSAA run. Vulkan then lost the
+device with `00000102`, and four different fragment modules failed on
+depth/stencil format 260. The identical driver with CMAA2 and FSR `2` again
+passed the earlier modules. It reached four new code-3 render failures on
+format 260 with one sample, followed by a guest signal 11. This makes 2× MSAA
+unnecessary for the later failure. Each of the eight newly captured
+fragment modules also uses the data-dependent mask walk. The endpoints
+reported nominal thermal state at 25.50 °C and 26.59 °C, respectively.
+
+### Compute resource registration abort
+
+An isolated driver with all eight additional fragment rewrites used the
+same 960×600 CMAA2 profile (`mask-late-cmaa2-submit.oxc0o3DF`). Two
+more previously failing modules exercised the rewrite. Both code-3
+render errors in this run named the same new fragment module,
+`86ca51a3995fa024`, with vertex module `68a6bc2f4efbc8f4`, one
+sample, and depth/stencil format 260. The captured fragment contains one
+more data-dependent bit-mask walk.
+
+The process then aborted with `Attempt to use unknown class`, with no
+matching GPU command error captured in that run. The faulting thread in
+`cs2-2026-12-06-210017.ips` went through `_objc_fatal`,
+`lookUpImpOrForward`, and `_objc_msgSend_uncached` from
+`AGXMetal13_3+0x2430ac` (`ContextCommon::useResourcesCommon`).
+Its callers were `AGXMetal13_3+0x252fa8`
+(`-[AGXG13GFamilyComputeContext useResources:count:usage:]`) and
+`libMoltenVK.mask-late.dylib+0x2e178`
+(`MVKMetalComputeCommandEncoderState::prepareComputeDispatch`).
+This places the abort at resource registration during compute encoding.
+The report does not establish where the resource became invalid. The
+device was nominal at 27.59 °C at cleanup.
+
+Keeping the same driver, the next control set
+`MVK_CONFIG_DEFER_SHADER_WRITE=0`, allocating writable textures at
+creation instead of replacing them on their first storage use. The
+`mask-late-nodefer.MRtfK2wP` run did not reproduce the unknown-class
+abort. It still logged two format-260 render pipeline errors, then
+`Lost VkDevice` with `00000102` and a guest signal 11. The reported
+temperature rose from 27.69 °C to 28.19 °C and remained nominal.
+The control establishes that the game can lose its GPU device with
+deferred shader-write allocation disabled. It does not establish the
+cause of the earlier Objective-C abort.
+
+A separate build added the exact scan rewrite for `86ca51a3995fa024`
+while keeping deferred allocation disabled. `mask-final-nodefer.iwAtiCRZ`
+logged the new rewrite and no further failure naming that module. Other
+format-260 render pipelines still returned code 3, including fragment
+modules `71132c5e8434d893` and `778d380acd4a3791`. MoltenVK again
+reported `00000102`, followed by `vkAcquireNextImageKHR returned -4` and
+a guest signal 11. The device stayed nominal from 28.29 °C to 28.89 °C.
+
+With the existing IOGPU observer enabled, the same isolated driver
+produced `mask-final-observed.jsiXr3Ox`. The completion callback and the
+NSError getter agreed on `submitSerial=992 fixed=136 code=1` with
+`Internal Error (00000102:Internal Error)`. The flight recorder saved the
+complete 248,344-byte command stream and 45,568-byte segment list, with
+SHA-256 hashes
+`d1f4bf72f40c8be8aa2da8608e0e677c2f4448698d90f765f63c1a7f59fcff8a`
+and `583a31e5de0b437e3e898fb9b536ccb3ba26947439c3602ef486cfb1d537c716`.
+The decoder validated 140 vendor records and two event ranges. All 29
+subtype-3 records and 107 of 111 subtype-1 records use the translated
+layout. Subtype-1 records 16, 19, 20 and 21 retain the macOS
+`0x818/0x7e8` layout and `+0x4d0=0xffff` seen in submit 863. No
+unconverted subtype-2 record was present in this submission. The run
+ended at 29.19 °C with nominal thermal state.
+
+The next control combined the same MoltenVK build and texture setting
+with the previously staged, CS2-only command-layout adapter. It kept
+the observed subtype-1 payload intact while moving it from macOS
+`+0x4d0` to native `+0x4b0`. In
+`mask-final-normalized.d7gTl27Y`, the observer recorded successful
+game command-buffer completions past the previous failure, including
+`submitSerial=1001 fixed=146` and `submitSerial=1974 fixed=142`.
+The game reached Vulkan present call 512 and the 190-second deadline
+without another observed device loss. The real Host drawable first
+showed the loading screen and later showed black, even as submissions
+continued. Six render pipeline failures still reported code 3. This
+run supplies a submission-side improvement, with map rendering and
+input acceptance still pending. It stayed nominal from 29.00 °C to
+29.29 °C and restored the staged shim and video settings on exit.
+
+### Swapchain readback control
+
+An eight-frame diagnostic added a Metal blit readback before presenting.
+On the second sampled drawable (`mask-readback-normalized.CtsTGKgs`,
+frame 2), the present command buffer completed with status 5 and all
+nine output words retained the `a5a5a5a5` sentinel. The error was
+`00000103` on the queue-present command buffer, with
+`submitSerial=100 fixed=0`. The capture contains 816 command bytes and
+288 list bytes. The leading range spans `0..0x108` and contains eleven
+0x18-byte type-6 events. A macOS-layout subtype-3 record
+(`0x1e8/0x1b8`) follows at `0x108..0x318`, then one type-5 event.
+The runtime and offline fragment parsers currently bound any event
+range to `0x30`, so neither accepted this list. The diagnostic added a
+new failing submit and yielded no pixel content. The original black
+frame remains unexplained by this trial.
+
+A follow-up sampled the drawable's linear BGRA IOSurface from the CPU
+after the present command completed. It added no encoder and used
+`kIOSurfaceLockReadOnly | kIOSurfaceLockAvoidSync`. In
+`mask-cpuread-normalized.cG0sJG7K`, frames 2, 32, 96, 232, 272 and
+384 reported command status 4 and lock result `0xe00002cc`
+(`kIOReturnCannotLock`). None of those samples read any pixels.
+The run reached its deadline while the GPU still completed command
+buffers, including `submitSerial=1957 fixed=132`. The reported
+temperature stayed nominal, from 29.00 °C to 29.50 °C.
+
+Adding exact source-checked scans for four later fragment modules
+removed the reobserved failures for `421065dafe73fa38`,
+`aa776fa7bf214948`, and `71132c5e8434d893` in
+`mask-tail-normalized.LxuGp7qk`. Other single-sample format-260
+pipelines still returned code 3. The Host displayed a very dim
+first-half team overlay without a usable world view. The run later
+lost the device with `00000103`, with `submitSerial=0` in both the
+callback and the error getter. The captured adjacent submissions
+cannot be assigned to that error. The run ended at 30.19 °C with
+nominal thermal state.
+
+The same driver using its legacy Metal argument encoders reached the
+test deadline (`mask-tail-legacy.jVPTnnCt`). There were nine render
+pipeline failures, zero compute pipeline failures, and no logged device
+loss. The late Host drawable remained black. The endpoint stayed
+nominal, 30.29 °C to 30.59 °C. This rules out the direct Metal 3
+argument encoder as a necessary condition for the black output in this
+profile. The readback probe was off for that run.
+
+### Anti-aliasing control
+
+The isolated anti-aliasing trial kept 960×600 and FSR setting `2`, changed
+only the saved anti-aliasing settings from 2× MSAA to CMAA2, and restored
+the original settings on exit. Vulkan traced single-sample 960×600 targets
+and 643×402 copies. A fresh 1280×960 Host snapshot showed the T/CT selection
+screen. The highest ten-second period in this run had 90 Vulkan presents
+with a 968.3 ms p99 submit interval. Render and compute pipeline creation
+still returned code 3. The engine subsequently logged
+`cs2metal: fatal signal 11 in guest code`, then exited. The device stayed
+nominal, from 23.29 °C at launch to 24.19 °C at cleanup. There is still no
+scored gameplay interval or valid comparison with MacBook FPS.
+
+Use Dust II practice with the fixed 960×600 profile for the first scored
+test. Record the actual Host-presented unique frames, average FPS, 1% low,
+start/end thermal state, and a visible movement witness. Keep the map,
+workload, FSR and launch path fixed when comparing 2× MSAA to CMAA2. The
+first target is 40 average visible FPS, followed by 50–60 FPS if feasible.
+
 ## Reproduce the host build
 
 Apply `fexcore-ventura.patch` after the AArchX port as pinned by
