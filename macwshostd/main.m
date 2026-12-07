@@ -28,6 +28,7 @@
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -42,6 +43,7 @@
 // left beside main.m must never shadow a newly synchronized protocol through
 // quoted-include search order.
 #include "../include/macws_control_protocol.h"
+#include "../include/macws_cs2_runtime.h"
 #include "../include/macws_file_copy.h"
 #include "../include/macws_host_protocol.h"
 #include "../include/macws_steam_mach_rendezvous_protocol.h"
@@ -360,6 +362,46 @@ static BOOL HasExecutableFileMode(const char *path) {
     struct stat status = {0};
     return path && stat(path, &status) == 0 && S_ISREG(status.st_mode) &&
         (status.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0;
+}
+
+static BOOL CS2RuntimeAvailable(void) {
+    static BOOL supported;
+    static dispatch_once_t deviceOnce;
+    dispatch_once(&deviceOnce, ^{
+        char machine[32] = {0};
+        char build[32] = {0};
+        size_t machineSize = sizeof(machine), buildSize = sizeof(build);
+        supported = sysctlbyname("hw.machine", machine, &machineSize, NULL, 0) == 0 &&
+            sysctlbyname("kern.osversion", build, &buildSize, NULL, 0) == 0 &&
+            !strcmp(machine, "iPad14,5") && !strcmp(build, "20A8372");
+    });
+    if (!supported) return NO;
+
+    // Only a locally provisioned runtime advertises a shortcut. The trust
+    // check below uses the same fixed, administrator-owned code paths.
+    struct stat directory = {0};
+    if (lstat(MACWS_CS2_ROOTFS MACWS_CS2_RUNTIME, &directory) != 0 ||
+        !S_ISDIR(directory.st_mode) || directory.st_uid != 0 ||
+        (directory.st_mode & 022) != 0) return NO;
+    const char *files[] = {
+        MACWS_CS2_ROOTFS MACWS_CS2_EXECUTABLE,
+        MACWS_CS2_ROOTFS MACWS_CS2_HOOK,
+        MACWS_CS2_ROOTFS MACWS_CS2_DRIVER,
+        MACWS_CS2_ROOTFS MACWS_CS2_LOADER,
+        MACWS_CS2_ROOTFS MACWS_CS2_SDL,
+        MACWS_CS2_ROOTFS MACWS_CS2_RUNTIME "/vulkan-icd.json",
+        MACWS_CS2_ROOTFS MACWS_CS2_RUNTIME "/baseline.json",
+        MACWS_CS2_ROOTFS MACWS_CS2_RUNTIME "/loader/glibc/ld-linux-x86-64.so.2",
+    };
+    for (size_t index = 0; index < sizeof(files) / sizeof(files[0]); index++) {
+        struct stat status = {0};
+        if (lstat(files[index], &status) != 0 || !S_ISREG(status.st_mode) ||
+            status.st_uid != 0 || (status.st_mode & 022) != 0) return NO;
+    }
+    return HasExecutableFileMode(MACWS_CS2_ROOTFS MACWS_CS2_EXECUTABLE) &&
+        access(MACWS_CS2_ROOTFS MACWS_CS2_RUNTIME "/game/game/bin/linuxsteamrt64/cs2", R_OK) == 0 &&
+        access(MACWS_CS2_ROOTFS MACWS_CS2_RUNTIME "/sniper/files/lib/x86_64-linux-gnu", R_OK | X_OK) == 0 &&
+        access(MACWS_CS2_ROOTFS MACWS_CS2_STEAM_CLIENT, R_OK) == 0;
 }
 
 // Catalyst's responsible-process carrier supplies HOME explicitly, but the
@@ -1164,6 +1206,7 @@ static void AddStatus(xpc_object_t reply) {
              "/var/mnt/rootfs/Applications/Steam.app/Contents/MacOS/steam_osx") ||
          HasExecutableFileMode(
              "/var/mnt/rootfs/Users/root/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx")));
+    xpc_dictionary_set_bool(reply, MACWS_CONTROL_KEY_CS2_AVAILABLE, CS2RuntimeAvailable());
     xpc_dictionary_set_bool(reply, "asphalt_available", HasExecutableFileMode(
         "/var/mnt/rootfs/Applications/Asphalt.app/Contents/MacOS/Asphalt"));
 }
@@ -2407,6 +2450,7 @@ static NSString *ApplicationSessionIdentifierForPath(NSString *rootPath) {
     if ([rootPath isEqualToString:@(kMapsExecutable)]) return @"maps";
     if ([rootPath isEqualToString:@(kWeatherExecutable)]) return @"weather";
     if ([rootPath isEqualToString:@(kAsphaltExecutable)]) return @"asphalt";
+    if ([rootPath isEqualToString:@MACWS_CS2_EXECUTABLE]) return @MACWS_CONTROL_APP_CS2;
     for (NSUInteger index = 0;
          index < sizeof(kAllowedApps) / sizeof(kAllowedApps[0]); index++) {
         if ([rootPath isEqualToString:@(kAllowedApps[index].rootPath)])
@@ -3760,6 +3804,104 @@ static BOOL LaunchSteam(NSString **message) {
     return YES;
 }
 
+static BOOL LaunchCS2(NSString **message) {
+    if (!CS2RuntimeAvailable()) {
+        *message = @"此设备尚未安装适用的 Counter-Strike 2 运行时";
+        return NO;
+    }
+    if (!JobHasPID(kWindowServerLabel, NULL) || !JobHasPID(kDisplayLabel, NULL)) {
+        *message = @"请先启动 macOS 工作区";
+        return NO;
+    }
+
+    pid_t pid = FindRunningRootExecutable(@MACWS_CS2_EXECUTABLE);
+    BOOL spawned = pid <= 1;
+    if (spawned) {
+        // Restore the provisioned CodeDirectories after a reboot. The
+        // platform still verifies each executable and dylib on load.
+        const char *trust[] = {
+            "/var/jb/usr/bin/timeout", "-k", "2", "15",
+            "/var/jb/usr/bin/python3", "/var/jb/usr/macOS/bin/macws_boot_trust.py",
+            MACWS_CS2_ROOTFS MACWS_CS2_EXECUTABLE,
+            MACWS_CS2_ROOTFS MACWS_CS2_HOOK, MACWS_CS2_ROOTFS MACWS_CS2_DRIVER,
+            MACWS_CS2_ROOTFS MACWS_CS2_LOADER, MACWS_CS2_ROOTFS MACWS_CS2_SDL,
+            NULL,
+        };
+        const char *logPath = MACWS_CS2_ROOTFS MACWS_CS2_RUNTIME "/launch.log";
+        if (unlink(logPath) != 0 && errno != ENOENT) {
+            *message = @"无法准备 Counter-Strike 2 启动日志";
+            return NO;
+        }
+        if (RunCommandToLog(trust, YES, logPath) != 0) {
+            *message = @"Counter-Strike 2 运行时代码准入失败";
+            return NO;
+        }
+        if (FindRunningSteamExecutable() <= 1 && !LaunchSteam(message)) return NO;
+
+        const char *arguments[] = {
+            kChrootExec, "501", "501", kRootFS, MACWS_CS2_EXECUTABLE, "run",
+            "--game-dir", MACWS_CS2_RUNTIME "/game",
+            "--runtime-dir", MACWS_CS2_RUNTIME "/sniper/files",
+            "--glibc", MACWS_CS2_RUNTIME "/loader/glibc",
+            "--baseline", MACWS_CS2_RUNTIME "/baseline.json",
+            "--overlay-dir", MACWS_CS2_RUNTIME "/overlay",
+            "--shims-dir", MACWS_CS2_RUNTIME "/shims",
+            "--", "-insecure", "-nojoy", "-windowed", "-w", "1280", "-h", "800",
+            "+fps_max", "60", NULL,
+        };
+        const char *environment[] = {
+            "HOME=/Users/root", "USER=mobile", "TMPDIR=/private/tmp",
+            "CS2METAL_STEAMCLIENT=" MACWS_CS2_STEAM_CLIENT,
+            "CS2METAL_SDL3=" MACWS_CS2_SDL, "SDL_VULKAN_LIBRARY=" MACWS_CS2_LOADER,
+            "CS2METAL_VULKAN_LOADER=" MACWS_CS2_LOADER,
+            "VK_DRIVER_FILES=" MACWS_CS2_RUNTIME "/vulkan-icd.json",
+            "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0", "MVK_CONFIG_DEFER_SHADER_WRITE=0",
+            "MACWS_MVK_USE_LEGACY_ARGUMENT_ENCODERS=1", "MACWS_MVK_SCAN_SHADER_MASK=1",
+            "MACWS_MVK_SCAN_VERTEX_MASK=1", "MACWS_MVK_SCAN_VECTOR_MASK=1",
+            "MACWS_CATALYST_DIRECT_DRAWABLE=1", "MACWS_CS2_KCMD_CAPTURE_AB=1",
+            "MACWS_AGX_OPCODE_ZERO_COMPAT=1", "MACWS_SYNTHETIC_MOBILE_USER=1",
+            "MACWS_AGX_NATIVE=1", "MACWS_JIT_MPROTECT_COMPAT=1",
+            "CS2METAL_NO_INTRO=1", "SDL_AUDIO_DRIVER=dummy",
+        };
+        char **childEnvironment = CopyEnvironmentAdding(environment,
+            sizeof(environment) / sizeof(environment[0]));
+        if (!childEnvironment) {
+            *message = @"无法为 Counter-Strike 2 构造启动环境";
+            return NO;
+        }
+        posix_spawn_file_actions_t actions;
+        int error = posix_spawn_file_actions_init(&actions);
+        if (error == 0) {
+            error = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO,
+                logPath, O_WRONLY | O_APPEND | O_NOFOLLOW, 0644);
+            if (error == 0)
+                error = posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+            if (error == 0)
+                error = SpawnMacOSApplication(&pid, kChrootExec, &actions,
+                    (char *const *)arguments, childEnvironment, YES);
+            posix_spawn_file_actions_destroy(&actions);
+        }
+        FreeCopiedEnvironment(childEnvironment);
+        if (error != 0) {
+            *message = [NSString stringWithFormat:@"Counter-Strike 2 启动失败（%s）", strerror(error)];
+            return NO;
+        }
+        BeginApplicationChildReaper(pid, @MACWS_CONTROL_APP_CS2);
+    }
+
+    // Cold CS2 startup can exceed three minutes. Return its process identity
+    // promptly so Host can await the authoritative window catalog while the
+    // control queue and ordinary application launches remain responsive.
+    TrackApplicationSession(@MACWS_CONTROL_APP_CS2, @MACWS_CS2_EXECUTABLE, pid);
+    os_unfair_lock_lock(&gStateLock);
+    gActiveAppPID = pid;
+    gActiveAppID = @MACWS_CONTROL_APP_CS2;
+    os_unfair_lock_unlock(&gStateLock);
+    HostLog(@"launch-app accepted id=cs2 pid=%d reused=%d", pid, !spawned);
+    *message = @"Counter-Strike 2 正在打开，首次启动可能需要几分钟";
+    return YES;
+}
+
 static BOOL PrepareSystemApplicationCode(NSString *rootPath,
                                          NSString **message) {
     // Runtime-confirmed: Calculator's BasicAndSci.calcview failed NSBundle
@@ -4296,6 +4438,8 @@ static BOOL LaunchAllowedApp(const char *identifier, NSString **message) {
         return LaunchWeatherViaUIKitCarrier(message);
     if (identifier && strcmp(identifier, "steam") == 0)
         return LaunchSteam(message);
+    if (identifier && strcmp(identifier, MACWS_CONTROL_APP_CS2) == 0)
+        return LaunchCS2(message);
     if (identifier && strcmp(identifier, "asphalt") == 0)
         return LaunchAsphaltViaUIKitCarrier(message);
     const AllowedApp *app = NULL;

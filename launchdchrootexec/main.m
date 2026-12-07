@@ -1,5 +1,6 @@
 @import Darwin;
 #include "macws_macho_arch.h"
+#include "macws_cs2_runtime.h"
 
 #define CS_LAUNCH_TYPE_SYSTEM_SERVICE 1
 int posix_spawnattr_set_launch_type_np(posix_spawnattr_t *attr, int launch_type);
@@ -60,6 +61,14 @@ int main(int argc, char *argv[], char *envp[]) {
     // Mach-O subtype; exec_hooks.c repeats this normalization for descendants.
     macws_macho_arch_t target_arch = macws_macho_arch_for_path(execPath);
     const char *insert = macws_insert_dylib_for_arch(target_arch);
+    // The optional CS2 runtime ships a separately provisioned, signed arm64
+    // compatibility dylib. It requires a recognized arm64 executable.
+    if (!strcmp(execPath, MACWS_CS2_EXECUTABLE)) {
+        if (uid != 501 || gid != 501 || strcmp(rootPath, MACWS_CS2_ROOTFS) ||
+            target_arch != MACWS_ARCH_ARM64 || access(MACWS_CS2_HOOK, R_OK) != 0)
+            return 64;
+        insert = MACWS_CS2_HOOK;
+    }
     if (!insert) {
         // launchdchrootexec itself is arm64, so arm64 is the least-surprising
         // fallback for a malformed/non-Mach-O target.  Keep this visible.

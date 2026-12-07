@@ -1288,3 +1288,46 @@ private staged host. Reuse the released guest glibc bundle and run
 `cs2metal exec --glibc <guest-glibc> <elf-probe>` with the process-scoped
 JIT setting above. The final device acceptance is a normal local practice
 match with visible frames and input delivery.
+
+## macPad Control Center shortcut (2026-12-08)
+
+Steam's macOS client supplies the account session. Valve distributes CS2
+for Windows and Linux, so MacPad launches the provisioned offline build
+through its own **macOS Apps → Counter-Strike 2 (Offline)** shortcut.
+[Steam store platform requirements](https://store.steampowered.com/app/730/CounterStrike_2/)
+
+The button requires the iPad14,5 / 20A8372 identity and a manually provisioned
+runtime under `/usr/local/share/macws/cs2` in the Ventura chroot. It uses the
+signed ARM64 CS2Metal host, the scoped compatibility dylib and MoltenVK
+profile described above, plus the official Linux payload and the Steam Linux
+runtime. The shared path definitions are in `include/macws_cs2_runtime.h`.
+The runtime also needs the matching baseline manifest, overlay, shims, and
+glibc loader. The on-device installation reused same-volume links for the
+existing Linux payload and runtime to avoid duplicating them. The package
+contains only the launch and UI code. The existing SDL dummy audio driver is
+used for this launch profile.
+
+The first trial exceeded a 75-second AppKit readiness deadline despite
+continuing to load. The shortcut now reports its exact process identity
+after launch, leaving the control queue free. Host waits up to four minutes
+for the existing window catalog to identify the game. The catalog wait is
+bounded and changes cadence once a candidate window appears. A second tap
+reuses the existing process. This path opens the game menu without a forced
+map or a benchmark graphics override.
+
+The final device run released the control queue ~0.33 seconds after
+receiving the request. The real window reached the foreground ~201
+seconds after launch. The game's baseline checker reported `3128 files
+checked, 0 differences`. The cold and reuse runs reported:
+
+```text
+1796662402.405 launch-app accepted id=cs2 pid=29460 reused=0
+1796662602.829 launch-auto-window activated-fullscreen app=cs2 pid=29460 window=58 group=58
+1796662317.548 launch-app accepted id=cs2 pid=28548 reused=1
+1796662320.689 launch-auto-window activated-fullscreen app=cs2 pid=28548 window=53 group=53
+```
+
+The device stayed at nominal thermal state, with observed effective
+temperatures from 25.09 to 25.29 °C in the cold launch. The local suite
+passed with 696 tests, including 14 skips. Runtime-switch and protocol
+validation passed.

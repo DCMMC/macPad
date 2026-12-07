@@ -67,6 +67,7 @@ static NSDictionary<NSString *, id> *MacWSDictionaryFromReply(xpc_object_t reply
         "maps_available", "amadine_available", "word_available",
         "excel_available", "powerpoint_available", "asphalt_available",
         "steam_available", "weather_available", "sublime_available",
+        MACWS_CONTROL_KEY_CS2_AVAILABLE,
     };
     for (NSUInteger i = 0; i < sizeof(boolKeys) / sizeof(boolKeys[0]); i++) {
         xpc_object_t value = xpc_dictionary_get_value(reply, boolKeys[i]);

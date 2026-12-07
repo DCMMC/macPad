@@ -22,6 +22,8 @@
 #define MACWS_CONTROL_KEY_OP "op"
 #define MACWS_CONTROL_KEY_APP_ID "app_id"
 #define MACWS_CONTROL_KEY_APP_PATH "app_path"
+#define MACWS_CONTROL_KEY_CS2_AVAILABLE "cs2_available"
+#define MACWS_CONTROL_APP_CS2 "cs2"
 #define MACWS_CONTROL_KEY_EXPERIMENTAL "experimental"
 #define MACWS_CONTROL_KEY_DNS_NODE "dns_node"
 #define MACWS_CONTROL_KEY_DNS_SERVICE "dns_service"

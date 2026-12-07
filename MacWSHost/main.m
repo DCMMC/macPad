@@ -3067,6 +3067,12 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
                                      action:@selector(launchApplication:)
                                   prominent:NO];
     steam.accessibilityIdentifier = @"steam";
+    UIButton *cs2 = [self buttonWithTitle:@"Counter-Strike 2（离线）"
+                                    image:@"gamecontroller.fill"
+                                   action:@selector(launchApplication:)
+                                prominent:NO];
+    cs2.accessibilityIdentifier = @MACWS_CONTROL_APP_CS2;
+    cs2.hidden = YES;
     UIButton *weather = [self buttonWithTitle:@"天气"
                                         image:@"cloud.sun"
                                        action:@selector(launchApplication:)
@@ -3079,7 +3085,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     sublime.accessibilityIdentifier = @"sublime";
     _applicationButtons = @[
         glassDemo, terminal, activity, finder, vscode, settings, maps,
-        weather, sublime, steam, amadine, word, excel, powerpoint,
+        weather, sublime, steam, cs2, amadine, word, excel, powerpoint,
     ];
     UIStackView *appRow1 = [[UIStackView alloc] initWithArrangedSubviews:@[glassDemo, terminal]];
     UIStackView *appRow2 = [[UIStackView alloc] initWithArrangedSubviews:@[activity, finder]];
@@ -3279,6 +3285,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         appRow3,
         appRow4,
         appRow5,
+        cs2,
         appRow6,
         appRow7,
         _windowPickerButton,
@@ -3489,6 +3496,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         @"weather": @[@"天气", @"Weather"],
         @"sublime": @[@"Sublime Text", @"Sublime Text"],
         @"steam": @[@"Steam", @"Steam"],
+        @MACWS_CONTROL_APP_CS2: @[@"Counter-Strike 2（离线）", @"Counter-Strike 2 (Offline)"],
         @"amadine": @[@"Amadine", @"Amadine"],
         @"word": @[@"Word", @"Word"],
         @"excel": @[@"Excel", @"Excel"],
@@ -4444,6 +4452,11 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     else if ([lower containsString:@"powerpoint"] ||
              [lower isEqualToString:@"ppt"])
         identifier = @"powerpoint";
+    else if ([lower isEqualToString:@"cs2"] ||
+             [lower isEqualToString:@"counter-strike 2"] ||
+             [lower isEqualToString:@"counter strike 2"] ||
+             [query isEqualToString:@"反恐精英 2"])
+        identifier = @MACWS_CONTROL_APP_CS2;
     else if ([lower containsString:@"steam"])
         identifier = @"steam";
     else if ([lower containsString:@"weather"] ||
@@ -6201,11 +6214,14 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         @"excel": @"excel_available",
         @"powerpoint": @"powerpoint_available",
         @"steam": @"steam_available",
+        @MACWS_CONTROL_APP_CS2: @MACWS_CONTROL_KEY_CS2_AVAILABLE,
         @"weather": @"weather_available",
         @"sublime": @"sublime_available",
     };
     for (UIButton *button in _applicationButtons) {
         BOOL available = [status[availability[button.accessibilityIdentifier]] boolValue];
+        if ([button.accessibilityIdentifier isEqualToString:@MACWS_CONTROL_APP_CS2])
+            button.hidden = !available;
         button.enabled = connected && !busy && ws && available;
     }
 
@@ -6536,6 +6552,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
                [action isEqualToString:@"weather"] ||
                [action isEqualToString:@"sublime"] ||
                [action isEqualToString:@"steam"] ||
+               [action isEqualToString:@MACWS_CONTROL_APP_CS2] ||
                [action isEqualToString:@"amadine"] ||
                [action isEqualToString:@"word"] ||
                [action isEqualToString:@"excel"] ||
@@ -6918,11 +6935,25 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 
 - (void)schedulePendingApplicationWindowRetry {
     if (_pendingApplicationWindowPID <= 1 ||
-        _pendingApplicationWindowRetryScheduled ||
-        _pendingApplicationWindowAttempts >= 20) return;
+        _pendingApplicationWindowRetryScheduled) return;
+    BOOL waitingForCS2 = [_pendingApplicationIdentifier isEqualToString:@MACWS_CONTROL_APP_CS2];
+    if (_pendingApplicationWindowAttempts >= (waitingForCS2 ? 80u : 20u)) {
+        if (waitingForCS2) {
+            _pendingApplicationWindowPID = 0;
+            _pendingApplicationIdentifier = nil;
+            _pendingApplicationCandidateWindowID = 0;
+            [self setNotice:MacWSLocalized(
+                @"Counter-Strike 2 窗口尚未就绪，可以再次点击打开。",
+                @"The Counter-Strike 2 window is still loading. Tap the shortcut again to open it.")
+                     success:NO];
+        }
+        return;
+    }
     _pendingApplicationWindowRetryScheduled = YES;
     _pendingApplicationWindowAttempts++;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC),
+    int64_t delay = waitingForCS2 && _pendingApplicationCandidateWindowID == 0
+        ? 3 * NSEC_PER_SEC : 500 * NSEC_PER_MSEC;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay),
                    dispatch_get_main_queue(), ^{
         self->_pendingApplicationWindowRetryScheduled = NO;
         if (self->_pendingApplicationWindowPID <= 1) return;
@@ -9309,6 +9340,7 @@ static void MacWSDeduplicateWindowScenes(void) {
         if ([@[@"status", @"start", @"start-experimental", @"stop",
                @"glassdemo", @"terminal", @"vscode", @"activity-monitor", @"finder",
                @"system-settings", @"maps", @"weather", @"sublime", @"steam",
+               @MACWS_CONTROL_APP_CS2,
                @"amadine", @"word", @"excel",
                @"powerpoint", @"asphalt",
                @"recover", @"repair", @"repair-desktop", @"capture",
