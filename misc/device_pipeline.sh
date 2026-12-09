@@ -483,6 +483,11 @@ sudo install -o root -g wheel -m 0644 \
 sudo install -o root -g wheel -m 0644 \
     "\$PROJECT/misc/install_stray_exact_metallib.py" \
     /var/jb/usr/macOS/bin/install_stray_exact_metallib.py
+sudo install -o root -g wheel -m 0644 \
+    "\$PROJECT/layout/usr/macOS/bin/macws_cs2_video_profile.py" \
+    /var/jb/usr/macOS/bin/macws_cs2_video_profile.py
+cmp -s "\$PROJECT/layout/usr/macOS/bin/macws_cs2_video_profile.py" \
+    /var/jb/usr/macOS/bin/macws_cs2_video_profile.py
 sudo launchctl unload \
     /var/jb/Library/LaunchDaemons/com.macwsguide.hostd.plist \
     2>/dev/null || true
