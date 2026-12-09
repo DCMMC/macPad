@@ -1443,6 +1443,23 @@ the final capture of this run. Thermal state stayed nominal
 (21.89–22.09 °C). The test game stopped after capture. The runtime-switch
 audit, protocol checks and 698-test suite passed (14 skips).
 
-Official matchmaking has no device acceptance witness. The user
-initiates the preview and any matchmaking with a signed-in Steam
-account. The project makes no changes to VAC or Steam authentication.
+### Online account and menu acceptance
+
+On iPad14,5 / 20A8372, the Control Center confirmation launched the
+updated build with `online=1`. The game log recorded
+`[S_API] SteamAPI_Init(): Loaded '/Users/root/.steam/sdk64/steamclient.so' OK.`
+and the Steam log tracked the new process under `AppID 730`. The visible
+CS2 menu showed the signed-in profile, menu cards and animated 3D scene.
+Thermal state remained nominal through the menu captures.
+
+The Host automation capture originally recorded the dimmed presenter
+without the confirmation alert. Capturing the containing `UIWindow` at
+its logical size preserved both the alert and the rendered game scene in
+the two corresponding captures. Account details are excluded from the
+published evidence.
+
+The remote connection stopped responding after the menu captures. The
+final click attempt ended at SSH connection establishment with
+`port 22: Operation timed out`. No matchmaking submission or server
+admission was observed in this run. The account and main menu witnesses
+are separate from official matchmaking acceptance.

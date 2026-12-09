@@ -6496,7 +6496,9 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     // into a smaller target loses its CAMetalLayer pixels and preserves only
     // the UIKit FPS overlay. JPEG removes the expensive lossless encode and
     // transfer without changing that capture semantic.
-    CGSize size = self.view.bounds.size;
+    // The window also includes dialogs presented above the controller's view.
+    UIView *snapshotView = self.view.window ?: self.view;
+    CGSize size = snapshotView.bounds.size;
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
     format.scale = 1.0;
     format.opaque = YES;
@@ -6504,7 +6506,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         initWithSize:size format:format];
     UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
         (void)context;
-        [self.view drawViewHierarchyInRect:self.view.bounds afterScreenUpdates:YES];
+        [snapshotView drawViewHierarchyInRect:snapshotView.bounds afterScreenUpdates:YES];
     }];
     NSData *jpeg = UIImageJPEGRepresentation(image, 0.58);
     NSString *path = @"/var/mobile/Library/Logs/MacWSHost-automation.jpg";
