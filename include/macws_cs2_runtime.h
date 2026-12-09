@@ -9,5 +9,6 @@
 #define MACWS_CS2_LOADER MACWS_CS2_RUNTIME "/Graphics/Contents/Frameworks/libvulkan.1.dylib"
 #define MACWS_CS2_SDL MACWS_CS2_RUNTIME "/Graphics/Contents/Frameworks/SDL3.framework/Versions/A/SDL3"
 #define MACWS_CS2_STEAM_CLIENT "/Users/root/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib"
+#define MACWS_CS2_CA_BUNDLE "/private/etc/ssl/certs/ca-certificates.crt"
 
 #endif

@@ -3073,6 +3073,12 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
                                 prominent:NO];
     cs2.accessibilityIdentifier = @MACWS_CONTROL_APP_CS2;
     cs2.hidden = YES;
+    UIButton *cs2Online = [self buttonWithTitle:@"Counter-Strike 2（联机测试）"
+                                         image:@"network"
+                                        action:@selector(confirmCS2OnlineLaunch)
+                                     prominent:NO];
+    cs2Online.accessibilityIdentifier = @MACWS_CONTROL_APP_CS2_ONLINE;
+    cs2Online.hidden = YES;
     UIButton *weather = [self buttonWithTitle:@"天气"
                                         image:@"cloud.sun"
                                        action:@selector(launchApplication:)
@@ -3085,7 +3091,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     sublime.accessibilityIdentifier = @"sublime";
     _applicationButtons = @[
         glassDemo, terminal, activity, finder, vscode, settings, maps,
-        weather, sublime, steam, cs2, amadine, word, excel, powerpoint,
+        weather, sublime, steam, cs2, cs2Online, amadine, word, excel, powerpoint,
     ];
     UIStackView *appRow1 = [[UIStackView alloc] initWithArrangedSubviews:@[glassDemo, terminal]];
     UIStackView *appRow2 = [[UIStackView alloc] initWithArrangedSubviews:@[activity, finder]];
@@ -3286,6 +3292,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         appRow4,
         appRow5,
         cs2,
+        cs2Online,
         appRow6,
         appRow7,
         _windowPickerButton,
@@ -3497,6 +3504,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         @"sublime": @[@"Sublime Text", @"Sublime Text"],
         @"steam": @[@"Steam", @"Steam"],
         @MACWS_CONTROL_APP_CS2: @[@"Counter-Strike 2（离线）", @"Counter-Strike 2 (Offline)"],
+        @MACWS_CONTROL_APP_CS2_ONLINE: @[@"Counter-Strike 2（联机测试）", @"Counter-Strike 2 (Online Preview)"],
         @"amadine": @[@"Amadine", @"Amadine"],
         @"word": @[@"Word", @"Word"],
         @"excel": @[@"Excel", @"Excel"],
@@ -6215,12 +6223,14 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         @"powerpoint": @"powerpoint_available",
         @"steam": @"steam_available",
         @MACWS_CONTROL_APP_CS2: @MACWS_CONTROL_KEY_CS2_AVAILABLE,
+        @MACWS_CONTROL_APP_CS2_ONLINE: @MACWS_CONTROL_KEY_CS2_ONLINE_AVAILABLE,
         @"weather": @"weather_available",
         @"sublime": @"sublime_available",
     };
     for (UIButton *button in _applicationButtons) {
         BOOL available = [status[availability[button.accessibilityIdentifier]] boolValue];
-        if ([button.accessibilityIdentifier isEqualToString:@MACWS_CONTROL_APP_CS2])
+        if ([button.accessibilityIdentifier isEqualToString:@MACWS_CONTROL_APP_CS2] ||
+            [button.accessibilityIdentifier isEqualToString:@MACWS_CONTROL_APP_CS2_ONLINE])
             button.hidden = !available;
         button.enabled = connected && !busy && ws && available;
     }
@@ -6398,6 +6408,23 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     // process generation for Control Center, Dock and URL launches alike.
     [self runOperation:@MACWS_CONTROL_OP_LAUNCH_APP
              arguments:@{@MACWS_CONTROL_KEY_APP_ID: identifier ?: @""}];
+}
+
+- (void)confirmCS2OnlineLaunch {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:MacWSLocalized(@"启动 CS2 联机测试", @"Launch CS2 Online Preview")
+        message:MacWSLocalized(
+            @"请先确认 Steam 已登录。游戏将使用 Steam 的正常验证流程。此 iPad 的 VAC 匹配兼容性仍待验证。",
+            @"Make sure Steam is signed in. The game will use Steam’s normal verification. VAC matchmaking on this iPad is unverified.")
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"取消", @"Cancel")
+        style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"启动", @"Launch")
+        style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            (void)action;
+            [self launchApplicationIdentifier:@MACWS_CONTROL_APP_CS2_ONLINE];
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)captureAction {
@@ -6936,7 +6963,8 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 - (void)schedulePendingApplicationWindowRetry {
     if (_pendingApplicationWindowPID <= 1 ||
         _pendingApplicationWindowRetryScheduled) return;
-    BOOL waitingForCS2 = [_pendingApplicationIdentifier isEqualToString:@MACWS_CONTROL_APP_CS2];
+    BOOL waitingForCS2 = [_pendingApplicationIdentifier isEqualToString:@MACWS_CONTROL_APP_CS2] ||
+        [_pendingApplicationIdentifier isEqualToString:@MACWS_CONTROL_APP_CS2_ONLINE];
     if (_pendingApplicationWindowAttempts >= (waitingForCS2 ? 80u : 20u)) {
         if (waitingForCS2) {
             _pendingApplicationWindowPID = 0;

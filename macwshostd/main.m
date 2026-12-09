@@ -1206,7 +1206,9 @@ static void AddStatus(xpc_object_t reply) {
              "/var/mnt/rootfs/Applications/Steam.app/Contents/MacOS/steam_osx") ||
          HasExecutableFileMode(
              "/var/mnt/rootfs/Users/root/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx")));
-    xpc_dictionary_set_bool(reply, MACWS_CONTROL_KEY_CS2_AVAILABLE, CS2RuntimeAvailable());
+    BOOL cs2Available = CS2RuntimeAvailable();
+    xpc_dictionary_set_bool(reply, MACWS_CONTROL_KEY_CS2_AVAILABLE, cs2Available);
+    xpc_dictionary_set_bool(reply, MACWS_CONTROL_KEY_CS2_ONLINE_AVAILABLE, cs2Available);
     xpc_dictionary_set_bool(reply, "asphalt_available", HasExecutableFileMode(
         "/var/mnt/rootfs/Applications/Asphalt.app/Contents/MacOS/Asphalt"));
 }
@@ -3812,7 +3814,31 @@ static BOOL LaunchSteam(BOOL requireWindow, NSString **message) {
     return YES;
 }
 
-static BOOL LaunchCS2(NSString **message) {
+static BOOL PrepareCS2TrustBundle(void) {
+    const char *path = MACWS_CS2_ROOTFS MACWS_CS2_CA_BUNDLE;
+    const char *directory = MACWS_CS2_ROOTFS "/private/etc/ssl/certs";
+    const char *venturaBundle = MACWS_CS2_ROOTFS "/private/etc/ssl/cert.pem";
+    struct stat info = {0};
+    if (lstat(directory, &info) != 0 || !S_ISDIR(info.st_mode) ||
+        info.st_uid != 0 || (info.st_mode & 022) != 0) return NO;
+    if (lstat(path, &info) != 0) {
+        if (errno != ENOENT ||
+            lstat(venturaBundle, &info) != 0 || !S_ISREG(info.st_mode) ||
+            info.st_uid != 0 || (info.st_mode & 022) != 0 || info.st_size == 0)
+            return NO;
+        // Linux libvideo checks this conventional Debian CA path. Reuse
+        // Ventura's roots and let OpenSSL perform its normal verification.
+        if (symlink("../cert.pem", path) != 0 && errno != EEXIST) return NO;
+    }
+    return stat(path, &info) == 0 && S_ISREG(info.st_mode) &&
+        info.st_uid == 0 && (info.st_mode & 022) == 0 && info.st_size > 0 &&
+        access(path, R_OK) == 0;
+}
+
+static BOOL LaunchCS2(BOOL online, NSString **message) {
+    // Only the serialized launch queue accesses the mode and its owner.
+    static pid_t modeOwner;
+    static BOOL launchedOnline;
     if (!CS2RuntimeAvailable()) {
         *message = @"此设备尚未安装适用的 Counter-Strike 2 运行时";
         return NO;
@@ -3824,7 +3850,15 @@ static BOOL LaunchCS2(NSString **message) {
 
     pid_t pid = FindRunningRootExecutable(@MACWS_CS2_EXECUTABLE);
     BOOL spawned = pid <= 1;
+    if (!spawned && (pid != modeOwner || online != launchedOnline)) {
+        *message = @"请退出当前 Counter-Strike 2 进程，再选择启动模式";
+        return NO;
+    }
     if (spawned) {
+        if (!PrepareCS2TrustBundle() && online) {
+            *message = @"无法读取 Counter-Strike 2 所需的 TLS 根证书";
+            return NO;
+        }
         // Restore the provisioned CodeDirectories after a reboot. The
         // platform still verifies each executable and dylib on load.
         const char *trust[] = {
@@ -3865,8 +3899,8 @@ static BOOL LaunchCS2(NSString **message) {
             "--baseline", MACWS_CS2_RUNTIME "/baseline.json",
             "--overlay-dir", MACWS_CS2_RUNTIME "/overlay",
             "--shims-dir", MACWS_CS2_RUNTIME "/shims",
-            "--", "-insecure", "-nojoy", "-windowed", "-w", "1280", "-h", "800",
-            "+fps_max", "60", NULL,
+            "--", "-nojoy", "-windowed", "-w", "1280", "-h", "800",
+            "+fps_max", "60", online ? NULL : "-insecure", NULL,
         };
         const char *environment[] = {
             "HOME=/Users/root", "USER=mobile", "TMPDIR=/private/tmp",
@@ -3905,6 +3939,8 @@ static BOOL LaunchCS2(NSString **message) {
             *message = [NSString stringWithFormat:@"Counter-Strike 2 启动失败（%s）", strerror(error)];
             return NO;
         }
+        modeOwner = pid;
+        launchedOnline = online;
         BeginApplicationChildReaper(pid, @MACWS_CONTROL_APP_CS2);
     }
 
@@ -3916,7 +3952,8 @@ static BOOL LaunchCS2(NSString **message) {
     gActiveAppPID = pid;
     gActiveAppID = @MACWS_CONTROL_APP_CS2;
     os_unfair_lock_unlock(&gStateLock);
-    HostLog(@"launch-app accepted id=cs2 pid=%d reused=%d", pid, !spawned);
+    HostLog(@"launch-app accepted id=cs2 pid=%d reused=%d online=%d",
+            pid, !spawned, online);
     *message = @"Counter-Strike 2 正在打开，首次启动可能需要几分钟";
     return YES;
 }
@@ -4458,7 +4495,9 @@ static BOOL LaunchAllowedApp(const char *identifier, NSString **message) {
     if (identifier && strcmp(identifier, "steam") == 0)
         return LaunchSteam(YES, message);
     if (identifier && strcmp(identifier, MACWS_CONTROL_APP_CS2) == 0)
-        return LaunchCS2(message);
+        return LaunchCS2(NO, message);
+    if (identifier && strcmp(identifier, MACWS_CONTROL_APP_CS2_ONLINE) == 0)
+        return LaunchCS2(YES, message);
     if (identifier && strcmp(identifier, "asphalt") == 0)
         return LaunchAsphaltViaUIKitCarrier(message);
     const AllowedApp *app = NULL;
@@ -6368,7 +6407,7 @@ static int RunMetalCompatCommand(const char *const argv[],
     return 126;
 }
 
-static pid_t MetalCompatPeerPID(xpc_object_t request) {
+static pid_t ControlRequestPeerPID(xpc_object_t request) {
     xpc_connection_t peer = xpc_dictionary_get_remote_connection(request);
     if (!peer) return 0;
     typedef pid_t (*ConnectionGetPID)(xpc_connection_t);
@@ -6496,7 +6535,7 @@ static BOOL CopyProviderFileForHost(NSString *sourcePath,
 }
 
 static void ServeProviderFileRequest(xpc_object_t request) {
-    pid_t peerPID = MetalCompatPeerPID(request);
+    pid_t peerPID = ControlRequestPeerPID(request);
     NSString *peerPath = RootExecutablePathForPID(peerPID);
     if (peerPID <= 1 || ![peerPath isEqualToString:@(kMacWSHostExecutable)]) {
         ReplyResult(request, NO, @"调用者不是 MacWSHost", nil);
@@ -6660,7 +6699,7 @@ static NSData *ConvertAndCacheMetalLibrary(NSData *source,
 }
 
 static void ServeMetalLibraryRetargetRequest(xpc_object_t request) {
-    pid_t peerPID = MetalCompatPeerPID(request);
+    pid_t peerPID = ControlRequestPeerPID(request);
     NSString *peerPath = RootExecutablePathForPID(peerPID);
     struct stat probeStatus = {0};
     BOOL productionPeer =
@@ -6915,8 +6954,15 @@ static void ServeRequest(xpc_object_t request) {
             SetState(YES, @"执行安全恢复…", @"");
             ok = StopGUI(&message);
         } else if (strcmp(op, MACWS_CONTROL_OP_LAUNCH_APP) == 0) {
-            SetState(YES, @"启动 macOS 应用…", @"");
-            ok = LaunchAllowedApp(xpc_dictionary_get_string(request, MACWS_CONTROL_KEY_APP_ID), &message);
+            const char *app = xpc_dictionary_get_string(request, MACWS_CONTROL_KEY_APP_ID);
+            if (app && strcmp(app, MACWS_CONTROL_APP_CS2_ONLINE) == 0 &&
+                ![RootExecutablePathForPID(ControlRequestPeerPID(request))
+                    isEqualToString:@(kMacWSHostExecutable)]) {
+                message = @"请在 macPad 控制中心确认启动联机测试";
+            } else {
+                SetState(YES, @"启动 macOS 应用…", @"");
+                ok = LaunchAllowedApp(app, &message);
+            }
             if (ok) {
                 os_unfair_lock_lock(&gStateLock);
                 launchedAppPID = gActiveAppPID;

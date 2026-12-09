@@ -1397,3 +1397,52 @@ running. This is a startup and main-menu regression, with in-match
 stability, a separate Steam-cold run, and multiplayer still unverified.
 The two focused profile tests and the full 698-test suite passed, with
 14 skips. The runtime-switch audit and C protocol checks also passed.
+
+## Online preview prerequisites (2026-12-10)
+
+The provisioned client reported `ClientVersion=2000951` in its own
+`steam.inf`. Steam's public common depot reports
+`ClientVersion=2000952` and `SourceRevision=11314713` for build
+`27215354`. The patch-version string remains `1.42.0.1` in both
+builds. Using the original client version as a readiness signal would
+miss the update. [Steam build 27215354](https://steamdb.info/patchnotes/27215354/)
+
+The update downloaded the three public game depots into a copy-on-write
+staging tree using their previous completed manifests. The old game
+directory and original baseline remain available for rollback. The
+normal integrity check on the new build printed `3128 files checked,
+0 differences`. No Steam game payload is tracked in Git.
+
+The original game log contained two
+`unable to load trusted SSL root certificates` messages.
+`strings` on the installed `libvideo.so` listed
+`/etc/ssl/certs/ca-certificates.crt` and the same error string.
+Mapping that conventional Linux path to Ventura's existing CA bundle
+removed both errors on the same-build control. A verified HTTPS request
+to the Steam API using that CA bundle returned HTTP/2 404 at the API
+root. The next run on build 27215354 also logged zero CA errors and
+successful `SteamAPI_Init()`. The local Steam client's connection log
+separately recorded a successful normal logon. These checks verify
+basic connectivity and initialization. They do not establish game
+server admission.
+
+Control Center now has separate **Counter-Strike 2 (Offline)** and
+**Counter-Strike 2 (Online Preview)** buttons. Only the native Host can
+request the preview through the launch service, after confirmation in
+the UI. The preview uses normal Steam verification. The offline button
+and existing URL explicitly retain `-insecure`. Switching between
+modes requires exiting the running game. A command-line request for
+the online preview returned `ok=no launched-pid=0` and left no game
+process running.
+
+On the iPad, both buttons appeared in Control Center and the updated
+build reached the main menu through the offline entry after about 200
+seconds. The bounded 267-second run reported no GPU device loss. The
+menu controls and cards rendered, while the 3D background was black in
+the final capture of this run. Thermal state stayed nominal
+(21.89–22.09 °C). The test game stopped after capture. The runtime-switch
+audit, protocol checks and 698-test suite passed (14 skips).
+
+Official matchmaking has no device acceptance witness. The user
+initiates the preview and any matchmaking with a signed-in Steam
+account. The project makes no changes to VAC or Steam authentication.
