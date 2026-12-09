@@ -3699,7 +3699,7 @@ static pid_t FindRunningSteamExecutable(void) {
     return 0;
 }
 
-static BOOL LaunchSteam(NSString **message) {
+static BOOL LaunchSteam(BOOL requireWindow, NSString **message) {
     NSString *outerHostPath = [@(kRootFS)
         stringByAppendingString:@(kSteamOuterExecutable)];
     NSString *liveHostPath = [@(kRootFS)
@@ -3717,6 +3717,7 @@ static BOOL LaunchSteam(NSString **message) {
     }
 
     pid_t steamPID = FindRunningSteamExecutable();
+    if (steamPID > 1 && !requireWindow) return YES;
     if (steamPID > 1) {
         NSString *steamPath = RootExecutablePathForPID(steamPID);
         if (![steamPath isEqualToString:@(kSteamOuterExecutable)] &&
@@ -3772,16 +3773,23 @@ static BOOL LaunchSteam(NSString **message) {
             @"Steam 生产任务启动失败（退出码 %d）", launchResult];
         return NO;
     }
-    NSTimeInterval deadline = NSDate.date.timeIntervalSince1970 + 20.0;
+    // A CS2 launch needs the Steam process for IPC, independent of the
+    // Steam Helper's window. A cold Steam job on iPad14,5 published its
+    // executable after the interactive launch's 20-second deadline.
+    NSTimeInterval deadline = NSDate.date.timeIntervalSince1970 +
+        (requireWindow ? 20.0 : 75.0);
     do {
         steamPID = FindRunningSteamExecutable();
         if (steamPID > 1) break;
         usleep(100000);
     } while (NSDate.date.timeIntervalSince1970 < deadline);
     if (steamPID <= 1) {
-        *message = @"Steam 生产任务已提交，但 20 秒内没有取得 steam_osx 进程";
+        *message = requireWindow
+            ? @"Steam 生产任务已提交，但 20 秒内没有取得 steam_osx 进程"
+            : @"Steam 正在启动。请在 Steam 就绪后重新打开 Counter-Strike 2";
         return NO;
     }
+    if (!requireWindow) return YES;
     os_unfair_lock_lock(&gStateLock);
     gActiveAppPID = steamPID;
     gActiveAppID = @"steam";
@@ -3836,7 +3844,18 @@ static BOOL LaunchCS2(NSString **message) {
             *message = @"Counter-Strike 2 运行时代码准入失败";
             return NO;
         }
-        if (FindRunningSteamExecutable() <= 1 && !LaunchSteam(message)) return NO;
+        if (!LaunchSteam(NO, message)) return NO;
+        const char *videoProfile[] = {
+            "/var/jb/usr/bin/timeout", "-k", "2", "5",
+            "/var/jb/usr/bin/sudo", "-n", "-u", "mobile", "--",
+            "/var/jb/usr/bin/python3", "/var/jb/usr/macOS/bin/macws_cs2_video_profile.py",
+            MACWS_CS2_ROOTFS "/Users/root/Library/Application Support/Steam/userdata",
+            NULL,
+        };
+        if (RunCommandToLog(videoProfile, YES, logPath) != 0) {
+            *message = @"无法准备 Counter-Strike 2 图形设置，请查看启动日志";
+            return NO;
+        }
 
         const char *arguments[] = {
             kChrootExec, "501", "501", kRootFS, MACWS_CS2_EXECUTABLE, "run",
@@ -4437,7 +4456,7 @@ static BOOL LaunchAllowedApp(const char *identifier, NSString **message) {
     if (identifier && strcmp(identifier, "weather") == 0)
         return LaunchWeatherViaUIKitCarrier(message);
     if (identifier && strcmp(identifier, "steam") == 0)
-        return LaunchSteam(message);
+        return LaunchSteam(YES, message);
     if (identifier && strcmp(identifier, MACWS_CONTROL_APP_CS2) == 0)
         return LaunchCS2(message);
     if (identifier && strcmp(identifier, "asphalt") == 0)

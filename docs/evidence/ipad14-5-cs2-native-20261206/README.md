@@ -1331,3 +1331,69 @@ The device stayed at nominal thermal state, with observed effective
 temperatures from 25.09 to 25.29 °C in the cold launch. The local suite
 passed with 696 tests, including 14 skips. Runtime-switch and protocol
 validation passed.
+
+## Control Center crash follow-up (2026-12-10)
+
+Multiple Control Center launches created a CS2 process and later reaped it
+with `signal-11`. The latest original `launch.log` reported:
+
+```text
+[mvk-error] VK_ERROR_OUT_OF_DEVICE_MEMORY: Lost VkDevice after MTLCommandBuffer "vkAcquireNextImageKHR MTLCommandBuffer on Queue 0-0" execution failed (code 1): Internal Error (00000102:Internal Error)
+[mvk-error] VK_ERROR_OUT_OF_DEVICE_MEMORY: Lost VkDevice after MTLCommandBuffer "vkQueueSubmit MTLCommandBuffer on Queue 0-0" execution failed (code 1): Internal Error (00000102:Internal Error)
+1796829405.260 launch-app reaped id=cs2 pid=82802 result=signal-11
+```
+
+Earlier crash reports also identify the exact MoltenVK dylib UUID
+`E7F4B126-21B4-32C7-987A-473A72C32791`. The report
+`cs2-2026-12-08-160928.ips` faults in
+`MVKImagePlane::applyImageMemoryBarrier` at `+0x711b8`. The matching
+dylib disassembles that instruction as `ldr w8, [x8, #0x9c]`, following
+`ldr x8, [x19, #0x8]`. The older
+`cs2-2026-12-08-132025.ips` faults in `objc_retain`, through the AGX
+compute `useResources:count:usage:` path. These stacks establish where
+the failures surfaced. They leave the invalid resource producer and the
+specific GPU command involved unconfirmed.
+
+The installed artifacts matched the previous render experiment. The two
+existing game video profiles on the device used 2× MSAA and FSR setting
+`2`. Changing only `setting.msaa_samples` from `2` to `0` preceded a
+successful menu run. It lasted about 300 seconds from game acceptance and
+about 110 seconds after window selection, without a logged device loss.
+The observer restored both original profiles. This control supports using
+single-sample targets for this compatibility profile. The observation does
+not identify a specific broken multisample operation.
+
+The packaged launch preflight applies that MSAA setting to recognized
+profile version `17` and the provisioned GPU identifiers
+`4203:218300935`. It runs under the mobile user before a new game process,
+backs up each original once and preserves the other fields. Existing
+single-sample profiles and unrelated games need no migration.
+
+The same test found an independent cold Steam start issue. The first
+shortcut invocation timed out at the interactive Steam launcher's
+20-second process deadline. Steam subsequently became visible, and a
+second shortcut invocation started CS2. The game path now waits for the
+real Steam executable with a 75-second cold-start deadline. It only needs
+the main Steam process for IPC. The Steam button retains its normal window
+readiness behavior.
+
+The deployed follow-up on the same iPad used the ordinary shortcut
+launch route with Steam already running. The launcher reported:
+
+```text
+MacPad CS2: MSAA disabled in 2 matching video profiles
+cs2metal: 3128 files checked, 0 differences
+1796832686.723 launch-app accepted id=cs2 pid=11496 reused=0
+1796832878.823 launch-auto-window activated-fullscreen app=cs2 pid=11496 window=48 group=48
+```
+
+The 1280×960 Host capture after shader warm-up showed the menu, its
+character and the 3D background. The observer had zero MoltenVK device
+loss or pipeline failure messages through 412 seconds from its launch
+request. The prior failing process lost the device about 323 seconds
+after launch. Thermal state stayed nominal (25.89–26.79 °C). The
+observer shut down only its test game and left Steam and WindowServer
+running. This is a startup and main-menu regression, with in-match
+stability, a separate Steam-cold run, and multiplayer still unverified.
+The two focused profile tests and the full 698-test suite passed, with
+14 skips. The runtime-switch audit and C protocol checks also passed.
