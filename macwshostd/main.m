@@ -3835,6 +3835,29 @@ static BOOL PrepareCS2TrustBundle(void) {
         access(path, R_OK) == 0;
 }
 
+static BOOL WaitForCS2SteamIPC(NSString **message) {
+    const char *pipePath = MACWS_CS2_ROOTFS "/private/tmp/steam.pipe";
+    NSTimeInterval deadline = NSDate.date.timeIntervalSince1970 + 75.0;
+    do {
+        struct stat status = {0};
+        if (lstat(pipePath, &status) == 0 && S_ISFIFO(status.st_mode) &&
+            status.st_uid == 501) {
+            // An existing FIFO can outlive its reader. A nonblocking writer
+            // open tests for a reader without sending any Steam IPC bytes.
+            int fd = open(pipePath, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+            if (fd >= 0) {
+                close(fd);
+                HostLog(@"cs2-steam-ipc reader=ready");
+                return YES;
+            }
+        }
+        usleep(250000);
+    } while (NSDate.date.timeIntervalSince1970 < deadline);
+    HostLog(@"cs2-steam-ipc reader=timeout");
+    *message = @"Steam 的本地连接尚未就绪。请确认 Steam 已打开并登录，再启动 Counter-Strike 2";
+    return NO;
+}
+
 static BOOL LaunchCS2(BOOL online, NSString **message) {
     // Only the serialized launch queue accesses the mode and its owner.
     static pid_t modeOwner;
@@ -3861,12 +3884,27 @@ static BOOL LaunchCS2(BOOL online, NSString **message) {
         }
         // Restore the provisioned CodeDirectories after a reboot. The
         // platform still verifies each executable and dylib on load.
+        struct stat audioSDL = {0};
+        BOOL hasMacPadAudio = lstat(MACWS_CS2_ROOTFS MACWS_CS2_SDL_WITH_AUDIO,
+                                   &audioSDL) == 0 &&
+            S_ISREG(audioSDL.st_mode) && audioSDL.st_uid == 0 &&
+            (audioSDL.st_mode & 022) == 0 && audioSDL.st_size > 0;
+        if (hasMacPadAudio && !JobHasPID(kAudioOutputLabel, NULL)) {
+            const char *startAudio[] = { kLaunchctl, "start", kAudioOutputLabel, NULL };
+            (void)RunCommand(startAudio, YES);
+            if (!WaitForJobPID(kAudioOutputLabel, 3.0, NULL)) {
+                *message = @"Counter-Strike 2 所需的 macPad 音频服务未运行";
+                return NO;
+            }
+        }
         const char *trust[] = {
             "/var/jb/usr/bin/timeout", "-k", "2", "15",
             "/var/jb/usr/bin/python3", "/var/jb/usr/macOS/bin/macws_boot_trust.py",
             MACWS_CS2_ROOTFS MACWS_CS2_EXECUTABLE,
             MACWS_CS2_ROOTFS MACWS_CS2_HOOK, MACWS_CS2_ROOTFS MACWS_CS2_DRIVER,
-            MACWS_CS2_ROOTFS MACWS_CS2_LOADER, MACWS_CS2_ROOTFS MACWS_CS2_SDL,
+            MACWS_CS2_ROOTFS MACWS_CS2_LOADER,
+            hasMacPadAudio ? MACWS_CS2_ROOTFS MACWS_CS2_SDL_WITH_AUDIO
+                           : MACWS_CS2_ROOTFS MACWS_CS2_SDL,
             NULL,
         };
         const char *logPath = MACWS_CS2_ROOTFS MACWS_CS2_RUNTIME "/launch.log";
@@ -3878,7 +3916,7 @@ static BOOL LaunchCS2(BOOL online, NSString **message) {
             *message = @"Counter-Strike 2 运行时代码准入失败";
             return NO;
         }
-        if (!LaunchSteam(NO, message)) return NO;
+        if (!LaunchSteam(NO, message) || !WaitForCS2SteamIPC(message)) return NO;
         const char *videoProfile[] = {
             "/var/jb/usr/bin/timeout", "-k", "2", "5",
             "/var/jb/usr/bin/sudo", "-n", "-u", "mobile", "--",
@@ -3905,7 +3943,9 @@ static BOOL LaunchCS2(BOOL online, NSString **message) {
         const char *environment[] = {
             "HOME=/Users/root", "USER=mobile", "TMPDIR=/private/tmp",
             "CS2METAL_STEAMCLIENT=" MACWS_CS2_STEAM_CLIENT,
-            "CS2METAL_SDL3=" MACWS_CS2_SDL, "SDL_VULKAN_LIBRARY=" MACWS_CS2_LOADER,
+            hasMacPadAudio ? "CS2METAL_SDL3=" MACWS_CS2_SDL_WITH_AUDIO
+                           : "CS2METAL_SDL3=" MACWS_CS2_SDL,
+            "SDL_VULKAN_LIBRARY=" MACWS_CS2_LOADER,
             "CS2METAL_VULKAN_LOADER=" MACWS_CS2_LOADER,
             "VK_DRIVER_FILES=" MACWS_CS2_RUNTIME "/vulkan-icd.json",
             "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0", "MVK_CONFIG_DEFER_SHADER_WRITE=0",
@@ -3914,7 +3954,8 @@ static BOOL LaunchCS2(BOOL online, NSString **message) {
             "MACWS_CATALYST_DIRECT_DRAWABLE=1", "MACWS_CS2_KCMD_CAPTURE_AB=1",
             "MACWS_AGX_OPCODE_ZERO_COMPAT=1", "MACWS_SYNTHETIC_MOBILE_USER=1",
             "MACWS_AGX_NATIVE=1", "MACWS_JIT_MPROTECT_COMPAT=1",
-            "CS2METAL_NO_INTRO=1", "SDL_AUDIO_DRIVER=dummy",
+            "CS2METAL_NO_INTRO=1",
+            hasMacPadAudio ? "SDL_AUDIO_DRIVER=macpad" : "SDL_AUDIO_DRIVER=dummy",
         };
         char **childEnvironment = CopyEnvironmentAdding(environment,
             sizeof(environment) / sizeof(environment[0]));
@@ -3941,6 +3982,8 @@ static BOOL LaunchCS2(BOOL online, NSString **message) {
         }
         modeOwner = pid;
         launchedOnline = online;
+        HostLog(@"cs2-launch-profile pid=%d size=1280x800 audio=%s", pid,
+                hasMacPadAudio ? "macpad" : "dummy (legacy runtime)");
         BeginApplicationChildReaper(pid, @MACWS_CONTROL_APP_CS2);
     }
 

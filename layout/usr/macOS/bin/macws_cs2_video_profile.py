@@ -1,4 +1,4 @@
-"""Normalize the saved MSAA mode for the provisioned iPad14,5 CS2 runtime."""
+"""Apply the tested 1280×800 Low preset for the provisioned iPad14,5 runtime."""
 
 import os
 import re
@@ -9,7 +9,26 @@ from tempfile import NamedTemporaryFile
 
 
 VIDEO_ID = {b"Version": b"17", b"VendorID": b"4203", b"DeviceID": b"218300935"}
-BACKUP_SUFFIX = ".before-macpad-msaa"
+LOW_PRESET = {
+    b"setting.defaultres": b"1280",
+    b"setting.defaultresheight": b"800",
+    b"setting.fullscreen": b"0",
+    b"setting.mat_vsync": b"0",
+    b"setting.high_dpi": b"0",
+    b"setting.shaderquality": b"0",
+    b"setting.r_texturefilteringquality": b"0",
+    b"setting.msaa_samples": b"0",
+    b"setting.r_csgo_cmaa_enable": b"0",
+    b"setting.videocfg_shadow_quality": b"0",
+    b"setting.videocfg_dynamic_shadows": b"0",
+    b"setting.videocfg_texture_detail": b"0",
+    b"setting.videocfg_particle_detail": b"0",
+    b"setting.videocfg_ao_detail": b"0",
+    b"setting.videocfg_parallax_detail": b"0",
+    b"setting.videocfg_hdr_detail": b"3",
+    b"setting.videocfg_fsr_detail": b"3",
+}
+BACKUP_SUFFIX = ".before-macpad-low"
 MAX_PROFILE_BYTES = 64 * 1024
 
 
@@ -35,8 +54,15 @@ def normalize(path):
         match = setting(data, key)
         if not match or match[1] != value:
             return False
-    msaa = setting(data, b"setting.msaa_samples")
-    if not msaa or msaa[1] not in (b"2", b"4", b"8"):
+    edits = []
+    for key, value in LOW_PRESET.items():
+        match = setting(data, key)
+        if not match:
+            # A partial or ambiguous schema cannot be safely normalized.
+            return False
+        if match[1] != value:
+            edits.append((match.start(1), match.end(1), value))
+    if not edits:
         return False
 
     backup = path.with_name(path.name + BACKUP_SUFFIX)
@@ -46,7 +72,9 @@ def normalize(path):
         os.link(path, backup, follow_symlinks=False)
     except FileExistsError:
         pass
-    changed = data[:msaa.start(1)] + b"0" + data[msaa.end(1):]
+    changed = data
+    for start, end, value in sorted(edits, reverse=True):
+        changed = changed[:start] + value + changed[end:]
     with NamedTemporaryFile(dir=path.parent, prefix=".macws-cs2-", delete=False) as temp:
         replacement = Path(temp.name)
         try:
@@ -72,7 +100,7 @@ def main():
             if re.fullmatch(r"[1-9][0-9]{0,9}", account.name)
             and not account.is_symlink() and account.is_dir()
         )
-        print(f"MacPad CS2: MSAA disabled in {changed} matching video profiles")
+        print(f"MacPad CS2: applied 1280x800 Low (FSR 3, AA off) to {changed} saved video profiles")
     except (OSError, ValueError) as error:
         print(f"MacPad CS2: video profile preflight failed: {error}", file=sys.stderr)
         return 1

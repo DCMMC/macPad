@@ -432,7 +432,7 @@ state	/private/tmp/macws_location_provider_ready	transient	Maps location capabil
 state	com.macwsguide.catalyst-drawable	transient	MacWSHost/Catalyst display transport	Foreground Host-owned bootstrap Mach receive service; each typed complex message transfers one completed IOSurface send right and is rejected on envelope, geometry, stride, pixel-format, or owner mismatch.
 state	/tmp/macws-maps-host-carrier.pid	transient	Maps Catalyst lifecycle	Current Maps carrier PID; every WindowServer teardown removes it after terminating Maps so a new GUI generation cannot reuse a live process with a dead CGS connection.
 state	/tmp/macws_vnc_surfid	transient	legacy transport	IOSurface ID compatibility state.
-state	/private/tmp/macws_audio_ring	transient	VS Code audio bridge	Versioned 48-kHz stereo PCM ring produced by the macOS AudioUnit callback and consumed by the iOS-native AudioQueue output helper; recreated and permission-clamped by the helper.
+state	/private/tmp/macws_audio_ring	transient	MacPad audio bridge	Versioned 48-kHz stereo PCM ring produced by macOS AudioUnit playback or the provisioned CS2 SDL output backend and consumed by the iOS-native AudioQueue helper; permission-clamped by the helper.
 flag	/tmp/ws_headless	off	obsolete coexistence switch	Ignored and removed on upgrade; the live iPadOS backboardd process determines panel ownership.
 socket	/private/tmp/macws_app_input.%d.sock	transient	GUI client	Per-process AppInputBridge endpoint.
 socket	/private/tmp/macws_host_input.lock	transient	native host	Single broker ownership lock.

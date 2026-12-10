@@ -641,7 +641,8 @@ static NSString *MacWSPerfThermalStateName(NSProcessInfoThermalState state) {
         if (!strongSelf) return;
         uint64_t callbackTime = mach_absolute_time();
         double presentedSeconds = presentedDrawable.presentedTime;
-        if (presentedSeconds <= 0.0) presentedSeconds = CACurrentMediaTime();
+        // Metal reports zero for a drawable that was dropped or never displayed.
+        if (!(presentedSeconds > 0.0)) return;
         os_unfair_lock_lock(&strongSelf->_lock);
         if (measurementGeneration != strongSelf->_measurementGeneration) {
             os_unfair_lock_unlock(&strongSelf->_lock);
@@ -786,7 +787,7 @@ static NSString *MacWSPerfThermalStateName(NSProcessInfoThermalState state) {
         if (!strongSelf) return;
         uint64_t callbackTime = mach_absolute_time();
         double presentedSeconds = presentedDrawable.presentedTime;
-        if (presentedSeconds <= 0.0) presentedSeconds = CACurrentMediaTime();
+        if (!(presentedSeconds > 0.0)) return;
         os_unfair_lock_lock(&strongSelf->_lock);
         if (measurementGeneration != strongSelf->_measurementGeneration ||
             !newlyReceivedFrame) {

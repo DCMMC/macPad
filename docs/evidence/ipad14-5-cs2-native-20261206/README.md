@@ -1463,3 +1463,103 @@ final click attempt ended at SSH connection establishment with
 `port 22: Operation timed out`. No matchmaking submission or server
 admission was observed in this run. The account and main menu witnesses
 are separate from official matchmaking acceptance.
+
+## Control Center audio and frame-rate retest (2026-12-11)
+
+The runs in this section launched the installed CS2 runtime by tapping
+**macOS Apps → Counter-Strike 2 (Offline)** in MacPad Control Center.
+The historical 32.57 FPS pooled result used a staged launcher, Dust II
+practice and 1280×800 Low with AA off and FSR `3`. It does not measure the
+Control Center launch. The installed driver and FEX executor matched the
+earlier combined graphics build, but both local video profiles had shadow,
+texture and particle settings at `1` and FSR at `2`. The shortcut now
+restores the tested preset when it recognizes the saved file schema. It
+retains a backup and preserves settings outside the preset. The configured
+render size and the 1366×1024 MacPad publication size are separate.
+
+The cold Steam control showed a Steam process and the CS2 alert
+`FATAL ERROR: Failed to initialize the Steamworks SDK. ConnectToGlobalUser
+failed.` Steam recorded `System startup time: 67.91 seconds`. The shortcut
+now checks the ordinary Steam FIFO for a live reader without sending any IPC
+bytes. The subsequent warm run logged `cs2-steam-ipc reader=ready` and
+`SteamAPI_Init()` succeeded. The FIFO check establishes local IPC readiness;
+account logon is still owned by Steam. A Steam-cold retest remains pending.
+
+### Audio
+
+The bundled macOS SDL image `5402DE31-E0AD-3DAF-9A28-1C93D25440F8` calls
+`AudioQueueStart` at image offset `0x710cc`. The existing MacPad AudioUnit
+render hook does not capture that route. The Control Center launch forced
+SDL's dummy backend, which consumed the mix without producing output.
+The MacPad SDL variant adds a playback backend that lets SDL mix and convert
+to the existing signed 16-bit stereo PCM ring at 48 kHz. It uses one bounded
+quantum per SDL device callback and does not change voice input. The existing
+iPad-native AudioQueue daemon owns hardware playback.
+
+To build the optional variant, use macOS CMake, Ninja and `ldid` with an SDL
+checkout at `release-3.4.16`:
+
+```sh
+bash docs/evidence/ipad14-5-cs2-native-20261206/build-macpad-sdl.sh /path/to/SDL /path/to/output
+```
+
+Provision the signed `SDL3.macpad` beside the existing `SDL3` executable
+inside the optional CS2 runtime, owned by root and not writable by the game
+user. The shortcut admits that exact image with the other pre-provisioned
+libraries. The legacy runtime still launches with the dummy backend if the
+audio-enabled artifact is absent.
+
+On iPad14,5 / 20A8372 the final audio build logged `MacPad audio output
+opened at 48000 Hz, 2 channels, 1024 frames per buffer`. The ring took
+ownership from the stale pre-reboot producer and advanced 1,919,488 frames
+over 40.9 seconds in a late sample of the final launch. The same process was
+the owner at both endpoints. Native output logged `output start status=0
+preroll=4800` and `runtime-confirmed hardware callback count=14`. This is
+end-to-end software and device callback evidence for game audio. Physical
+audibility and in-match dropout behavior need a separate witness.
+
+### Performance and cache controls
+
+An early Control Center menu window reported 9.81 producer frames/s and
+9.83 Host callbacks/s with no missing sequence and no Metal command error.
+Another run reported 3.13 producer frames/s and 3.15 Host callbacks/s, with
+152 iOS Host command errors. A separate run logged `MTLCommandBufferErrorDomain
+Code=4 "Ignored (for causing prior/excessive GPU errors)"` on Host's first
+game drawable. The frozen Host screenshot still showed the prior Steam
+window. These samples reproduce the low-rate failure, but do not measure
+valid sustained onscreen game FPS. Host no longer substitutes callback time
+when Metal reports a zero `presentedTime` for a dropped drawable.
+[Metal presentedTime](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime?language=objc)
+
+Disabling CS2Metal's deferred pipeline creation did not produce a usable
+picture and was reverted. The original path had logged `143 left to compile
+in the background, 2114 draws left out meanwhile` while warming. This
+explains a separate transient black scene. It does not establish the first
+GPU command that caused Host's subsequent command errors.
+
+The installed runtime retained both the game's Vulkan cache (`shaders.cache`
+and `shaders.cache.blob`) and its per-bundle Metal cache (`libraries.data`,
+68,075,520 bytes). The test kept both caches. The exact executor
+contains FEXCore's `DiskCache::Lookup`, `DiskCache::Store`, and
+`Arm64JITCore::LoadCachedCode`. The existing ELF arithmetic/CRC fixture
+exited 42 with the cache disabled, on a cold cache and on a warm cache.
+`FEX_DISKCACHE=1` and `FEX_DISKCACHEFILEMAPPING=0` produced two database files
+of 674,666 and 63,484 bytes, and the next run left both sizes stable. This
+does not establish the game's cache hit rate or a frame-rate gain. The
+exact upstream host revision had already observed a cached host-address
+fault and inconsistent game launches, so persistent FEX caching stays out
+of the default profile. [CS2Metal FEX cache experiment](https://github.com/jhenrique09/cs2metal/blob/516a6438ac8b43d7b0ee117e909dde88d945d367/docs/NATIVE_FIRST_MEASUREMENT_2026-11-28.md)
+
+After reloading only the native Host, another shortcut launch restored the
+visible 3D menu with `status=4 error=nil` for the first game drawable.
+The native audio daemon also logged hardware callback `count=81`. Reloading
+the Host is a recovery witness. The trigger for the preceding GPU errors
+remains open.
+
+For a repeatable gameplay test, start from Control Center and use the same
+Dust II practice location and view at 1280×800 Low. Measure at least three
+15-second windows targeting the launched game's PID. Record the producer
+cadence, Host presented cadence, command errors, PCM ring owner and thermal
+state. Measure first and repeat launches separately. Require a visible map
+and movement before assigning gameplay FPS. These runs stayed nominal, and
+the launch observations do not yet establish in-match stability or 40 FPS.
