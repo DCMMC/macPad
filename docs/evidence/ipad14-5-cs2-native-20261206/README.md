@@ -1874,3 +1874,55 @@ at 28.59–30.00 °C. The remote capture connection was interrupted during the
 run, so this control has no scored Host FPS or interaction result. The
 official-match `00000103` still requires an exact failure capture or a
 successful on-device A/B before attributing it to the residency defect.
+
+The macOS 12.0 arm64 driver signed for the device A/B has UUID
+`E3BC268F-5ED8-3961-82CA-1EB02F304200` and SHA-256
+`a971ac1365d17e0d01b505e012e789ee7af9fdb8640b8138562dd6d76f6a6d03`.
+The M1 Mac reran all five replay cases using the exact signed device
+binaries. The release table driver again failed both immediate-destroy
+cases and the candidate completed all 500 checked writes.
+
+### Official Mirage with the buffer lifetime patch
+
+Control Center started the standard online job using the candidate and
+ordinary Steam sign-in on iPad14,5 / 20A8372. Resolution and quality remained
+1280×800 Low, FSR 3, AA off. Public Casual matchmaking selected Mirage.
+The team screen displayed nine T and ten CT players and zero game bots.
+After an initial spectator view, the Host showed live first-person T spawn
+with the player's own HUD and Glock. A finite W press moved past the
+painted wall toward the gate. The scene rendered textures, HUD, shadows
+and the weapon. The earlier post-admission graphics crash did not recur.
+
+The two Host samples that followed this first-person witness presented 675
+and 712 unique frames in 14.109 and 14.109 seconds. They measured **47.84 and
+50.46 FPS**, averaging **49.15 FPS**, with 1% lows of 29.98 and 34.27 FPS.
+Host reported zero command errors and nominal 26.89–27.09 °C. The app log
+reported 48-kHz stereo audio output opening. The capture contains no
+physical audibility measurement.
+
+A later game dialog reported that Steam connectivity was required. A
+retry returned a no-Steam-logon dialog. The game was responsive in the
+menu after both dialogs. The renderer log contained zero device-loss or
+fatal-signal signatures, and no new game crash report appeared. The native
+Steam client process was still present. The available Steam connection
+logs did not contain a contemporaneous cause for the disconnection. Two
+later frame samples overlap the return to the menu and are excluded from
+the in-match FPS. The run verifies match entry and active play through the
+previous crash point. It leaves repeatability and whole-match connectivity
+open.
+
+The ordinary offline Control Center shortcut then opened Dust II
+Deathmatch through the Practice menu with the same candidate and settings.
+The Host showed a first-person player with a textured AK-47 and active
+round timer. Three 14.1-second windows presented 620, 642 and 614 unique
+frames at **43.98, 45.54 and 43.58 FPS** (44.37 FPS over 42.28 scored
+seconds), with 1% lows of 29.98–34.27 FPS. All three recorded zero Host
+Metal command errors and zero missing sequences. The device remained
+nominal from 29.09 to 29.39 °C over the samples.
+
+The candidate was installed afterward only into the optional CS2 runtime
+on iPad14,5. The installation verified both the new file and the retained
+release rollback against their SHA-256 values. The production hostd and
+both Control Center shortcuts stayed in use. The game, test jobs and three
+observer flags were absent at cleanup. Final thermal status was nominal
+at 29.50 °C.
