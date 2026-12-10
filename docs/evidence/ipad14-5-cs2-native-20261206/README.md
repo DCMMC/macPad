@@ -1781,3 +1781,49 @@ test cleanup. The release shortcut and the optimized driver remained
 installed after the game and its test job exited. Whole-match cadence,
 online play, physical audibility and automatic recovery of a degraded
 Host session were outside the observed acceptance.
+
+### Official online matchmaking on the M2 iPad (2026-12-11)
+
+All four attempts used **Counter-Strike 2 (Online Preview)** in MacPad
+Control Center and Valve's normal matchmaking UI. The game was client
+build `2000952`, at 1280×800 Low, FSR 3, AA off. The independent online
+launchd job accepted the game with `online=1`. The ordinary launch
+arguments omitted `-insecure`. SteamAPI initialized and the game UI
+advanced from the search timer into remote matches.
+
+| Attempt | Driver | Visible server admission | Outcome |
+| --- | --- | --- | --- |
+| Official Casual, Alpha map group | Encoder-table build | Team selection listed 10 T and 9 CT players and zero game bots | A game-side Metal submit returned `00000103`, followed by `VK_ERROR_DEVICE_LOST` and a guest SIGSEGV |
+| Official Casual, same map group | Encoder-table build | Mirage loading screen after matchmaking | Queue submit and acquire reported `00000103`, followed by device loss and a guest SIGSEGV |
+| Official Casual, driver control | Previous full-mask build | Mirage loading screen after matchmaking | SIGSEGV at address `0x9`, in `IOSurfaceBindAccel` under AGX compute `useResources:count:usage:` |
+| Official Deathmatch, Alpha map group | Encoder-table build | Team selection listed 6 T and 6 CT players and zero game bots | Queue submit and acquire reported `00000103`, followed by device loss and exit |
+
+The game-side command error was recorded as:
+
+```text
+[mvk-error] VK_ERROR_OUT_OF_DEVICE_MEMORY: Lost VkDevice after MTLCommandBuffer "vkQueueSubmit MTLCommandBuffer on Queue 0-0" execution failed (code 1): Internal Error (00000103:Internal Error)
+```
+
+The Metal detail supports a GPU submission failure. The Vulkan label alone
+does not establish memory exhaustion. The first three crash reports are `cs2-2026-12-11-024557.ips`,
+`cs2-2026-12-11-024945.ips` and `cs2-2026-12-11-025255.ips`. The
+Deathmatch crash report is `cs2-2026-12-11-025617.ips`.
+The previous-driver result establishes that the new table is not required
+to reproduce a post-matchmaking crash. The two signatures do not establish
+a common root cause.
+
+The Deathmatch run delivered 213, 429 and 256 unique Host presentations
+in three approximately ten-second windows around the map and team
+transition. Those counts correspond to 21.11, 42.60 and 25.30 FPS.
+The 42.60-FPS window had a 4.90-FPS 1% low. These samples mix transition
+and pre-failure activity and have no corresponding sustained, controllable
+first-person footage. They are excluded from gameplay scoring. The test did
+not obtain a reliable online ping, jitter or 1% low for active gameplay.
+The device stayed nominal during these trials, with scored Deathmatch
+windows at 29.79–30.19 °C.
+
+The release encoder-table driver and production hostd were restored after
+the control run. The game jobs and temporary samplers were stopped. These
+tests confirm public matchmaking and server admission on this iPad for the
+exercised Casual and Deathmatch sessions. Sustained online play and the
+40-FPS online target remain unverified.
