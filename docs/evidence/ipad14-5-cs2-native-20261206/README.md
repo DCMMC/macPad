@@ -1636,7 +1636,7 @@ after a routed 0.8-second W hold. Three warm, approximately 14-second Host
 measurements counted 480, 517, and 539 unique onscreen frames. Full-window
 rates were 34.08, 36.71, and 38.26 FPS. All three recorded zero Host Metal
 errors. The fastest window's 1% low was 26.65 FPS. The PCM ring also produced
-2,944,000 stereo frames across roughly 61 seconds with zero additional ring
+2,940,928 stereo frames across roughly 61 seconds with zero additional ring
 underruns. Thermal state during these windows was nominal, 23.19–23.79 °C.
 Later Vulkan-only intervals fell as low as 152–174 presents per ten
 seconds, after the position and round changed. They provide no sustained
@@ -1650,3 +1650,18 @@ window. The existing `host_visible_average_fps` remains the cadence from
 first to last presentation. One direct-child sample illustrates the
 difference: 18 visible frames had a 5.20 FPS first-to-last cadence over
 about 3.27 s, but only 1.19 FPS across the full 15.12 s measurement.
+
+
+The release binaries were installed with matching SHA-256 hashes and
+exercised through the offline Control Center button without the map launch
+override. The game PID matched the normal offline launchd label and the
+temporary plist had already been removed. The first placement sample
+recorded 618,672,641,314 performance-cluster instructions and
+8,431,540,004 efficiency-cluster instructions. Host activated the fullscreen
+window 58.96 s after launch acceptance. Pixels showed the animated main
+menu. An early 15-second sample counted 311 unique game frames and zero
+Host Metal errors. The PCM ring then advanced continuously with no
+additional underruns in the captured production samples. The in-game
+practice menu was reachable, but the bounded session ended without a
+verified production gameplay score. During that session the last thermal
+reading was nominal at 29.09 °C.
