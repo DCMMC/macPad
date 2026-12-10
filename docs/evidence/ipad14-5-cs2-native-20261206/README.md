@@ -1748,3 +1748,36 @@ round activity. These are in-game onscreen counts. They do not establish
 sustained 40 FPS across repeat launches or a whole match. The driver
 remains a staged candidate while the launch and presentation recovery
 are verified.
+
+A repeat used the same driver with a fresh native Host before the Control
+Center tap. Its first target-owned drawable completed with `status=4
+error=nil`. The game entered Dust II and the Host displayed the outdoor
+T-spawn textures, C4, teammates and HUD. After an initial 31.31-FPS window,
+five 14-second measurements counted 719, 623, 695, 602 and 587 unique
+presentations, at **51.01, 44.22, 49.31, 42.71 and 41.64 FPS**. The 3,226
+presentations over 70.47 scored seconds average 45.78 FPS. All five windows
+recorded zero native Host command errors. Their 1% lows ranged from 17.13
+to 34.27 FPS, and repeat-run thermal readings stayed nominal at
+29.89–30.59 °C. The game logged the 48-kHz MacPad SDL backend, and the ring
+advanced 144,384 frames over a separate three-second interval with no new
+underruns. These are local Dust II measurements with the map launch
+argument. They leave open the cold-launch transition and whole-match lows.
+
+The exact driver used in both scored runs was then installed into the
+optional CS2 runtime on the test iPad, with its prior signed driver retained
+for rollback. The installed production hostd hash remained
+`7282d5269bb9dd56d0daed690af33168cea983806858be0eca81f3198575cb8b`.
+The ordinary Control Center button started the production offline job as a
+direct child of launchd, with no map or tracing arguments. Host activated
+the fullscreen scene after about 60 seconds and logged the game's first
+presented drawable with `status=4 error=nil`. Local Practice → Deathmatch →
+Dust II was selected in the game UI. Host captures showed the live
+deathmatch timer, rifle, HUD, wall textures and shadows. The two scored
+gameplay windows presented **571 frames in 13.09 s (43.61 FPS)** and
+**704 frames in 14.10 s (49.93 FPS)**. The corresponding 1% lows were
+29.98 and 34.27 FPS, with zero Host Metal command errors. The SDL log
+confirmed 48-kHz output. The device reached 31.69 °C, still nominal, at
+test cleanup. The release shortcut and the optimized driver remained
+installed after the game and its test job exited. Whole-match cadence,
+online play, physical audibility and automatic recovery of a degraded
+Host session were outside the observed acceptance.
