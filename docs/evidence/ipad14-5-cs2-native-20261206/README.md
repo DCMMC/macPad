@@ -1583,3 +1583,70 @@ cadence, Host presented cadence, command errors, PCM ring owner and thermal
 state. Measure first and repeat launches separately. Require a visible map
 and movement before assigning gameplay FPS. These runs stayed nominal, and
 the launch observations do not yet establish in-match stability or 40 FPS.
+
+### Control Center CPU placement and Dust II (2026-12-11)
+
+The iPad14,5 ran client build `2000952` on both paths. The executor and
+MoltenVK bytes match the earlier staged 1280×800 Low runs. The video file
+used 1280×800 with FSR `3`, MSAA and CMAA2 off. Each run started by tapping
+the offline Control Center entry. The temporary test launcher added
+`+map de_dust2` to select a reproducible map and enabled aggregate Vulkan
+and thread traces.
+
+With the production direct child, the first gap between Vulkan presents was
+161.10 s. The game reached its in-game state after 238 s. Its late windows
+logged 45 and 47 Vulkan presents per approximately ten seconds. The Host
+display stayed on Steam and recorded 105 failed command buffers with zero
+unique onscreen game frames in one 15-second sample. Another direct-child
+control omitted the application process-type attribute. It showed the
+loading screen and recorded 18 onscreen frames over 15.12 s with zero Metal
+errors. Omitting the attribute did not restore gameplay cadence. The
+temporary dummy-audio control had a 164.30 s first Vulkan present gap and
+similarly slow map loading.
+
+The read-only `misc/proc_perf_levels_probe.c` measured the running game's
+XNU counters. Two direct-child samples with dummy output found zero
+performance-cluster instructions. Five seconds separated these snapshots:
+
+```text
+perf_level index=0 name=Performance instructions=0 cycles=0
+perf_level index=1 name=Efficiency instructions=1488065719694 cycles=816764581815
+perf_level index=0 name=Performance instructions=0 cycles=0
+perf_level index=1 name=Efficiency instructions=1532791120453 cycles=843906587768
+```
+
+With an independent, non-restarting Interactive launchd job and the normal
+MacPad audio backend, the in-match snapshot instead recorded:
+
+```text
+perf_level index=0 name=Performance instructions=3455971211477 cycles=1200998679817
+perf_level index=1 name=Efficiency instructions=81672612813 cycles=71559459522
+```
+
+These are direct observations of placement under the two launch transactions.
+They do not identify the internal scheduler decision. The new launcher
+uses launchd's job label and exact executable PID to identify the active
+mode, including after hostd reload. It keeps the game on the existing
+chroot, input, video, PCM, and Steam routes. Workspace teardown removes
+both job labels and neither job restarts automatically.
+
+The dedicated-job test entered Dust II after about 67 s. UIKit screenshots
+showed the first-person map, materials, shadows, HUD, and a changed position
+after a routed 0.8-second W hold. Three warm, approximately 14-second Host
+measurements counted 480, 517, and 539 unique onscreen frames. Full-window
+rates were 34.08, 36.71, and 38.26 FPS. All three recorded zero Host Metal
+errors. The fastest window's 1% low was 26.65 FPS. The PCM ring also produced
+2,944,000 stereo frames across roughly 61 seconds with zero additional ring
+underruns. Thermal state during these windows was nominal, 23.19–23.79 °C.
+Later Vulkan-only intervals fell as low as 152–174 presents per ten
+seconds, after the position and round changed. They provide no sustained
+40-FPS acceptance and do not isolate whether scene load or scheduling
+changed. The warm footage and counters are from the temporary map launcher.
+
+Host snapshots now retain the first Metal command error for each measurement
+generation and include failed redraws. For scored windows, use
+`host_visible_measurement_fps`, which divides the frame count by the whole
+window. The existing `host_visible_average_fps` remains the cadence from
+first to last presentation. One direct-child sample illustrates the
+difference: 18 visible frames had a 5.20 FPS first-to-last cadence over
+about 3.27 s, but only 1.19 FPS across the full 15.12 s measurement.

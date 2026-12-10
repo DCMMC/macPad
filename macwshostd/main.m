@@ -3858,10 +3858,87 @@ static BOOL WaitForCS2SteamIPC(NSString **message) {
     return NO;
 }
 
+static const char *const kCS2OfflineLabel =
+    "UIKitApplication:com.macwsguide.cs2-offline";
+static const char *const kCS2OnlineLabel =
+    "UIKitApplication:com.macwsguide.cs2-online";
+static const char *const kCS2OfflinePlist =
+    "/var/jb/usr/macOS/gui-launchd/com.macwsguide.cs2-offline.runtime.plist";
+static const char *const kCS2OnlinePlist =
+    "/var/jb/usr/macOS/gui-launchd/com.macwsguide.cs2-online.runtime.plist";
+
+static BOOL StartCS2InteractiveJob(const char *label, const char *plistPath,
+                                   const char *const *arguments,
+                                   const char *const *environment,
+                                   const char *logPath, pid_t *pidOut,
+                                   NSString **message) {
+    NSMutableArray<NSString *> *jobArguments = [NSMutableArray array];
+    for (const char *const *argument = arguments; *argument; argument++)
+        [jobArguments addObject:@(*argument)];
+    NSMutableDictionary<NSString *, NSString *> *jobEnvironment =
+        [NSMutableDictionary dictionary];
+    for (const char *const *entry = environment; *entry; entry++) {
+        const char *equals = strchr(*entry, '=');
+        if (!equals) continue;
+        NSString *key = [[NSString alloc] initWithBytes:*entry
+            length:(size_t)(equals - *entry) encoding:NSUTF8StringEncoding];
+        jobEnvironment[key] = @(equals + 1);
+    }
+    // The Control Center child otherwise inherits the hostd service coalition.
+    // XNU's per-cluster counters on iPad14,5 recorded zero performance-core
+    // instructions for that child. The separate Interactive job was observed
+    // running on both CPU clusters under the system scheduler.
+    NSDictionary *job = @{
+        @"Label": @(label),
+        @"ProgramArguments": jobArguments,
+        @"EnvironmentVariables": jobEnvironment,
+        @"RunAtLoad": @YES,
+        @"KeepAlive": @NO,
+        @"ProcessType": @"Interactive",
+        @"StandardOutPath": @(logPath),
+        @"StandardErrorPath": @(logPath),
+    };
+    const char *remove[] = {kLaunchctl, "remove", label, NULL};
+    const char *load[] = {kLaunchctl, "load", plistPath, NULL};
+    struct stat directory = {0};
+    if (lstat("/var/jb/usr/macOS/gui-launchd", &directory) != 0 ||
+        !S_ISDIR(directory.st_mode) || directory.st_uid != 0 ||
+        (directory.st_mode & 022) != 0) {
+        *message = @"Counter-Strike 2 启动任务目录权限无效";
+        return NO;
+    }
+    BOOL loaded = NO;
+    if (InspectJob(label, NULL, &loaded) ||
+        (loaded && RunCommand(remove, YES) != 0)) {
+        *message = @"Counter-Strike 2 的上一次启动任务仍在运行";
+        return NO;
+    }
+    NSError *error = nil;
+    if (unlink(plistPath) != 0 && errno != ENOENT) {
+        *message = @"无法清理 Counter-Strike 2 的旧启动任务配置";
+        return NO;
+    }
+    if (![job writeToURL:[NSURL fileURLWithPath:@(plistPath)] error:&error]) {
+        HostLog(@"cs2-interactive-job write-failed label=%s error=%@", label,
+                error);
+        *message = @"无法创建 Counter-Strike 2 的独立启动任务";
+        return NO;
+    }
+    int jobPID = 0;
+    BOOL live = RunCommand(load, YES) == 0 && WaitForJobPID(label, 8.0, &jobPID);
+    (void)unlink(plistPath);
+    if (!live ||
+        (![RootExecutablePathForPID(jobPID) isEqualToString:@MACWS_CS2_EXECUTABLE] &&
+         WaitForRunningRootExecutable(@MACWS_CS2_EXECUTABLE, 2.0) != jobPID)) {
+        (void)RunCommand(remove, YES);
+        *message = @"Counter-Strike 2 启动任务未进入游戏进程，请查看启动日志";
+        return NO;
+    }
+    *pidOut = jobPID;
+    return YES;
+}
+
 static BOOL LaunchCS2(BOOL online, NSString **message) {
-    // Only the serialized launch queue accesses the mode and its owner.
-    static pid_t modeOwner;
-    static BOOL launchedOnline;
     if (!CS2RuntimeAvailable()) {
         *message = @"此设备尚未安装适用的 Counter-Strike 2 运行时";
         return NO;
@@ -3871,9 +3948,13 @@ static BOOL LaunchCS2(BOOL online, NSString **message) {
         return NO;
     }
 
+    const char *jobLabel = online ? kCS2OnlineLabel : kCS2OfflineLabel;
+    const char *otherJob = online ? kCS2OfflineLabel : kCS2OnlineLabel;
     pid_t pid = FindRunningRootExecutable(@MACWS_CS2_EXECUTABLE);
     BOOL spawned = pid <= 1;
-    if (!spawned && (pid != modeOwner || online != launchedOnline)) {
+    int jobPID = 0;
+    if ((!spawned && (!JobHasPID(jobLabel, &jobPID) || jobPID != pid)) ||
+        JobHasPID(otherJob, NULL)) {
         *message = @"请退出当前 Counter-Strike 2 进程，再选择启动模式";
         return NO;
     }
@@ -3956,35 +4037,14 @@ static BOOL LaunchCS2(BOOL online, NSString **message) {
             "MACWS_AGX_NATIVE=1", "MACWS_JIT_MPROTECT_COMPAT=1",
             "CS2METAL_NO_INTRO=1",
             hasMacPadAudio ? "SDL_AUDIO_DRIVER=macpad" : "SDL_AUDIO_DRIVER=dummy",
+            NULL,
         };
-        char **childEnvironment = CopyEnvironmentAdding(environment,
-            sizeof(environment) / sizeof(environment[0]));
-        if (!childEnvironment) {
-            *message = @"无法为 Counter-Strike 2 构造启动环境";
-            return NO;
-        }
-        posix_spawn_file_actions_t actions;
-        int error = posix_spawn_file_actions_init(&actions);
-        if (error == 0) {
-            error = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO,
-                logPath, O_WRONLY | O_APPEND | O_NOFOLLOW, 0644);
-            if (error == 0)
-                error = posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
-            if (error == 0)
-                error = SpawnMacOSApplication(&pid, kChrootExec, &actions,
-                    (char *const *)arguments, childEnvironment, YES);
-            posix_spawn_file_actions_destroy(&actions);
-        }
-        FreeCopiedEnvironment(childEnvironment);
-        if (error != 0) {
-            *message = [NSString stringWithFormat:@"Counter-Strike 2 启动失败（%s）", strerror(error)];
-            return NO;
-        }
-        modeOwner = pid;
-        launchedOnline = online;
-        HostLog(@"cs2-launch-profile pid=%d size=1280x800 audio=%s", pid,
-                hasMacPadAudio ? "macpad" : "dummy (legacy runtime)");
-        BeginApplicationChildReaper(pid, @MACWS_CONTROL_APP_CS2);
+        if (!StartCS2InteractiveJob(jobLabel,
+                online ? kCS2OnlinePlist : kCS2OfflinePlist,
+                arguments, environment, logPath, &pid, message)) return NO;
+        HostLog(@"cs2-launch-profile pid=%d size=1280x800 audio=%s job=%s",
+                pid, hasMacPadAudio ? "macpad" : "dummy (legacy runtime)",
+                jobLabel);
     }
 
     // Cold CS2 startup can exceed three minutes. Return its process identity

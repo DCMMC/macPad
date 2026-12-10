@@ -156,6 +156,8 @@ WATCHDOG_LABEL=com.macwsguide.watchdog
 VSCODE_PLIST="$GUI_LAUNCHD_DIR/com.macwsguide.vscode.plist"
 GEEKBENCH_PLIST="$GUI_LAUNCHD_DIR/com.macwsguide.geekbench.plist"
 VSCODE_LABEL=UIKitApplication:com.macwsguide.vscode
+CS2_OFFLINE_LABEL=UIKitApplication:com.macwsguide.cs2-offline
+CS2_ONLINE_LABEL=UIKitApplication:com.macwsguide.cs2-online
 STEAM_PLIST="$GUI_LAUNCHD_DIR/com.macwsguide.steam.runtime.plist"
 STEAM_LABEL=UIKitApplication:com.macwsguide.steam
 # Upgrade-only label used by packages predating Steam's application-class
@@ -792,6 +794,8 @@ stop_ws_dependents() {
     launchctl remove "$VSCODE_LABEL" 2>/dev/null
     launchctl unload "$GEEKBENCH_PLIST" 2>/dev/null
     launchctl remove "UIKitApplication:com.macwsguide.geekbench" 2>/dev/null
+    launchctl remove "$CS2_OFFLINE_LABEL" 2>/dev/null
+    launchctl remove "$CS2_ONLINE_LABEL" 2>/dev/null
     launchctl unload "$STEAM_PLIST" 2>/dev/null
     launchctl remove "$STEAM_LABEL" 2>/dev/null
     launchctl remove "$STEAM_LEGACY_LABEL" 2>/dev/null
@@ -853,6 +857,8 @@ stop_ws_dependents() {
     launchctl asuser 501 launchctl remove "$VSCODE_LABEL" 2>/dev/null
     launchctl asuser 501 launchctl unload "$GEEKBENCH_PLIST" 2>/dev/null
     launchctl asuser 501 launchctl remove "UIKitApplication:com.macwsguide.geekbench" 2>/dev/null
+    launchctl asuser 501 launchctl remove "$CS2_OFFLINE_LABEL" 2>/dev/null
+    launchctl asuser 501 launchctl remove "$CS2_ONLINE_LABEL" 2>/dev/null
     launchctl asuser 501 launchctl unload "$STEAM_PLIST" 2>/dev/null
     launchctl asuser 501 launchctl remove "$STEAM_LABEL" 2>/dev/null
     launchctl asuser 501 launchctl remove "$STEAM_LEGACY_LABEL" 2>/dev/null

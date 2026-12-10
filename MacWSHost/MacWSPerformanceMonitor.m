@@ -172,6 +172,7 @@ static NSString *MacWSPerfThermalStateName(NSProcessInfoThermalState state) {
     uint64_t _directDrawableScheduleOutcomes[
         MacWSDirectDrawableScheduleOutcomeCount];
     uint64_t _commandErrors;
+    NSDictionary<NSString *, id> *_firstCommandError;
     uint64_t _inputsAttempted;
     uint64_t _inputsSent;
     uint64_t _inputTransportErrors;
@@ -352,6 +353,7 @@ static NSString *MacWSPerfThermalStateName(NSProcessInfoThermalState state) {
     memset(_directDrawableScheduleOutcomes, 0,
            sizeof(_directDrawableScheduleOutcomes));
     _commandErrors = 0;
+    _firstCommandError = nil;
     _inputsAttempted = 0;
     _inputsSent = 0;
     _inputTransportErrors = 0;
@@ -765,15 +767,33 @@ static NSString *MacWSPerfThermalStateName(NSProcessInfoThermalState state) {
         if (!strongSelf) return;
         uint64_t completeTime = mach_absolute_time();
         os_unfair_lock_lock(&strongSelf->_lock);
-        if (measurementGeneration != strongSelf->_measurementGeneration ||
-            !newlyReceivedFrame) {
+        if (measurementGeneration != strongSelf->_measurementGeneration) {
+            os_unfair_lock_unlock(&strongSelf->_lock);
+            return;
+        }
+        if (completed.status == MTLCommandBufferStatusError) {
+            strongSelf->_commandErrors++;
+            if (!strongSelf->_firstCommandError) {
+                NSError *error = completed.error;
+                strongSelf->_firstCommandError = @{
+                    @"domain": error.domain ?: @"",
+                    @"code": error ? @(error.code) : NSNull.null,
+                    @"description": error.localizedDescription ?: @"",
+                    @"elapsed_ms": @(MacWSPerfMachMilliseconds(
+                        strongSelf->_resetMachTime, completeTime)),
+                    @"stream_id": @(streamID),
+                    @"sequence": @(sequence),
+                    @"direct_target_authoritative": @(directTargetAuthoritative),
+                    @"fresh_frame": @(newlyReceivedFrame),
+                };
+            }
+        }
+        if (!newlyReceivedFrame) {
             os_unfair_lock_unlock(&strongSelf->_lock);
             return;
         }
         MacWSPerfRingAppend(&strongSelf->_submitToComplete,
             MacWSPerfMachMilliseconds(submitTime, completeTime));
-        if (completed.status == MTLCommandBufferStatusError)
-            strongSelf->_commandErrors++;
         if (completed.GPUEndTime >= completed.GPUStartTime &&
             completed.GPUStartTime > 0.0) {
             MacWSPerfRingAppend(&strongSelf->_gpuExecution,
@@ -891,6 +911,7 @@ static NSString *MacWSPerfThermalStateName(NSProcessInfoThermalState state) {
            _directDrawableScheduleOutcomes,
            sizeof(directDrawableScheduleOutcomes));
     uint64_t commandErrors = _commandErrors;
+    NSDictionary<NSString *, id> *firstCommandError = _firstCommandError;
     uint64_t inputsAttempted = _inputsAttempted;
     uint64_t inputsSent = _inputsSent;
     uint64_t inputErrors = _inputTransportErrors;
@@ -918,6 +939,8 @@ static NSString *MacWSPerfThermalStateName(NSProcessInfoThermalState state) {
     NSDate *resetDate = _resetDate;
     NSString *resetReason = _resetReason;
     BOOL instrumentationActive = atomic_load(&_instrumentationActive);
+    double elapsed = MAX(0.0,
+        MacWSPerfMachMilliseconds(resetTime, mach_absolute_time()) / 1000.0);
     if (sourcesCopy)
         memcpy(sourcesCopy, _sources, sizeof(_sources));
     if (directSourcesCopy)
@@ -997,6 +1020,8 @@ static NSString *MacWSPerfThermalStateName(NSProcessInfoThermalState state) {
                     item->uniqueFramesPresented > 1
                 ? (double)(item->uniqueFramesPresented - 1) / visibleElapsed
                 : 0.0;
+            double visibleWindowFPS = elapsed > 0.0
+                ? (double)item->uniqueFramesPresented / elapsed : 0.0;
             NSNumber *visibleP99 = visibleInterval[@"p99_ms"];
             double visibleOnePercentLow =
                 [visibleP99 isKindOfClass:NSNumber.class] &&
@@ -1023,6 +1048,7 @@ static NSString *MacWSPerfThermalStateName(NSProcessInfoThermalState state) {
                     @(item->uniqueFramesPresented),
                 @"host_visible_elapsed_s": @(MAX(0.0, visibleElapsed)),
                 @"host_visible_average_fps": @(visibleFPS),
+                @"host_visible_measurement_fps": @(visibleWindowFPS),
                 @"host_visible_one_percent_low_fps":
                     @(visibleOnePercentLow),
                 @"host_visible_frame_interval": visibleInterval,
@@ -1048,8 +1074,6 @@ static NSString *MacWSPerfThermalStateName(NSProcessInfoThermalState state) {
     NSUInteger intervalSamples = [present[@"samples"] unsignedIntegerValue];
     double hitchRate = intervalSamples
         ? (double)hitches / intervalSamples * 100.0 : 0.0;
-    NSTimeInterval elapsed = MAX(0.0,
-        MacWSPerfMachMilliseconds(resetTime, mach_absolute_time()) / 1000.0);
 
     static NSDateFormatter *formatter;
     static dispatch_once_t onceToken;
@@ -1153,6 +1177,7 @@ static NSString *MacWSPerfThermalStateName(NSProcessInfoThermalState state) {
             @"direct_drawable_schedule_outcomes":
                 directScheduleOutcomes,
             @"command_errors": @(commandErrors),
+            @"first_command_error": firstCommandError ?: NSNull.null,
             @"inputs_attempted": @(inputsAttempted),
             @"inputs_sent": @(inputsSent),
             @"input_transport_errors": @(inputErrors),
@@ -1185,7 +1210,7 @@ static NSString *MacWSPerfThermalStateName(NSProcessInfoThermalState state) {
             @"Content IOSurface frames and lease-free layer geometry transactions have separate counters.",
             @"Input latency pairs the oldest unrepresented Host input with a subsequently completed target-owned direct drawable when present; otherwise it uses a subsequently captured target-owned frame or the authoritative WindowServer final-composite base.",
             @"Synthetic transport probes do not measure physical finger-to-UIKit recognizer latency.",
-            @"Game FPS is target direct_drawable.host_visible_average_fps: only unique producer sequences that reach a real Host drawable presentation are counted; repeated presentation of one retained IOSurface is excluded.",
+            @"Target direct_drawable.host_visible_measurement_fps divides unique onscreen frames by the full measurement duration, including quiet time at either end. host_visible_average_fps describes cadence from the first through the last visible frame.",
         ],
     };
 }
