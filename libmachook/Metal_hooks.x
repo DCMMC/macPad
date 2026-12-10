@@ -19,6 +19,7 @@
 #import <mach-o/getsect.h>
 #import <mach-o/loader.h>
 #import <mach/task_info.h>
+#import <mach/vm_map.h>
 #import <ptrauth.h>
 #import "interpose.h"
 #import "utils.h"
@@ -6453,7 +6454,20 @@ static void macws_iogpu_dump_bytes(const char *role, const void *pointer,
     // caller's requested 0x360 evidence span and hid the exact reason a large
     // Stray list was reported as length zero.
     if (length > 0x360) length = 0x360;
-    const uint8_t *bytes = pointer;
+    // The error getter can outlive the original storage mapping. Read a
+    // bounded snapshot without dereferencing a stale storage address.
+    uint8_t bytes[0x360];
+    vm_size_t copied = 0;
+    kern_return_t result = vm_read_overwrite(
+        mach_task_self(), (vm_address_t)pointer, (vm_size_t)length,
+        (vm_address_t)bytes, &copied);
+    if (result != KERN_SUCCESS || copied != length) {
+        fprintf(stderr,
+            "#### IOGPU-CALLBACK-BYTES role=%s base=%p unavailable=%#x "
+            "read=%#lx expected=%#zx\n", role, pointer, result,
+            (unsigned long)copied, length);
+        return;
+    }
     for (size_t offset = 0; offset < length; offset += 32) {
         char hex[65] = {0};
         size_t count = length - offset < 32 ? length - offset : 32;
@@ -6849,6 +6863,7 @@ static id macws_iogpu_command_buffer_error(id self, SEL selector) {
     static _Atomic unsigned observation_count = 0;
     static _Atomic int dumped_102 = 0;
     static _Atomic int dumped_103 = 0;
+    static _Atomic int dumped_unmapped_103 = 0;
     static _Atomic int dumped_other = 0;
     unsigned observation = atomic_fetch_add(&observation_count, 1) + 1;
     uint64_t fast_submit_serial = macws_fast_latest_agx_submit_serial(
@@ -6895,11 +6910,17 @@ static id macws_iogpu_command_buffer_error(id self, SEL selector) {
     // serial.  Freezing the one-shot ring for submitSerial=0 captured no exact
     // payload and prevented the next, runtime-confirmed mapped 0x103 from being
     // recorded (2026-07-30: observation 1 serial=0, then observation 2
-    // serial=94 fixed=8).  An unmapped observation remains logged above, but it
-    // cannot be the evidence-bearing one-shot: wait for a nonzero serial whose
-    // bytes can be matched and validated.  This changes diagnostics only; the
-    // NSError and command submission are untouched.
-    if (!submit_serial) return error;
+    // serial=94 fixed=8).  Capture storage once on an unmatched 0x103 so its
+    // allocation bounds can explain why the observer missed it. Leave both
+    // rings running for the next exact match.
+    if (!submit_serial) {
+        if (dump_latch == &dumped_103 &&
+            !atomic_exchange_explicit(&dumped_unmapped_103, 1,
+                                      memory_order_relaxed)) {
+            macws_iogpu_dump_command_storage(self, "getter-error-unmatched");
+        }
+        return error;
+    }
     int expected = 0;
     if (atomic_compare_exchange_strong(dump_latch, &expected, 1)) {
         // The command-buffer getter can synthesize an NSError even when the
@@ -7146,7 +7167,8 @@ static void macws_install_iogpu_callback_diagnostics_for_image(
         const struct mach_header *header, intptr_t slide) {
     (void)slide;
     BOOL callback_diagnostics = macws_runtime_diagnostics_enabled() ||
-        macws_iogpu_callback_diag_enabled();
+        macws_iogpu_callback_diag_enabled() ||
+        macws_command_error_diag_enabled();
     BOOL geekbench_memory_compat = macws_is_verified_geekbench_worker();
     if (!callback_diagnostics && !geekbench_memory_compat) return;
     Dl_info image = {0};
@@ -24673,7 +24695,8 @@ __attribute__((constructor)) static void InitMetalHooks() {
         // a background queue load or hook on NSWindow display time.)
 
         if (macws_runtime_diagnostics_enabled() ||
-            macws_iogpu_callback_diag_enabled()) {
+            macws_iogpu_callback_diag_enabled() ||
+            macws_command_error_diag_enabled()) {
             macws_install_iogpu_callback_diagnostics();
         }
         // A direct executable launch does not carry LaunchServices' normal

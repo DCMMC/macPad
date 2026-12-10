@@ -17408,6 +17408,8 @@ static struct macws_agx_t82_request
     g_macwsAgxT82Requests[MACWS_AGX_T82_REQUEST_CAP];
 static uint64_t g_macwsAgxT82RequestSequence;
 
+static int macws_fast_submit_is_enabled(void);
+
 static bool macws_agx_life_diagnostics_enabled(void) {
     static _Atomic int cached = -1;
     int value = atomic_load_explicit(&cached, memory_order_acquire);
@@ -17416,7 +17418,7 @@ static bool macws_agx_life_diagnostics_enabled(void) {
             getenv("MACWS_AGX_LIFE_VERBOSE") != NULL ||
             macws_iogpu_error_diag_enabled() ||
             macws_submit_ring_enabled() ||
-            access("/tmp/macws_submit_fast_ring", F_OK) == 0;
+            macws_fast_submit_is_enabled();
         atomic_store_explicit(&cached, value, memory_order_release);
     }
     return value != 0;
@@ -21542,7 +21544,8 @@ macws_inspect_agx_submit(const uint64_t *in, uint32_t inCnt,
                          int allow_fix, int verbose_requested) {
     struct macws_submit_diag_result result = {0};
     int diagnostics = macws_runtime_diagnostics_enabled() || verbose_requested;
-    if (diagnostics) {
+    int capture_submit = diagnostics || macws_fast_submit_is_enabled();
+    if (capture_submit) {
         result.sequence =
             atomic_fetch_add(&g_macws_submit_diag_sequence, 1) + 1;
     }
@@ -21720,7 +21723,7 @@ macws_inspect_agx_submit(const uint64_t *in, uint32_t inCnt,
         unsigned fixed_before_descriptor = result.fixed;
         struct macws_fast_submit_token fast_ring_token = {0};
         struct macws_submit_ring_token ring_token = {0};
-        if (diagnostics) {
+        if (capture_submit) {
             fast_ring_token = macws_fast_submit_begin(
                 result.sequence, descriptor_index, (uintptr_t)descriptor,
                 (uintptr_t)self, (uintptr_t)state);
@@ -22145,7 +22148,7 @@ macws_inspect_agx_submit(const uint64_t *in, uint32_t inCnt,
             }
             off += end_offset;
         }
-        if (diagnostics) {
+        if (capture_submit) {
             macws_submit_ring_finish(ring_token,
                 result.fixed - fixed_before_descriptor,
                 commands, total,
@@ -23239,7 +23242,8 @@ IOReturn IOConnectCallMethod_new(io_connect_t client, uint32_t selector, const u
     // fail with MTL 0x102 in an ordinary VNC run.  Inspection is still needed
     // to prove all structural anchors before translating, but deep dumps are
     // emitted only when their own sentinel is present.
-    if (submit_diag_active || submit_fix_active) {
+    if (submit_diag_active || submit_fix_active ||
+        (translated_agx_submit && macws_fast_submit_is_enabled())) {
         submit_diag = macws_inspect_agx_submit(
             in, inCnt, inStruct, inStructCnt,
             submit_fix_active, submit_diag_active);

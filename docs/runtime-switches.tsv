@@ -270,7 +270,7 @@ env	MACWS_RESTORE_OUTBUMP	off	A/B control	Restores historical selector output-co
 env	MACWS_RUNTIME_DIAGNOSTICS	off	diagnostic master	Enables high-overhead flight recorders.
 env	MACWS_HOST_DIAGNOSTICS	off	Host diagnostic	Explicit affirmative process-start switch for Host geometry/clipboard traces only; does not enable AGX flight recorders.
 env	MACWS_WINDOWING_DIAGNOSTICS	off	SpringBoard windowing diagnostic	Explicit affirmative process-start switch for resize traces and method inventories; functional observer/transaction witnesses remain enabled.
-env	MACWS_SUBMIT_FAST_RING	off	diagnostic	Fixed-memory AGX submit recorder.
+env	MACWS_SUBMIT_FAST_RING	off	diagnostic	Fixed-memory AGX submit and resource-lifecycle recorder for the selected process. Pair with MACWS_COMMAND_ERROR_DIAGNOSTICS=1 to capture its first matched Metal error.
 env	MACWS_SURF_FILL_IOS	off	diagnostic	IOSurface fill probe.
 env	MACWS_SUSPEND_AT_EXEC	off	diagnostic	SIGSTOP immediately after injection for LLDB attach.
 env	MACWS_SUSPEND_TARGET	off	diagnostic	Narrows MACWS_SUSPEND_AT_EXEC to one exact executable path or basename; absent means every launcher target.

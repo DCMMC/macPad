@@ -1827,3 +1827,50 @@ the control run. The game jobs and temporary samplers were stopped. These
 tests confirm public matchmaking and server admission on this iPad for the
 exercised Casual and Deathmatch sessions. Sustained online play and the
 40-FPS online target remain unverified.
+
+### Buffer device address lifetime in Metal submissions
+
+RE-confirmed via MoltenVK full-mask UUID
+`E7F4B126-21B4-32C7-987A-473A72C32791` at `+0x2e860`–`+0x2e868`.
+The December 11 crash returned through the deferred compute read/write
+`useResources:count:usage:` call. The December 8 crash returned through
+the same call after `objc_retain` received an invalid non-null address.
+Neither stack identifies a specific Vulkan buffer.
+
+The table build registered buffer-device-address wrappers at creation, even
+before they were bound to memory. It walked that registry under a mutex and
+queued raw Metal pointers. An unrelated buffer could be destroyed after the
+mutex was released while a command buffer still had its backing in the
+residency list. The
+[buffer address lifetime patch](moltenvk-buffer-address-lifetime.patch)
+registers bound backings when an address is exported through Vulkan, removes
+entries before buffer or memory destruction, and retains declared resources
+until the Metal command buffer completes. The encoder revisits its residency
+coverage when an address is first published. Prefill is kept off on devices
+that enable buffer device addresses so encoding observes addresses published
+between Vulkan recording and submission. The CS2 profile already leaves
+prefill off.
+
+Apply the patch using `git apply --unidiff-zero` to the pinned MoltenVK tree
+after the contiguous encoder resource table and the staged CS2 compatibility
+changes above. The
+[native Vulkan replay](moltenvk-buffer-address-replay.cpp) requires Vulkan
+headers, SPIRV-Tools and a link against the staged MoltenVK dynamic library.
+Its `destroy` and `combined` modes free an unrelated backing after submit
+while the shader uses a separate, valid address. Run it on Apple Silicon
+with `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0` to exercise explicit
+resource declarations. The M1 Mac control completed 100 GPU writes for both
+the ordinary and unbound-buffer cases. The destroy and combined cases returned
+`00000009:kIOGPUCommandBufferCallbackErrorInvalidResource` and
+`vkQueueWaitIdle` returned `-4`. The candidate validated 100 writes in each
+of the ordinary, unbound, destroy, combined and free-memory-first cases.
+
+The iPad14,5 local Mirage control used the release table driver at
+1280×800 Low with FSR 3 and AA off. The engine logged
+`CSGO_GAME_UI_STATE_LOADINGSCREEN -> CSGO_GAME_UI_STATE_INGAME` and the game
+completed Metal submits until the 260-second deadline. The last sampled
+completion had `submitSerial=43923 fixed=173`. Temperature stayed nominal
+at 28.59–30.00 °C. The remote capture connection was interrupted during the
+run, so this control has no scored Host FPS or interaction result. The
+official-match `00000103` still requires an exact failure capture or a
+successful on-device A/B before attributing it to the residency defect.
