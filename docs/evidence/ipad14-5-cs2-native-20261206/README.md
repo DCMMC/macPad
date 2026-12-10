@@ -1556,6 +1556,14 @@ The native audio daemon also logged hardware callback `count=81`. Reloading
 the Host is a recovery witness. The trigger for the preceding GPU errors
 remains open.
 
+The next shortcut launch with that Host reached the catalog window in
+200.65 seconds. It measured 1.10 onscreen FPS immediately after activation
+and 6.84 FPS in a later 15-second window with the 3D menu visible. The later
+window measured 7.55 delivered FPS, seven missing sequences and zero Host
+Metal command errors. These corrected measurements show that the producer
+can be slow even when the Host's command buffers succeed. Both measurements
+are from the menu.
+
 For a repeatable gameplay test, start from Control Center and use the same
 Dust II practice location and view at 1280×800 Low. Measure at least three
 15-second windows targeting the launched game's PID. Record the producer
