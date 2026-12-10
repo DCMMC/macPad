@@ -1,0 +1,101 @@
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
+index bb20292..491c88f 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
+@@ -27 +27 @@
+-#include <unordered_map>
++#include <vector>
+@@ -160 +159,0 @@ struct MVKUseResourceHelper {
+-	std::unordered_map<id<MTLResource>, ResourceInfo> used;
+@@ -170,0 +170,15 @@ struct MVKUseResourceHelper {
++	void reset();
++
++private:
++	struct Slot {
++		id<MTLResource> resource = nil;
++		uint32_t generation = 0;
++		ResourceInfo info {};
++	};
++	static_assert(sizeof(Slot) == 16);
++	std::vector<Slot> _used;
++	size_t _count = 0;
++	uint32_t _generation = 1;
++
++	size_t findSlot(id<MTLResource> resource) const;
++	std::pair<ResourceInfo&, bool> findOrInsert(id<MTLResource> resource, ResourceInfo info);
+@@ -252 +266 @@ struct MVKMetalSharedCommandEncoderState {
+-		_useResource.used.clear();
++		_useResource.reset();
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+index 626c23c..8c48b87 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+@@ -880,3 +880,42 @@ static bool isCompatible(MVKUseResourceHelper::ResourceInfo current, MVKUseResou
+-// The used map belongs to the current Metal encoder. When this exact
+-// resource is already covered, addImmediate would perform no Metal call.
+-// Keep checking liveness before any new binding or access upgrade.
++// Open addressing keeps repeated coverage checks in contiguous storage.
++size_t MVKUseResourceHelper::findSlot(id<MTLResource> resource) const {
++	const size_t mask = _used.size() - 1;
++	const size_t mixed = reinterpret_cast<uintptr_t>(resource) * 0x9e3779b97f4a7c15ull;
++	size_t index = (mixed >> 32) & mask;
++	while (_used[index].generation == _generation && _used[index].resource != resource)
++		index = (index + 1) & mask;
++	return index;
++}
++
++std::pair<MVKUseResourceHelper::ResourceInfo&, bool>
++MVKUseResourceHelper::findOrInsert(id<MTLResource> resource, ResourceInfo info) {
++	if (!_used.empty()) {
++		auto& slot = _used[findSlot(resource)];
++		if (slot.generation == _generation)
++			return {slot.info, false};
++	}
++	if (_count * 2 >= _used.size()) {
++		std::vector<Slot> old(_used.empty() ? 64 : _used.size() * 2);
++		_used.swap(old);
++		for (const auto& slot : old) {
++			if (slot.generation == _generation)
++				_used[findSlot(slot.resource)] = slot;
++		}
++	}
++	auto& slot = _used[findSlot(resource)];
++	slot = {resource, _generation, info};
++	++_count;
++	return {slot.info, true};
++}
++
++void MVKUseResourceHelper::reset() {
++	_count = 0;
++	if (++_generation == 0) {
++		for (auto& slot : _used)
++			slot.generation = 0;
++		_generation = 1;
++	}
++}
++
++// Coverage expires when the encoder resets. New resources and upgrades
++// still take the live-list lock at the binding site.
+@@ -885,2 +924,4 @@ static bool isCompatible(MVKUseResourceHelper::ResourceInfo current, MVKUseResou
+-	const auto it = used.find(resource);
+-	return it != used.end() && isCompatible(it->second, {stage, write, false});
++	if (_used.empty())
++		return false;
++	const auto& slot = _used[findSlot(resource)];
++	return slot.generation == _generation && isCompatible(slot.info, {stage, write, false});
+@@ -891,4 +932,3 @@ static bool isCompatible(MVKUseResourceHelper::ResourceInfo current, MVKUseResou
+-	auto res = used.try_emplace(resource, info);
+-	if (res.second || !isCompatible(res.first->second, info)) {
+-		ResourceInfo& stored = res.first->second;
+-		if (!res.second) {
++	auto [stored, inserted] = findOrInsert(resource, info);
++	if (inserted || !isCompatible(stored, info)) {
++		if (!inserted) {
+@@ -905,4 +945,3 @@ static bool isCompatible(MVKUseResourceHelper::ResourceInfo current, MVKUseResou
+-	auto res = used.try_emplace(resource, info);
+-	if (res.second || !isCompatible(res.first->second, info)) {
+-		ResourceInfo& stored = res.first->second;
+-		if (!res.second) {
++	auto [stored, inserted] = findOrInsert(resource, info);
++	if (inserted || !isCompatible(stored, info)) {
++		if (!inserted) {

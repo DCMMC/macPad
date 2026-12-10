@@ -1665,3 +1665,86 @@ additional underruns in the captured production samples. The in-game
 practice menu was reachable, but the bounded session ended without a
 verified production gameplay score. During that session the last thermal
 reading was nominal at 29.09 °C.
+
+#### MoltenVK prefill and encoder CPU profile
+
+One Dust II run enabled `MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS=1` and
+MoltenVK's performance tracking. It kept the map launch, 1280×800
+Low/FSR 3 and MacPad audio settings. Three exact-PID Host samples counted
+385, 248, and 233 visible frames at 27.34, 17.61, and 16.55 FPS with zero
+command errors. The photographed map had textured surfaces and a HUD.
+Temperature was nominal at 28.79–29.19 °C. This run does not isolate
+prefill from its instrumentation or from a different scene and thermal
+state. The installed configuration was restored.
+[MoltenVK prefill modes](https://github.com/KhronosGroup/MoltenVK/blob/5189f8de86ec365860f63bf1da736815cfaea5cd/Docs/MoltenVK_Configuration_Parameters.md#mvk_config_prefill_metal_command_buffers)
+
+The next run used the installed MoltenVK and collected native thread PCs
+without suspending threads or subscribing to dyld notifications. At warm
+cadence, the busiest thread consumed 3.28 CPU seconds over 120 samples.
+The same thread appeared at `100%` of one processor in the ten-second
+trace, while `VKRenderThread` used `9%`. Of its 120 PCs, 65 were inside
+`libMoltenVK.dylib`. Its two most sampled address pairs were:
+
+```text
+count=14 pc=libMoltenVK+0x31a24 lr=libMoltenVK+0x30ac8
+count=7  pc=libMoltenVK+0x3fbe8 lr=libMoltenVK+0x55f60
+```
+
+RE-confirmed via MoltenVK UUID `E7F4B126-21B4-32C7-987A-473A72C32791`,
+SHA-256 `228fa3660ee89dd098c01429c1cf507b408f2b9fdee166cd0dd97018846b5601`.
+`+0x30ac4` calls the deduplicated unordered-map lookup at `+0x31934`
+from the resource coverage path. Inside that routine, `+0x31a24`
+compares the hash with the bucket count and the nearby `udiv` and
+`msub` reduce it to a bucket number during traversal. The second call
+site is `MVKLiveList::isLive_`, whose lock remains held until its caller
+finishes binding. Both native samples showed the resource-coverage lookup.
+A separate coarse FEX guest sampler attributed 2,703 of 7,974 samples
+to `_kernelrpc_mach_vm_protect_trap` during loading and early play. It
+does not count the native MoltenVK worker's activity.
+
+#### Contiguous encoder resource table
+
+The [resource table patch](moltenvk-encoder-resource-table.patch) replaces
+the chained per-encoder coverage map with contiguous open addressing. It
+retains exact Metal resource identity, stages, write access, deferred
+declarations and all live-list locking at the binding sites. The reset
+advances an encoder generation. The table clears its slot generations on
+wraparound and reuses its allocation across render passes. The local replay
+compared 200,000 mixed lookups and insertions against the original map and
+covered growth, stage and write upgrades, resets and generation wrap. The
+plain and UBSan builds passed.
+
+Apply it with `git apply --unidiff-zero` to revision
+`5189f8de86ec365860f63bf1da736815cfaea5cd` after
+`moltenvk-resource-residency.patch` and
+`moltenvk-descriptor-bind-fast-path.patch`. The measured driver also
+contains the staged compatibility and profiling changes described above.
+The arm64 experiment SHA-256 was
+`acc6e19b31612accf53df835110804b86340860e3b2dcb96b0ced276a156a3af`.
+Its rebuild used the public MoltenVK CMake minimum of macOS 12.0, while the
+installed driver declared 13.0. The run is therefore a candidate
+measurement, with a matched-toolchain rebuild still needed for an
+isolated driver A/B.
+
+At 1280×800 Low, FSR 3 and AA off, the first three Dust II intervals
+delivered 41.26, 47.48 and 61.32 game frames/s to Host. All three presented
+zero game frames. The first interval recorded 616 native Host command
+errors. The first captured error was
+`MTLCommandBufferErrorDomain Code=4: Ignored (for causing prior/excessive
+GPU errors) (00000004:kIOGPUCommandBufferCallbackErrorSubmissionsIgnored)`.
+The native Host process predated this benchmark. Its log already had a
+Code 4 witness from an earlier game PID. No first fault was captured for
+the degraded Host generation.
+
+The game continued when the existing native Host was restarted, with the
+same game PID and candidate driver. The replacement Host immediately had
+zero command errors. Its first transition-inclusive window presented 537
+unique frames in 14.23 s, or 37.75 FPS. Two later 14.09-second windows
+presented 727 and 572 unique frames, at **51.58 and 40.59 FPS**. The
+corresponding 1% lows were 34.27 and 19.99 FPS. Both had zero command
+errors, at nominal 29.50–29.69 °C. A contemporaneous Host capture showed
+Dust II CT spawn, the visibly textured P2000 and environment, HUD and
+round activity. These are in-game onscreen counts. They do not establish
+sustained 40 FPS across repeat launches or a whole match. The driver
+remains a staged candidate while the launch and presentation recovery
+are verified.
