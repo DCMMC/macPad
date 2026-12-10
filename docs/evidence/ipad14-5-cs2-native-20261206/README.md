@@ -1564,6 +1564,18 @@ Metal command errors. These corrected measurements show that the producer
 can be slow even when the Host's command buffers succeed. Both measurements
 are from the menu.
 
+A separate shortcut run enabled CS2Metal's existing pacing-only Vulkan and
+thread traces in a temporary launcher build. Host counted zero drawable
+presentations, 2.06 received game frames/s and 117 command errors in its
+15-second window. Vulkan independently recorded 50 then 27 present calls
+per reporting period with individual gaps up to 4,965.2 ms. During early
+startup the main thread repeatedly used 94–97% of one core. Later samples
+showed substantial AudioMixer, texture and async I/O work. These samples
+establish that producer stalls and Host command failures can coexist. They
+do not identify the main thread's hot functions or prove that a cache miss
+caused the stalls. The installed launcher was restored after spawn, so
+later shortcut launches do not inherit the traces.
+
 For a repeatable gameplay test, start from Control Center and use the same
 Dust II practice location and view at 1280×800 Low. Measure at least three
 15-second windows targeting the launched game's PID. Record the producer
