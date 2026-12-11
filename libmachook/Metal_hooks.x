@@ -6446,6 +6446,8 @@ static BOOL macws_iogpu_callback_diag_enabled(void) {
     return macws_iogpu_error_diag_enabled();
 }
 
+// These helpers run only from opt-in failure observers. Keep their
+// evidence available when only the command-error environment flag is set.
 static void macws_iogpu_dump_bytes(const char *role, const void *pointer,
                                    size_t length) {
     if (!pointer || (uintptr_t)pointer < 0x1000 || length == 0) return;
@@ -6462,7 +6464,7 @@ static void macws_iogpu_dump_bytes(const char *role, const void *pointer,
         mach_task_self(), (vm_address_t)pointer, (vm_size_t)length,
         (vm_address_t)bytes, &copied);
     if (result != KERN_SUCCESS || copied != length) {
-        fprintf(stderr,
+        dprintf(STDERR_FILENO,
             "#### IOGPU-CALLBACK-BYTES role=%s base=%p unavailable=%#x "
             "read=%#lx expected=%#zx\n", role, pointer, result,
             (unsigned long)copied, length);
@@ -6473,7 +6475,7 @@ static void macws_iogpu_dump_bytes(const char *role, const void *pointer,
         size_t count = length - offset < 32 ? length - offset : 32;
         for (size_t i = 0; i < count; i++)
             snprintf(hex + i * 2, 3, "%02x", bytes[offset + i]);
-        fprintf(stderr,
+        dprintf(STDERR_FILENO,
             "#### IOGPU-CALLBACK-BYTES role=%s base=%p offset=%#zx "
             "bytes=%s\n",
             role, pointer, offset, hex);
@@ -6482,14 +6484,14 @@ static void macws_iogpu_dump_bytes(const char *role, const void *pointer,
 
 static void macws_iogpu_dump_object(const char *role, id object) {
     if (!object) {
-        fprintf(stderr, "#### IOGPU-CALLBACK-OBJECT role=%s object=nil\n",
+        dprintf(STDERR_FILENO, "#### IOGPU-CALLBACK-OBJECT role=%s object=nil\n",
                 role);
         return;
     }
     Class dynamic_class = object_getClass(object);
     size_t instance_size = dynamic_class
         ? class_getInstanceSize(dynamic_class) : 0;
-    fprintf(stderr,
+    dprintf(STDERR_FILENO,
         "#### IOGPU-CALLBACK-OBJECT role=%s object=%p dynamicClass=%s "
         "instanceSize=%#zx\n",
         role, (__bridge void *)object,
@@ -6500,7 +6502,7 @@ static void macws_iogpu_dump_object(const char *role, id object) {
          depth++, cls = class_getSuperclass(cls)) {
         unsigned count = 0;
         Ivar *ivars = class_copyIvarList(cls, &count);
-        fprintf(stderr,
+        dprintf(STDERR_FILENO,
             "#### IOGPU-CALLBACK-CLASS role=%s depth=%u class=%s "
             "ivars=%u\n",
             role, depth, class_getName(cls), count);
@@ -6510,7 +6512,7 @@ static void macws_iogpu_dump_object(const char *role, id object) {
             if (offset >= 0 && (size_t)offset + sizeof(raw) <= instance_size)
                 memcpy(&raw, (const char *)(__bridge void *)object + offset,
                        sizeof(raw));
-            fprintf(stderr,
+            dprintf(STDERR_FILENO,
                 "#### IOGPU-CALLBACK-IVAR role=%s class=%s offset=%#tx "
                 "name=%s type=%s raw64=%#llx\n",
                 role, class_getName(cls), offset,
@@ -6530,7 +6532,7 @@ static void macws_iogpu_dump_command_storage(id command_buffer,
     Ivar storage_ivar = class_getInstanceVariable(
         [command_buffer class], "_storage");
     if (!storage_ivar) {
-        fprintf(stderr,
+        dprintf(STDERR_FILENO,
             "#### IOGPU-CALLBACK-STORAGE role=%s commandBuffer=%p "
             "storageIvar=missing\n",
             role, (__bridge void *)command_buffer);
@@ -6539,7 +6541,7 @@ static void macws_iogpu_dump_command_storage(id command_buffer,
     ptrdiff_t offset = ivar_getOffset(storage_ivar);
     void *storage = *(void **)((char *)(__bridge void *)command_buffer +
                               offset);
-    fprintf(stderr,
+    dprintf(STDERR_FILENO,
         "#### IOGPU-CALLBACK-STORAGE role=%s commandBuffer=%p class=%s "
         "ivarOffset=%#tx storage=%p\n",
         role, (__bridge void *)command_buffer,
@@ -6565,7 +6567,7 @@ static void macws_iogpu_dump_error_user_info(id error) {
     } @catch (NSException *exception) {
         (void)exception;
     }
-    fprintf(stderr,
+    dprintf(STDERR_FILENO,
         "#### IOGPU-CALLBACK-ERROR domain=%s code=%ld userInfo=%p "
         "userInfoClass=%s\n",
         domain ? [domain UTF8String] : "(nil)", (long)code,
@@ -6576,7 +6578,7 @@ static void macws_iogpu_dump_error_user_info(id error) {
         NSArray *keys = [user_info allKeys];
         NSUInteger count = [keys count];
         NSUInteger limit = count < 16 ? count : 16;
-        fprintf(stderr,
+        dprintf(STDERR_FILENO,
             "#### IOGPU-CALLBACK-USERINFO count=%lu limit=%lu\n",
             (unsigned long)count, (unsigned long)limit);
         for (NSUInteger i = 0; i < limit; i++) {
@@ -6587,20 +6589,20 @@ static void macws_iogpu_dump_error_user_info(id error) {
             const char *value_class = value
                 ? class_getName([value class]) : "(nil)";
             if ([value isKindOfClass:[NSNumber class]]) {
-                fprintf(stderr,
+                dprintf(STDERR_FILENO,
                     "#### IOGPU-CALLBACK-USERINFO-ENTRY index=%lu key=%s "
                     "value=%p class=%s uint64=%#llx\n",
                     (unsigned long)i, key_text, (__bridge void *)value,
                     value_class,
                     (unsigned long long)[value unsignedLongLongValue]);
             } else if ([value isKindOfClass:[NSString class]]) {
-                fprintf(stderr,
+                dprintf(STDERR_FILENO,
                     "#### IOGPU-CALLBACK-USERINFO-ENTRY index=%lu key=%s "
                     "value=%p class=%s string=%s\n",
                     (unsigned long)i, key_text, (__bridge void *)value,
                     value_class, [value UTF8String] ?: "(nil)");
             } else if ([value isKindOfClass:[NSData class]]) {
-                fprintf(stderr,
+                dprintf(STDERR_FILENO,
                     "#### IOGPU-CALLBACK-USERINFO-ENTRY index=%lu key=%s "
                     "value=%p class=%s length=%lu\n",
                     (unsigned long)i, key_text, (__bridge void *)value,
@@ -6608,7 +6610,7 @@ static void macws_iogpu_dump_error_user_info(id error) {
                 macws_iogpu_dump_bytes("buffer-error-user-info-data",
                     [value bytes], [value length]);
             } else {
-                fprintf(stderr,
+                dprintf(STDERR_FILENO,
                     "#### IOGPU-CALLBACK-USERINFO-ENTRY index=%lu key=%s "
                     "value=%p class=%s\n",
                     (unsigned long)i, key_text, (__bridge void *)value,
@@ -6620,7 +6622,7 @@ static void macws_iogpu_dump_error_user_info(id error) {
                     NSUInteger encoder_count = [encoder_infos count];
                     NSUInteger encoder_limit = encoder_count < 128
                         ? encoder_count : 128;
-                    fprintf(stderr,
+                    dprintf(STDERR_FILENO,
                         "#### IOGPU-CALLBACK-ENCODER-INFO count=%lu "
                         "limit=%lu\n",
                         (unsigned long)encoder_count,
@@ -6637,7 +6639,7 @@ static void macws_iogpu_dump_error_user_info(id error) {
                         id signposts =
                             [info respondsToSelector:@selector(debugSignposts)]
                             ? [info debugSignposts] : nil;
-                        fprintf(stderr,
+                        dprintf(STDERR_FILENO,
                             "#### IOGPU-CALLBACK-ENCODER-INFO-ENTRY "
                             "index=%lu object=%p class=%s label=%s "
                             "errorState=%ld signposts=%s\n",
@@ -6654,7 +6656,7 @@ static void macws_iogpu_dump_error_user_info(id error) {
             }
         }
     } @catch (NSException *exception) {
-        fprintf(stderr,
+        dprintf(STDERR_FILENO,
             "#### IOGPU-CALLBACK-USERINFO exception=%s\n",
             [[exception description] UTF8String] ?: "(nil)");
     }
@@ -6886,7 +6888,7 @@ static id macws_iogpu_command_buffer_error(id self, SEL selector) {
     const char *description_text = description
         ? [description UTF8String] : "(nil)";
     if (observation <= 64 || (observation & (observation - 1)) == 0) {
-        fprintf(stderr,
+        dprintf(STDERR_FILENO,
             "#### IOGPU-ERROR-GETTER observation=%u commandBuffer=%p "
             "class=%s submitSerial=%llu fixed=%u domain=%s code=%ld "
             "description=%s\n",

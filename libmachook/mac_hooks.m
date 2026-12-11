@@ -19290,7 +19290,7 @@ void macws_dump_fast_agx_submit_serial(const char *reason,
     unsigned active = atomic_load_explicit(
         &g_macws_fast_submit_active, memory_order_acquire);
     if (active != 0) {
-        fprintf(stderr,
+        dprintf(STDERR_FILENO,
             "#### AGX_FAST_RING freeze timed out reason=%s active=%u "
             "waited_ms=%u; refusing a racy payload dump\n",
             reason ?: "(nil)", active, waits);
@@ -19333,7 +19333,7 @@ void macws_dump_fast_agx_submit_serial(const char *reason,
     snprintf(directory, sizeof(directory),
              "/tmp/macws_fast_submit_error_%d_%u", getpid(), dump);
     if (mkdir(directory, 0700) != 0 && errno != EEXIST) {
-        fprintf(stderr,
+        dprintf(STDERR_FILENO,
             "#### AGX_FAST_RING dump mkdir failed path=%s errno=%d\n",
             directory, errno);
         return;
@@ -19422,7 +19422,7 @@ void macws_dump_fast_agx_submit_serial(const char *reason,
     macws_agx_life_dump_snapshot(directory,
         matched_entry ? matched_entry->commands : NULL,
         matched_entry ? matched_entry->commands_saved : 0);
-    fprintf(stderr,
+    dprintf(STDERR_FILENO,
         "#### AGX_FAST_RING dumped reason=%s commandBuffer=%p "
         "requested=%llu matched=%llu entries=%u byteEntries=%u "
         "range=%llu..%llu path=%s\n",
