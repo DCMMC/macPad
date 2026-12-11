@@ -1973,3 +1973,58 @@ command ranges changed in the 139,008-byte list. A synthetic regression
 covers both real group totals and rejects truncation, an oversized count
 and a mismatched resource total. The game-specific test artifact was built
 from `f5f2267` with the staged gameplay patch and the same bounds change.
+
+The iPad's workspace initially failed at
+`AirPlay power capability configuration failed`. Its installed
+`macwsworkspacectl` predated the `configure-airplay-power` subcommand
+required by the installed startup script. Rebuilding the tool from the
+checked-in source and installing matching copies at the host and chroot
+paths restored startup. The next launch recorded
+`AirPlay AWDL-Solo capability configured through Apple's settings API.`
+and the Host presented the recovered desktop.
+
+The normal offline shortcut route then launched CS2 PID 28227 on the
+candidate hook. Dust II Deathmatch in Practice showed the first-person
+weapon, HUD, textures and shadows. Host samples started after the game
+acquired its relative-pointer route at `1796992525.703`. The existing
+1280×800 Low, FSR 3 and AA-off settings were used. The three 12.1-second
+windows counted 671, 629 and 734 distinct presented frames, or **55.38,
+51.96 and 60.67 FPS** (**56.00 FPS** over 36.32 scored seconds). The
+1% lows were 39.98, 29.98 and 34.27 FPS, with 0, 25 and 0 missing
+sequences. All three windows recorded zero Host command errors. Thermal
+state was nominal at 24.69–25.00 °C.
+
+The verified arm64 hook (SHA-256
+`98b99e4a8a0ddeaa1cf3397c9f6ecd4179a895b8253a155d846c350b0d6e077a`,
+UUID `425D0427-3205-3689-AC31-E04C6B9061FC`) was installed in the
+game-specific runtime after the trial. The previous inode was retained
+and checked against the release hash. The installed MoltenVK and hostd
+also matched their pretest hashes. Both GPU observer markers had been
+removed before the verified installation.
+
+### Trailerless compute records in the subsequent official match
+
+The installed hook started through the Control Center's online confirmation
+and queued official Casual. Process 29892 acquired the relative pointer at
+`1796992927.845`, then hostd logged its exit at `1796992935.203`.
+Launchd recorded exit status 11. Steam's latest connection state was
+`Logged On`, with no new state in its connection log during this interval.
+
+The instrumented repeat (PID 30739) reproduced the failure after match
+entry. The matched Metal callback read `submitSerial=13749 fixed=170 ...
+code=1 description=Internal Error (00000103:Internal Error)`. MoltenVK
+reported device loss, then the guest logged `fatal signal 11 in guest code,
+address 0`. The recorded command stream was 322,096 bytes (SHA-256
+`e88bce9a7eb6107eb9c805b31836f01392a2c1a08b6ef1706dacf6f79e34b170`)
+and the resource list was 72,192 bytes (SHA-256
+`b774fcea471f530e63f8420d2e783fac2c94e17f8f1f03190f42a042e1c01768`).
+
+The list validated with 172 vendor entries and two event commands. Entries
+13 and 30 were the only vendor entries still carrying the macOS core size
+(`0x1e8/0x1b8`). Each matched the known opcode-zero trailerless compute
+structure, with topology pairs `9/7` and `0/0` instead of `5/1`.
+Their independently validated resource lists contained 11 and 15
+resources. The checked-in variant admits these pairs only when the exact
+CS2 launch and opcode-zero policies are active. Local replay translates
+exactly those two records, preserves the topology and resource bytes and
+both event commands, and updates the ranges for the 32 bytes removed.

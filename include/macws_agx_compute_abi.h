@@ -19,16 +19,21 @@ static inline uint32_t MacWSAGXRead32(const void *bytes, size_t offset) {
 // Caller must first validate the complete segment list, then propagate the
 // returned shrink to every affected range and the storage current pointer.
 static inline int MacWSAGXIsTrailerlessComputeWithOpcodeZero(
-        const void *bytes, size_t size, int allow_opcode_zero) {
+        const void *bytes, size_t size, int allow_opcode_zero,
+        int allow_cs2_topologies) {
     if (!bytes || size != 0x1f0) return 0;
     const unsigned char *record = bytes;
     const uint32_t opcode = MacWSAGXRead32(record, 8);
-    // The M2 CS2Metal trace retained this exact trailerless topology at
-    // submit 2, which completed with 0x103. The process-scoped control
-    // admitted it and reached Vulkan presentation with opcode untouched.
+    // M2 CS2 submits 2 and 13749 retained this macOS core with opcode zero
+    // at three observed resource topologies. Keep admission opt-in and
+    // preserve both topology words in the translated command.
+    const uint32_t resources = MacWSAGXRead32(record, 0x120);
+    const uint32_t topology = MacWSAGXRead32(record, 0x128);
     const int observed_opcode_zero = allow_opcode_zero && opcode == 0 &&
-        MacWSAGXRead32(record, 0x120) == 5 &&
-        MacWSAGXRead32(record, 0x128) == 1;
+        ((resources == 5 && topology == 1) ||
+         (allow_cs2_topologies &&
+          ((resources == 9 && topology == 7) ||
+           (resources == 0 && topology == 0))));
     if (MacWSAGXRead32(record, 0) != 0x10000 ||
         MacWSAGXRead32(record, 4) != size ||
         (opcode != 4 && !observed_opcode_zero) ||
@@ -46,7 +51,7 @@ static inline int MacWSAGXIsTrailerlessComputeWithOpcodeZero(
 }
 
 static inline int MacWSAGXIsTrailerlessCompute(const void *bytes, size_t size) {
-    return MacWSAGXIsTrailerlessComputeWithOpcodeZero(bytes, size, 0);
+    return MacWSAGXIsTrailerlessComputeWithOpcodeZero(bytes, size, 0, 0);
 }
 
 // Runtime-paired on the same device/build, 2026-09-13, using the public

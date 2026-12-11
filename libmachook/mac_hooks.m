@@ -422,6 +422,19 @@ static bool macws_agx_opcode_zero_compat_enabled(void) {
     return value != 0;
 }
 
+static bool macws_cs2_trailerless_compute_enabled(void) {
+    static _Atomic int cached = -1;
+    int value = atomic_load_explicit(&cached, memory_order_acquire);
+    if (value < 0) {
+        const char *program = getprogname();
+        const char *setting = getenv("MACWS_CS2_KCMD_CAPTURE_AB");
+        value = program && strcmp(program, "cs2") == 0 &&
+            setting && strcmp(setting, "1") == 0;
+        atomic_store_explicit(&cached, value, memory_order_release);
+    }
+    return value != 0;
+}
+
 static bool macws_jit_trace_enabled(void) {
     const char *program = getprogname();
     return macws_runtime_diagnostics_enabled() ||
@@ -20637,7 +20650,8 @@ static unsigned macws_translate_agx_segment_list_records(
         *(uint32_t *)(commands + 0x34) == 2;
     BOOL direct_trailerless_compute = direct_list && count == 1 &&
         MacWSAGXIsTrailerlessComputeWithOpcodeZero(
-            commands, total, macws_agx_opcode_zero_compat_enabled());
+            commands, total, macws_agx_opcode_zero_compat_enabled(),
+            macws_cs2_trailerless_compute_enabled());
     BOOL direct_mode2_resource_compute = direct_list && count == 1 &&
         MacWSAGXIsMode2ComputeWithResourceTrailer(commands, total);
     // Runtime-confirmed by VS Code 1.130 Aquarium submit serial 155 on
@@ -21389,7 +21403,8 @@ static unsigned macws_translate_agx_segment_list_records(
             subtype3_stray_resource_compat;
         BOOL trailerless_compute = (fragmented_list || structured_compute_list) &&
             MacWSAGXIsTrailerlessComputeWithOpcodeZero(
-                record, span, macws_agx_opcode_zero_compat_enabled());
+                record, span, macws_agx_opcode_zero_compat_enabled(),
+                macws_cs2_trailerless_compute_enabled());
         if (!subtype1_anchors && !subtype2_anchors && !subtype3_anchors &&
             !subtype3_mode2_resource_compute &&
             !subtype3_ue4_resource_anchors &&

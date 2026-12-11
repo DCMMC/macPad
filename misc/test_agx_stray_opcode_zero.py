@@ -99,6 +99,7 @@ static bool macws_stray_agx_compat_enabled(void) { return stray; }
 static bool macws_agx_opcode_zero_compat_enabled(void) {
     return opcode_zero_compat;
 }
+static bool macws_cs2_trailerless_compute_enabled(void) { return false; }
 static bool macws_runtime_diagnostics_enabled(void) { return false; }
 static bool macws_kcmd_stray_subtype3_diag_enabled(void) { return false; }
 static bool macws_submit_bytes_are_zero(const unsigned char *p, size_t n) {
