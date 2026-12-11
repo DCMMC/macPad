@@ -2028,3 +2028,29 @@ resources. The checked-in variant admits these pairs only when the exact
 CS2 launch and opcode-zero policies are active. Local replay translates
 exactly those two records, preserves the topology and resource bytes and
 both event commands, and updates the ranges for the 32 bytes removed.
+
+The device trial used the CS2-only macOS-platform arm64 hook with SHA-256
+`9b46c83e5e5b9d1fc221fccd5353c8bc1b32492f639836d45497f77722027fe9`.
+It launched through the normal online confirmation as PID 38339. Host
+logged relative-pointer acquisition at `1796998123.236` and process exit
+at `1796998128.123`. This run reported a different GPU failure:
+`Caused GPU Address Fault Error (0000000b:kIOGPUCommandBufferCallbackErrorPageFault)`,
+followed by device loss and guest SIGSEGV. The launch log establishes the
+error category and order. It does not identify the faulting address or
+prove a buffer lifetime violation. The trial restored the previously
+installed group-bound hook on exit.
+
+An instrumented official repeat with the same hook (PID 41876) held the
+relative-pointer route from `1796999384.718` to `1796999452.978` and
+stayed running after that interval. It logged no device loss or fatal
+signal and produced no error-triggered resource dump. Host screenshots
+showed the Steam workspace during this repeat, so this input timeline
+alone does not establish visible gameplay, sustained gameplay FPS or the
+cause of the route release. The bounded test ended and again restored
+the previously installed hook.
+
+The three successful offline frame-rate windows averaged 17.86 ms per
+distinct presented frame. In the third window, the iOS Host recorded a
+25.01 ms p95 presentation interval for PID 28227. The profile contained
+zero input-to-visible samples. These are frame delivery measurements.
+Official-match RTT and physical input-to-screen latency remain unmeasured.
