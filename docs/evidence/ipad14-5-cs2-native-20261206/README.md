@@ -1893,22 +1893,25 @@ with the player's own HUD and Glock. A finite W press moved past the
 painted wall toward the gate. The scene rendered textures, HUD, shadows
 and the weapon. The earlier post-admission graphics crash did not recur.
 
-The two Host samples that followed this first-person witness presented 675
-and 712 unique frames in 14.109 and 14.109 seconds. They measured **47.84 and
-50.46 FPS**, averaging **49.15 FPS**, with 1% lows of 29.98 and 34.27 FPS.
-Host reported zero command errors and nominal 26.89–27.09 °C. The app log
-reported 48-kHz stereo audio output opening. The capture contains no
-physical audibility measurement.
+Host logged the first-person capture at `1796931063.811` and the position
+after W at `1796931087.091`. A Host window spanning the first capture
+(`1796931054.461` through `1796931066.567`) presented 581 unique frames in
+12.106 seconds, or **47.99 FPS** with a **29.98 FPS** 1% low. It recorded
+zero Host command errors at nominal 26.39 °C. The app log reported 48-kHz
+stereo audio output opening. The capture contains no physical audibility
+measurement.
 
 A later game dialog reported that Steam connectivity was required. A
 retry returned a no-Steam-logon dialog. The game was responsive in the
 menu after both dialogs. The renderer log contained zero device-loss or
 fatal-signal signatures, and no new game crash report appeared. The native
 Steam client process was still present. The available Steam connection
-logs did not contain a contemporaneous cause for the disconnection. Two
-later frame samples overlap the return to the menu and are excluded from
-the in-match FPS. The run verifies match entry and active play through the
-previous crash point. It leaves repeatability and whole-match connectivity
+logs did not contain a contemporaneous cause for the disconnection. Host
+revoked the game's relative-pointer lock at `1796931094.090`. The four
+later performance windows, including the initial 47.84 and 50.46 FPS
+readings, were during or after the return to the menu and are excluded
+from the gameplay score. The run verifies match entry and active play through
+the previous crash point. It leaves repeatability and whole-match connectivity
 open.
 
 The ordinary offline Control Center shortcut then opened Dust II
@@ -1926,3 +1929,47 @@ release rollback against their SHA-256 values. The production hostd and
 both Control Center shortcuts stayed in use. The game, test jobs and three
 observer flags were absent at cleanup. Final thermal status was nominal
 at 29.50 °C.
+
+### Large resource lists in the first failed CS2 submission
+
+A repeat on the installed residency driver reached official Mirage, showed
+the player's first-person view and responded to W. Two confirmed in-match
+and near-transition samples are distinguished by the Host input timeline.
+The 12.12-second sample before the relative-pointer route was revoked
+overlapped that exit by 1.1 seconds, and later samples were in the menu.
+The game again displayed a Steam disconnection dialog and remained alive.
+This evidence does not give a sustained match frame-rate result or a cause
+for the disconnect.
+
+Runtime-confirmed in the synchronous-submit Control Center comparison,
+process 83850 entered official Dust II and the GPU callback reported
+`submitSerial=13020 fixed=0 ... code=1 description=Internal Error (00000103:Internal Error)`.
+The fast recorder matched serial 13020 to the same command-buffer object.
+The complete command stream was 355,384 bytes (SHA-256
+`4bdab7c25143c6124b4fdd9c099beebc542432acfb8e1d8b2f7ca0d526a23fbe`)
+and the segment list was 139,008 bytes (SHA-256
+`f469c71683f9751833560330196cf756bec96ccd7747d2fd50cad4514ca3ed8b`).
+The command and list allocations fit the existing inspection limits.
+The list contains a 24-byte type-6 event, 186 vendor records and a
+24-byte type-5 event. Entries 26 and 42, at list offsets `0x8128` and
+`0x107e8`, each contain 65 resource groups. Their per-group counts sum to
+385 and 386 resources. The old `macws_agx_fragment_entry_length` rejected
+the list at the first entry with more than 64 groups before translating
+any of its macOS records. The sync setting therefore did not prevent the
+GPU fault and was reverted.
+
+The validator now derives the group limit from the enclosing vendor chunk's
+remaining bytes after its entry header. Every group still has to fit and
+report at most six valid resources. The sum must match the entry's declared
+resource total. Both walkers continue to check command-range continuity
+and complete consumption of the lists.
+
+A local replay of the exact game submission with the staged CS2 profile
+returned `fixed=0` with the old limit and `fixed=186` with the byte-bound
+limit. The candidate normalized all 160 subtype-1 and 26 subtype-3 records.
+The command stream shrank from `0x56c38` to `0x55698`. Both event commands,
+their ordering and all resource payload bytes were preserved. Only the
+command ranges changed in the 139,008-byte list. A synthetic regression
+covers both real group totals and rejects truncation, an oversized count
+and a mismatched resource total. The game-specific test artifact was built
+from `f5f2267` with the staged gameplay patch and the same bounds change.

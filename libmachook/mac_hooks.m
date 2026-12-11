@@ -20017,12 +20017,12 @@ static BOOL macws_agx_fragment_entry_length(
         return NO;
     uint32_t resource_count = *(uint32_t *)(entry + 0x18);
     uint32_t group_count = *(uint32_t *)(entry + 0x1c);
-    if (group_count > 64 ||
-        (size_t)group_count > (SIZE_MAX - 0x20) / 0x40)
+    // CS2 submit 13020 had two 65-group entries with 385 and 386
+    // resources. Bound the walk by the enclosing list bytes and validate
+    // every group's resource count before translating any command.
+    if ((size_t)group_count > (available - 0x20) / 0x40)
         return NO;
     size_t length = 0x20 + (size_t)group_count * 0x40;
-    if (length > available)
-        return NO;
 
     uint32_t decoded_resources = 0;
     for (uint32_t group = 0; group < group_count; group++) {

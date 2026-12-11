@@ -161,6 +161,51 @@ unsigned translate(unsigned char *commands, size_t *length,
             value[offset] ^= 1
             self.assertEqual(self.translate(record(), value), (0, record(), value), hex(offset))
 
+    def test_fragmented_entries_with_65_resource_groups(self):
+        leading = struct.pack('<IIIIII', 6, 0x18, 3, 5, 1389, 0)
+        trailing = struct.pack('<IIIIII', 5, 0x18, 16, 0, 2075, 0)
+        command = leading + record() * 2 + trailing
+        entry_size = 0x20 + 65 * 0x40
+        vendor_size = 0x10 + 2 * entry_size
+        vendor_offset = 0x18
+        first_entry = vendor_offset + 0x10
+        trailing_offset = vendor_offset + vendor_size
+        segment = bytearray(trailing_offset + 0x18)
+        struct.pack_into('<QIIII', segment, 0, 100, 1, 0x40000001, 0, 0x18)
+        struct.pack_into('<QII', segment, vendor_offset, 100, 2, vendor_size)
+        for index, resources in enumerate((385, 386)):
+            entry = first_entry + index * entry_size
+            start = len(leading) + index * len(record())
+            struct.pack_into('<QIIIIII', segment, entry, 101 + index,
+                             start, start + len(record()), 0, 0, resources, 65)
+            for group in range(65):
+                valid = min(6, resources - 6 * group)
+                struct.pack_into('<H', segment, entry + 0x20 + group * 0x40 + 0x3e, valid)
+        struct.pack_into('<QIIII', segment, trailing_offset, 100, 1, 0xc0000001,
+                         len(command) - 0x18, len(command))
+
+        fixed, output, output_list = self.translate(command, segment)
+        self.assertEqual(fixed, 2)
+        self.assertEqual(output[:0x18], leading)
+        self.assertEqual(output[-0x18:], trailing)
+        self.assertEqual(len(output), len(command) - 0x20)
+        expected = segment.copy()
+        for index in range(2):
+            start = len(leading) + index * 0x1e0
+            struct.pack_into('<II', expected, first_entry + index * entry_size + 8,
+                             start, start + 0x1e0)
+        struct.pack_into('<II', expected, trailing_offset + 0x10,
+                         len(output) - 0x18, len(output))
+        self.assertEqual(output_list, expected)
+        self.assertEqual(self.translate(output, output_list), (0, output, output_list))
+        self.assertEqual(self.translate(command, segment[:-1]), (0, command, segment[:-1]))
+        bad_count = segment.copy()
+        struct.pack_into('<I', bad_count, first_entry + 0x1c, 0xffffffff)
+        self.assertEqual(self.translate(command, bad_count), (0, command, bad_count))
+        bad_total = segment.copy()
+        struct.pack_into('<I', bad_total, first_entry + 0x18, 386)
+        self.assertEqual(self.translate(command, bad_total), (0, command, bad_total))
+
     def test_single_mode2_resource_trailer(self):
         command = resource_record()
         segment = resource_segments()
