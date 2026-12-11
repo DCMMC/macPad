@@ -316,6 +316,19 @@ Power, heat and memory:
 
 Application-specific memory:
 
+- The optional M2 CS2 runtime has separate game-side and native Host GPU
+  failure modes. After `MTLCommandBufferErrorAccessRevoked` / raw
+  `SubmissionsIgnored`, a live Host may receive game drawables while every
+  presentation fails. Count only successful visible callbacks. A native
+  Host restart restored this state on 2026-12-12. The authenticated,
+  rate-limited Host recovery transaction is implemented, with automatic
+  recurrence still awaiting device acceptance. Diagnostic screenshot and
+  gesture URLs accept `?pid=<target>` to select the represented Scene.
+  The optional MoltenVK legacy descriptor-copy patch has a native numeric
+  regression and an offline game trial, while the earlier official-match
+  GPU page fault remains unresolved. Do not turn those witnesses into an
+  all-match stability or sustained 40-FPS claim. See
+  `docs/evidence/ipad14-5-cs2-native-20261206/README.md`.
 - VS Code/Electron has exact adapters for address-space/JIT/W^X constraints,
   GPU rendering, audio and lifecycle. The current Code Mode host V8 crash is
   fixed at the exec boundary by injecting the existing page-granular W^X

@@ -6870,6 +6870,57 @@ static void ServeMetalLibraryRetargetRequest(xpc_object_t request) {
     });
 }
 
+static void ServeHostGPURecoveryRequest(xpc_object_t request) {
+    pid_t peerPID = ControlRequestPeerPID(request);
+    const char *domain = xpc_dictionary_get_string(request, "error_domain");
+    // MTLCommandBufferErrorAccessRevoked is 4 on iPadOS 16. A new Host
+    // process is required after the kernel rejects all of its submissions.
+    if (peerPID <= 1 ||
+        ![RootExecutablePathForPID(peerPID) isEqualToString:@(kMacWSHostExecutable)] ||
+        !domain || strcmp(domain, "MTLCommandBufferErrorDomain") != 0 ||
+        xpc_dictionary_get_int64(request, "error_code") != 4) {
+        ReplyResult(request, NO, @"显示恢复请求身份或错误类型无效", nil);
+        return;
+    }
+    static CFAbsoluteTime lastRecovery = 0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (lastRecovery && now - lastRecovery < 60.0) {
+        ReplyResult(request, NO, @"GPU 再次拒绝提交，请重新打开 macPad 并查看诊断日志", nil);
+        return;
+    }
+    lastRecovery = now;
+    HostLog(@"host-gpu-recovery accepted peer=%d error=SubmissionsIgnored", peerPID);
+    ReplyResult(request, YES, @"正在恢复 macPad 显示连接", nil);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC),
+                   gControlQueue, ^{
+        if (![RootExecutablePathForPID(peerPID) isEqualToString:@(kMacWSHostExecutable)])
+            return;
+        if (kill(peerPID, SIGTERM) != 0) {
+            HostLog(@"host-gpu-recovery terminate-failed peer=%d errno=%d", peerPID, errno);
+            return;
+        }
+        for (unsigned attempt = 0; attempt < 40; attempt++) {
+            if (![RootExecutablePathForPID(peerPID) isEqualToString:@(kMacWSHostExecutable)])
+                break;
+            if (attempt == 20 && kill(peerPID, SIGKILL) != 0 && errno != ESRCH) {
+                HostLog(@"host-gpu-recovery kill-failed peer=%d errno=%d", peerPID, errno);
+                return;
+            }
+            usleep(50000);
+        }
+        if ([RootExecutablePathForPID(peerPID) isEqualToString:@(kMacWSHostExecutable)]) {
+            HostLog(@"host-gpu-recovery terminate-pending peer=%d", peerPID);
+            return;
+        }
+        const char *open[] = {
+            "/var/jb/usr/bin/sudo", "-n", "-u", "mobile", "--",
+            "/var/jb/usr/bin/uiopen", "--url", "macwshost://enter-workspace", NULL
+        };
+        int result = RunCommand(open, YES);
+        HostLog(@"host-gpu-recovery reopened previous=%d result=%d", peerPID, result);
+    });
+}
+
 static void ServeRequest(xpc_object_t request) {
     if (xpc_get_type(request) != XPC_TYPE_DICTIONARY) return;
     const char *op = xpc_dictionary_get_string(request, MACWS_CONTROL_KEY_OP);
@@ -6887,6 +6938,12 @@ static void ServeRequest(xpc_object_t request) {
     }
     if (strcmp(op, MACWS_CONTROL_OP_STATUS) == 0) {
         ReplyResult(request, YES, @"状态已刷新", ^(xpc_object_t reply) { AddStatus(reply); });
+        return;
+    }
+    if (strcmp(op, MACWS_CONTROL_OP_RECOVER_HOST_GPU) == 0) {
+        dispatch_async(gControlQueue, ^{
+            ServeHostGPURecoveryRequest(request);
+        });
         return;
     }
     if (strcmp(op, MACWS_CONTROL_OP_LOGS) == 0) {

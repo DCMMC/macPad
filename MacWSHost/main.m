@@ -6856,6 +6856,27 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     }
 }
 
+- (void)metalView:(MacWSMetalView *)view
+    requiresProcessRestartAfterError:(NSError *)error {
+    (void)view;
+    // The kernel has stopped accepting this process's GPU submissions.
+    // Serialize all Scenes behind one authenticated lifecycle transaction.
+    static BOOL recoveryRequested = NO;
+    if (recoveryRequested) return;
+    recoveryRequested = YES;
+    MacWSLog(@"host-gpu-recovery requested domain=%@ code=%ld",
+             error.domain, (long)error.code);
+    [self setNotice:@"GPU 显示连接已失效，正在重新连接 macPad…" success:NO];
+    [_controlClient performOperation:@MACWS_CONTROL_OP_RECOVER_HOST_GPU
+        arguments:@{@"error_domain": error.domain, @"error_code": @(error.code)}
+        completion:^(NSDictionary<NSString *, id> *reply) {
+            if (![reply[@"ok"] boolValue]) {
+                [self setNotice:reply[@"message"] ?: @"请重新打开 macPad 恢复显示"
+                         success:NO];
+            }
+        }];
+}
+
 - (void)openInitialFinderBrowserWindowIfNeeded:
     (NSArray<MacWSStreamWindow *> *)windows {
     int32_t ownerPID = _pendingFinderWindowPID;
@@ -9347,7 +9368,9 @@ static void MacWSDeduplicateWindowScenes(void) {
             [controller resetPerformanceMeasurementForTargetPID:targetPID];
             break;
         }
-        if ([host isEqualToString:@"performance-snapshot"]) {
+        if ([host isEqualToString:@"performance-snapshot"] ||
+            [host hasPrefix:@"screenshot-"] ||
+            [host hasPrefix:@"performance-gesture-"]) {
             int32_t targetPID = 0;
             NSURLComponents *components = [NSURLComponents
                 componentsWithURL:context.URL resolvingAgainstBaseURL:NO];
@@ -9364,7 +9387,7 @@ static void MacWSDeduplicateWindowScenes(void) {
                 ? (MacWSViewController *)self.window.rootViewController : nil;
             MacWSViewController *controller =
                 MacWSPerformanceControllerForTargetPID(targetPID, fallback);
-            [controller performURLAction:@"performance-snapshot"];
+            [controller performURLAction:host];
             break;
         }
         if ([@[@"status", @"start", @"start-experimental", @"stop",

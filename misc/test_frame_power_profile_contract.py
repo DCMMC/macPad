@@ -46,12 +46,15 @@ class FramePowerProfileContract(unittest.TestCase):
         reset_start = source.index(
             'if ([host isEqualToString:@"performance-reset"])')
         snapshot_start = source.index(
-            'if ([host isEqualToString:@"performance-snapshot"])',
+            'if ([host isEqualToString:@"performance-snapshot"]',
             reset_start)
         reset = source[reset_start:snapshot_start]
         self.assertIn("MacWSPerformanceControllerForTargetPID", reset)
         snapshot = source[snapshot_start:source.index("if ([@[", snapshot_start)]
         self.assertIn("MacWSPerformanceControllerForTargetPID", snapshot)
+        self.assertIn('[host hasPrefix:@"screenshot-"]', snapshot)
+        self.assertIn('[host hasPrefix:@"performance-gesture-"]', snapshot)
+        self.assertIn('[controller performURLAction:host]', snapshot)
 
     def test_cleanup_command_is_argv_only_and_reports_failure(self):
         success = PROFILE.run_cleanup_command(

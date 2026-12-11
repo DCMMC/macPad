@@ -1,0 +1,7 @@
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
+@@ -1751,0 +1752,4 @@
++	// Copies rebind their argument encoder for each source/destination pair.
++	// A destination cached by the write phase can otherwise suppress a rebind
++	// after an intervening copy points that shared encoder at another set.
++	lastDstSet = nullptr;

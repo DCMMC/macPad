@@ -2054,3 +2054,75 @@ distinct presented frame. In the third window, the iOS Host recorded a
 25.01 ms p95 presentation interval for PID 28227. The profile contained
 zero input-to-visible samples. These are frame delivery measurements.
 Official-match RTT and physical input-to-screen latency remain unmeasured.
+
+### Descriptor copies and a revoked Host GPU connection (2026-12-12)
+
+The installed MoltenVK's legacy argument-buffer path carried
+`lastDstSet` from the write phase of `vkUpdateDescriptorSets` into its
+copy phase. A single call that wrote set A, copied into B, then copied
+into A rebound the shared Metal argument encoder to B for the first
+copy. The second copy compared its destination with the still-cached A
+and skipped the required rebind. CPU descriptor metadata and the GPU
+argument buffer consequently described different resources.
+
+The [native replay](moltenvk-descriptor-copy-replay.cpp) makes those legal
+Vulkan updates and dispatches a shader that increments the two selected
+buffers. On the exact installed driver
+(`a971ac1365d17e0d01b505e012e789ee7af9fdb8640b8138562dd6d76f6a6d03`),
+separate calls and copy-only calls passed 100 iterations each. The mixed
+call failed immediately with `[12,22,34], expected [11,23,34]`.
+The [patch](moltenvk-descriptor-copy.patch) clears the write-phase cache
+before the copy loop. It applies to the same source after the retained
+buffer-address lifetime patch using `git apply --unidiff-zero`.
+All three scenarios then passed 100 iterations
+each on native M1 Metal. Run the replay with
+`MACWS_MVK_USE_LEGACY_ARGUMENT_ENCODERS=1` and
+`DYLD_LIBRARY_PATH` pointing to the tested dylib under the name
+`libMoltenVK.1.dylib`. The replay requires the Vulkan and SPIRV-Tools
+headers and SPIRV-Tools library used by the MoltenVK build.
+
+The corrected macOS-12.0 arm64 driver has SHA-256
+`c1e188ea1282f220f1ba41f79e54163862866bdaa2f1f6209c82794844087f7f`.
+This numeric regression establishes the descriptor defect. It does not
+yet establish that CS2 made the same mixed call at the earlier page fault.
+
+A separate runtime failure explained the stale Steam snapshots. The
+existing Host process logged
+`MTLCommandBufferErrorDomain Code=4 "Ignored (for causing prior/excessive GPU errors) (00000004:kIOGPUCommandBufferCallbackErrorSubmissionsIgnored)"`.
+Three later 12-second windows received 548–557 game drawables each, while
+recording zero unique visible frames and one Host command error per
+submission. A readback of the game's own completed IOSurface showed a
+textured Dust II Deathmatch scene. Those windows are rejected as visible
+FPS measurements.
+
+Restarting only the native Host restored its presentation at
+`1797007368.523`, with `status=4 error=nil`. The Host now suspends the
+failed Scene on `MTLCommandBufferErrorAccessRevoked` and asks hostd for
+a process restart. The daemon requires the requesting XPC peer to be the
+installed native Host, validates the Metal error domain/code, serializes
+the restart and admits at most one recovery per minute. An ordinary
+control-probe request was rejected with
+`显示恢复请求身份或错误类型无效`. The actual revoked-connection recovery
+was witnessed through the manual restart. An automatic recurrence has
+not yet been accepted on the device.
+
+Screenshot and performance-gesture URLs now honor the existing
+`?pid=<target>` Scene selection. This produced a fresh first-person
+game screenshot for PID 55747 through the native Host. The minimal
+descriptor patch ran in that game with an otherwise game-only fatal
+crash observer. Three 12.1-second Dust II Deathmatch samples presented
+386, 389 and 403 unique frames at **31.79, 32.15 and 33.31 FPS**, with
+**23.99 FPS** 1% lows, zero Host command errors and zero missing
+sequences. Thermal state remained nominal at 29.19–29.50 °C.
+
+The 24-click Host gesture scenario completed successfully. Seventeen
+input-to-presentation pairs in the first scored window measured a
+**37.54 ms** median and **51.03 ms** p95. This metric starts at Host
+software input dispatch and ends at a subsequently completed target
+drawable's visible callback. Physical keyboard, Bluetooth and panel
+scanout latency and official-server RTT are outside that measurement.
+
+The native Host and hostd builds and 677 local tests passed, with 13
+tests skipped. A subsequent online trial lost its SSH connection before
+its launch could be accepted. Its final cleanup and the final optional
+game-runtime installation require a reachable device.

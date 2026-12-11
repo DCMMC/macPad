@@ -4681,6 +4681,19 @@ static CGPoint MacWSInputPointInPresentationSpace(
                 [weakClient releaseFrame:frame];
         }];
     }
+    __weak typeof(self) recoveryView = self;
+    [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+        NSError *error = completed.error;
+        if (![error.domain isEqualToString:MTLCommandBufferErrorDomain] ||
+            error.code != MTLCommandBufferErrorAccessRevoked) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MacWSMetalView *view = recoveryView;
+            if (!view) return;
+            [view suspendStream];
+            [view.statusDelegate metalView:view
+                requiresProcessRestartAfterError:error];
+        });
+    }];
     [commandBuffer commit];
     if (directSurface) {
         // The direct dimensions are stable for thousands of frames. Avoid

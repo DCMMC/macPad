@@ -18,6 +18,7 @@ typedef NS_ENUM(NSUInteger, MacWSHostPresentationResolution) {
 
 @protocol MacWSMetalViewStatusDelegate <NSObject>
 - (void)metalView:(MacWSMetalView *)view statusChanged:(NSString *)status;
+- (void)metalView:(MacWSMetalView *)view requiresProcessRestartAfterError:(NSError *)error;
 - (void)metalView:(nullable MacWSMetalView *)view
       emittedInput:(MacWSInputRecord)record;
 - (void)metalView:(MacWSMetalView *)view

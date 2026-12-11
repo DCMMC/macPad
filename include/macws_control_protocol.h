@@ -53,6 +53,7 @@
 #define MACWS_CONTROL_OP_REPAIR "repair"
 #define MACWS_CONTROL_OP_REPAIR_DESKTOP "repair-desktop"
 #define MACWS_CONTROL_OP_RECOVER "recover"
+#define MACWS_CONTROL_OP_RECOVER_HOST_GPU "recover-host-gpu"
 #define MACWS_CONTROL_OP_LAUNCH_APP "launch-app"
 #define MACWS_CONTROL_OP_LAUNCH_PATH "launch-path"
 #define MACWS_CONTROL_OP_CAPTURE "capture"
