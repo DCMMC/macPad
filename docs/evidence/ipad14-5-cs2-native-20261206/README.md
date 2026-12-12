@@ -2126,3 +2126,92 @@ The native Host and hostd builds and 677 local tests passed, with 13
 tests skipped. A subsequent online trial lost its SSH connection before
 its launch could be accepted. Its final cleanup and the final optional
 game-runtime installation require a reachable device.
+
+
+### Exact source identity for cached texture views (2026-12-12 evening)
+
+The previously tested runtime changes were still being restored to older
+functional artifacts by the bounded trial's cleanup. Before this evening's
+repeat, the installed game hook was promoted to SHA-256
+`9b46c83e5e5b9d1fc221fccd5353c8bc1b32492f639836d45497f77722027fe9`
+and the descriptor-copy driver to
+`c1e188ea1282f220f1ba41f79e54163862866bdaa2f1f6209c82794844087f7f`.
+The current native Host and hostd were also installed and hash checked.
+Trial cleanup now restores this functional baseline, removing only its own
+diagnostic observer and markers. An accepted functional revision must be
+installed and verified separately before calling the work deployed.
+
+The corrected baseline still failed. PID 12783 loaded Dust II Training Day,
+reported `Internal Error (00000102:Internal Error)`, lost its Vulkan device,
+and raised a guest SIGSEGV at nominal thermal state near 27.2 degrees C.
+The official Casual repeat, PID 15304, failed in native `objc_msgSend`:
+
+```text
+lr-base=0x2430ac symbol=_ZN3AGX13ContextCommonINS_3G138EncodersENS1_7ClassesENS1_10ObjClassesEE18useResourcesCommonEPPK18IOGPUMetalResourcej31eAGXAllocationListResourceFlagsSA_+0x70
+MVKMetalComputeCommandEncoderState::prepareComputeDispatch +0x140
+```
+
+RE-confirmed in the installed minimal driver: `prepareComputeDispatch`
+starts at `+0x2e758`; its `+0x2e894` call is the deferred read/write
+`useResources:count:usage:` operation, immediately before return address
+`+0x2e898`. This locates the native failure without attributing the earlier
+0x102 to the same cause.
+
+Read-only allocation-history instrumentation then reproduced the problem
+while loading official Casual, PID 19785. It records a concrete texture
+being registered, removed by the view-cache refresh, and later submitted
+through the stale descriptor. Selected verbatim lines:
+
+```text
+MacPad live-history phase=descriptor-add object=0x74cd0a8b0 event=31528 kind=A list=0x136091e80 caller=0x3400773e8 image=/usr/local/share/macws/cs2/libMoltenVK.dylib offset=0x773e8 symbol=_ZN17MVKImageViewPlane13getMTLTextureEv
+MacPad live-history phase=descriptor-add object=0x74cd0a8b0 event=31529 kind=R list=0x136091e80 caller=0x3400772c0 image=/usr/local/share/macws/cs2/libMoltenVK.dylib offset=0x772c0 symbol=_ZN17MVKImageViewPlane13getMTLTextureEv
+MacPad resource-lifetime diagnostic phase=compute-readwrite-flush object=0x74cd0a8b0 observation=3 bufferLive=0 textureLive=0 class=0x244f13080 name=UNKNOWN storage=18446744073709551615
+```
+
+That diagnostic driver has SHA-256
+`ac7d271d474268c99335a46dbe211a15a70fa06ee1441342eec5c39cd99da1f0`.
+Its exact `getMTLTexture` disassembly at `+0x772bc` calls
+`MVKLiveList::remove`; the following instruction at `+0x772c0` loads the
+same object for release. Another captured retired object still had class
+`AGXG13GFamilyTexture` and Private storage, so missing live-list membership
+alone was not treated as proof that every observed object was already freed.
+The game subsequently reported GPU page fault `0000000b` and device loss.
+
+The cache inferred the view's source by walking `parentTexture` and checking
+IOSurface IDs. A view of a separate heap alias does not have the original
+image texture as its parent or root. That inference can therefore reject
+a still-current source and destroy a view already named by a descriptor.
+The [source-key patch](moltenvk-view-source-key.patch) records and retains
+the exact texture passed to view creation. Cache reuse compares that source
+identity directly. A genuinely changed source still invalidates the cache;
+a nil view creation still fails. Releasing the view also releases its source,
+which prevents pointer reuse from masquerading as the same source. The
+patch adds no blanket lifetime bypass, fake resource or all-resource-live-check
+workaround. Apply it after the retained earlier optional driver patches with
+`git apply --unidiff-zero`.
+
+The [native regression](moltenvk-view-source-key-replay.mm) uses the pinned
+MoltenVK internal headers and Vulkan API. It creates an ordinary image view
+and a real heap-backed 3D-to-2D-array view, queries each 100 times and copies
+real texture bytes through a Metal blit encoder. Build it with the same
+include/define flags as `MVKImage.mm`, link the tested `libMoltenVK.1.dylib`,
+Foundation, Metal and IOSurface, and run with
+`MVK_CONFIG_USE_METAL_HEAPS=1 MVK_CONFIG_DEFER_SHADER_WRITE=0`.
+The ordinary view had zero identity changes in both versions. The old driver
+recreated the heap-alias view **100/100** times; the source-key driver
+recreated it **0/100** times. Both view types returned **1024/1024** expected
+bytes in the GPU readback. The existing three descriptor-copy scenarios
+also passed 100 iterations each on the source-key driver.
+
+The source-key arm64 driver has SHA-256
+`51da0ff0843aaa70cf3c5ae9bb14a76019964cf42e2568a293c16955b380278f`.
+The first new Control Center official-Casual run (PID 20802) loaded Mirage,
+acquired and released relative input, then returned to a Steam connection
+error dialog. It stayed alive until the independent bounded cleanup after
+about 12.4 minutes, with no logged GPU device loss or fatal signal. No
+first-person interval was captured, so this is not an accepted in-match
+frame-rate or all-match stability result. The driver was subsequently
+promoted to the normal optional runtime and its hash was verified, with the
+production hook restored to `9b46c83...`. Menu and loading time are excluded
+from gameplay acceptance. Steam's client connection log remained `Logged On`;
+that does not establish the state of the game's individual Steam API pipe.

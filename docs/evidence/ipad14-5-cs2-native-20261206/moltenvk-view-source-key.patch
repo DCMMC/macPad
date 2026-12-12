@@ -1,0 +1,63 @@
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
+@@ -578 +578 @@
+-    void initializeMTLTexture(id<MTLTexture> mtlTexture);
++    void initializeMTLTexture(id<MTLTexture> mtlTexture, id<MTLTexture> baseMTLTexture);
+@@ -587,0 +588 @@
++    id<MTLTexture> _mtlTextureBase = nil; // Retained exact source; prevents pointer reuse.
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -37,15 +36,0 @@
+-static id<MTLTexture> mvkGetRootMTLTexture(id<MTLTexture> tex) {
+-    while (tex.parentTexture && tex.parentTexture != tex) {
+-      tex = tex.parentTexture;
+-    }
+-    return tex;
+-}
+-
+-static id<MTLTexture> mvkGetBaseMTLTexture(id<MTLTexture> tex) {
+-    return tex.parentTexture ? tex.parentTexture : tex;
+-}
+-
+-static uint32_t mvkGetMTLTextureIOSurfaceID(id<MTLTexture> tex) {
+-    IOSurfaceRef ioSurface = tex.iosurface;
+-    return ioSurface ? IOSurfaceGetID(ioSurface) : 0;
+-}
+@@ -2046 +2031 @@
+-            initializeMTLTexture(newMTLTextureFromBaseMTLTexture(baseMTLTexture)); // retained
++            initializeMTLTexture(newMTLTextureFromBaseMTLTexture(baseMTLTexture), baseMTLTexture); // retained
+@@ -2055,23 +2040,6 @@
+-    id<MTLTexture> cachedBaseMTLTexture = mvkGetBaseMTLTexture(_mtlTexture);
+-    if (cachedBaseMTLTexture == mtlTexture) { return true; }
+-
+-    uint32_t cachedBaseIOSurfaceID = mvkGetMTLTextureIOSurfaceID(cachedBaseMTLTexture);
+-    uint32_t baseIOSurfaceID = mvkGetMTLTextureIOSurfaceID(mtlTexture);
+-    if (cachedBaseIOSurfaceID && baseIOSurfaceID) {
+-      return cachedBaseIOSurfaceID == baseIOSurfaceID;
+-    }
+-
+-    id<MTLTexture> cachedRootMTLTexture = mvkGetRootMTLTexture(_mtlTexture);
+-    id<MTLTexture> rootMTLTexture = mvkGetRootMTLTexture(mtlTexture);
+-    if (cachedRootMTLTexture == rootMTLTexture) { return true; }
+-
+-    uint32_t cachedRootIOSurfaceID = mvkGetMTLTextureIOSurfaceID(cachedRootMTLTexture);
+-    uint32_t rootIOSurfaceID = mvkGetMTLTextureIOSurfaceID(rootMTLTexture);
+-    if (cachedRootIOSurfaceID && rootIOSurfaceID) {
+-        return cachedRootIOSurfaceID == rootIOSurfaceID;
+-    }
+-
+-    return false;
+-}
+-
+-void MVKImageViewPlane::initializeMTLTexture(id<MTLTexture> mtlTexture) {
++    // The parent of a Metal view may be an alias or an optimized internal
++    // texture. Cache the exact source supplied to view creation instead.
++    return _mtlTextureBase == mtlTexture;
++}
++
++void MVKImageViewPlane::initializeMTLTexture(id<MTLTexture> mtlTexture, id<MTLTexture> baseMTLTexture) {
+@@ -2082,0 +2051 @@
++    _mtlTextureBase = [baseMTLTexture retain];
+@@ -2345,0 +2315,2 @@
++    [_mtlTextureBase release];
++    _mtlTextureBase = nil;
