@@ -2215,3 +2215,55 @@ promoted to the normal optional runtime and its hash was verified, with the
 production hook restored to `9b46c83...`. Menu and loading time are excluded
 from gameplay acceptance. Steam's client connection log remained `Logged On`;
 that does not establish the state of the game's individual Steam API pipe.
+
+
+The Steam-cold repeat (PID 25753) did not provide an accepted window or
+interactive menu. Its first target snapshot remained dim, and Host logged
+`direct-drawable-join-miss` rather than the completed fullscreen ownership
+witness. The bounded run ended after about 19.6 minutes without a logged
+GPU device loss or fatal signal. That uptime is rejected as stability
+acceptance. Two finite native main-thread samples resumed the thread before
+unwinding. In the second capture, eight of ten register witnesses returned
+through `cs2metal_linux::threads::futex_neutral +0x240`, then
+`threads::futex +0x1c` and `syscall::handle +0x4a8`. The actual host executable
+hash was `0bdd5e8715ee5d7a3d3f16eef325090694f8f5ce10c22697bdc955533f6db6d9`.
+This records a wait location, not its cause. A standalone Steam API probe
+supplied no successful API endpoint and does not establish BLoggedOn state.
+A subsequent game-only warm restart again showed the ordinary signed-in
+menu. Native iOS HTTPS controls returned 200 for both the Steam store and
+Apple; those controls do not prove the chroot game's Steam session is valid.
+
+
+The next warm Control Center run, PID 31762, used one finite replay of the
+observed Practice → Deathmatch → Dust II menu sequence. Host snapshots
+showed first-person buildings, weapon, crosshair and HUD with normal color;
+the earlier monochrome respawn frame was followed by ordinary colored
+play. The round timer advanced from 8:34 through 5:34 to 0:22. A finite
+W/Shift/A/D delivery completed while the game remained running. This is a
+software input exercise, not a Bluetooth latency measurement.
+
+Six exact-owner Host windows at the unchanged 1280×800 Low profile
+(saved FSR setting `3`, AA off) measured:
+
+| Period | Unique visible FPS, three 12.1-second windows | 1% low | Host errors / missing sequences | Temperature |
+| --- | --- | --- | --- | --- |
+| Earlier active play | 45.33 / 50.75 / 50.73 | 34.27 FPS | 0 / 0 in every window | 29.19–29.29 °C, nominal |
+| Later active play | 31.15 / 30.91 / 30.83 | 23.99 FPS | 0 / 0 in every window | 30.09–30.19 °C, nominal |
+
+The first set counted 1,777 unique presentations over 36.313 seconds
+(**48.93 FPS**). The later set is also a valid gameplay observation and
+prevents a sustained-40-FPS claim. Scene/view, game state and thermal history
+were not held identical between those periods; this is not a controlled
+performance-gain or energy comparison with the previous driver. Official
+match continuity and cold startup remain separate unresolved acceptance
+items.
+
+
+The independent guard ended this last run at epoch `1797080889`, about
+15.8 minutes after game acceptance. Its log contains no device-loss or
+fatal-signal line. The last accepted first-person capture was still at
+round time 0:22; the later screenshot occurred after controlled cleanup
+and showed Steam. Therefore round-end and next-map pixels are **not**
+accepted by this run. Cleanup restored the production hook and retained
+the source-key driver, and the recorded thermal endpoint was nominal at
+31.19 °C.

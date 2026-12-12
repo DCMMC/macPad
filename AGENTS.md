@@ -347,6 +347,11 @@ Application-specific memory:
   driver replaced it 0/100 times, with 1024/1024 GPU-readback bytes correct.
   That exact driver is installed in the optional M2 runtime; a subsequent
   official-map load stayed alive but returned a Steam connection dialog.
+  A later warm Practice/Dust II run showed normal first-person output as its
+  timer advanced from 8:34 to 0:22 without logged device loss or fatal signal.
+  Exact-owner samples ranged from 30.8 to 50.7 visible FPS (1% lows 24–34);
+  this does not establish sustained 40 FPS. The Steam-cold run still stalled,
+  and round-end/next-map pixels and official-match continuity remain pending.
   This is a proven view-cache fix, not whole-match acceptance. Trial cleanup
   must restore only temporary observers to the latest verified functional
   runtime, and a successful new artifact must be promoted and hash checked
