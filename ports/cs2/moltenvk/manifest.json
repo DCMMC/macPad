@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "base_commit": "5189f8de86ec365860f63bf1da736815cfaea5cd",
+  "patch_sha256": "e27e72835c5cbdf01c794a760345d6d27bd1c8aae3dc775fd3dc78181e5030a3",
+  "files": {
+    "MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h": {
+      "before_sha256": "7578f1e3bec6fa677eac81df39e70cce200cb61ac649ea8c311c280491aa4757",
+      "after_sha256": "9aae44bec884edfbc63399920a6e5a076f24f8a8f931bcd185d8b98d1a3be7ff"
+    },
+    "MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm": {
+      "before_sha256": "694ae8e20d6f45d5dfce8409d7d961e1b18ac34d2d7bd2dd65f2073f08af5d33",
+      "after_sha256": "3f1b2193c93f87a71fbff156b5c5d8423d7af15cc9fcfb3b7e725e3008214291"
+    },
+    "MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h": {
+      "before_sha256": "c9b1b4d2d27eccb0ddc43c0c0aff79275a9863a93556ad22b6723e098ba1351d",
+      "after_sha256": "dd6283fb76d8f980fcc43a5a0c67d766c195e08cc608aa233359ab6ff63917ba"
+    },
+    "MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm": {
+      "before_sha256": "dd738e38d47e771c721631896b39c4a25faf39d321784210550183b2d7f3794e",
+      "after_sha256": "f80f1df91c6e2da1a6a8d2a60a652dab07f22fa68a3858e8d5df5a8551a7368a"
+    },
+    "MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm": {
+      "before_sha256": "77bba0ba4d44ec5d601414fbc481d116d1d9ba527c21c7eb45e82fba33c93f1e",
+      "after_sha256": "dcff8e79fdd08e76c6c0baf741cd50b9589174ca66c3b50e960dad52493879bf"
+    },
+    "MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm": {
+      "before_sha256": "2de15a308b5953b1f62a150ab3f8bc6456669cccf785bcd0580ec05f7ce9b9a0",
+      "after_sha256": "ccecc8b2c5a1148066003e4ce9904fae0ffa8fcfaadbb2e048b09cb67ba8a78c"
+    },
+    "MoltenVK/MoltenVK/GPUObjects/MVKDevice.h": {
+      "before_sha256": "826deb7e9d223d2bdabb68b347dcffbce969586c804335bd2b5e293bdd0571c8",
+      "after_sha256": "cbc46385153531477902bcf3ba8d7fdee65e05ae842e3248cf94fe6de0febe99"
+    },
+    "MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm": {
+      "before_sha256": "f69741cb2db10e0064153a8fd9aedd1a41553e7a3175c41306048b4936ee3584",
+      "after_sha256": "5f51a55121844c19becd4896203c1c1f276b855457defdbfc14a1124522a9d50"
+    },
+    "MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h": {
+      "before_sha256": "be892d423c00e16b95b969e9ea99329cfe053f466cf0cddf2898c8dd83966777",
+      "after_sha256": "d031c38209a28ccaf23d4a874e1dc653567f42d9a71560c9b36b31bf7f9f06c1"
+    },
+    "MoltenVK/MoltenVK/GPUObjects/MVKImage.h": {
+      "before_sha256": "24e4fdaf440642c0fe4d9d04d436c89f603411349cf84288dd54878a34cb5c4b",
+      "after_sha256": "5ec031d9b94fdaee634f30cde32504f0ec8ddc14fd09ba93a9914e90fea7e36f"
+    },
+    "MoltenVK/MoltenVK/GPUObjects/MVKImage.mm": {
+      "before_sha256": "363cbc89ab5a4977868fdcaf2dc09776b6f47c5280ba9cef78e432f8cb9ca1f0",
+      "after_sha256": "40f46a1f59b0f5915baf9ecc0febe6cffad1699a107580f131dfaab77bc09d11"
+    },
+    "MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm": {
+      "before_sha256": "21ec8c9291111bf78320f4eabaa3165432065be02b19e5250eee39f469d13bac",
+      "after_sha256": "e439b94baae85ee1437d212d68c7aebfb754f920b1a81a9534e795a8cceba4f9"
+    },
+    "MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp": {
+      "before_sha256": "2b1ab48f5d96a5759d65aee310bb87892045d8e1b40c391f80ce5851b3647486",
+      "after_sha256": "9708de81e020220689ee50782caa20ef1cabad7245eb38b0df045839fa7a92f6"
+    },
+    "MoltenVK/MoltenVK/GPUObjects/FragmentSwitchControl.h": {
+      "before_sha256": null,
+      "after_sha256": "4b02d0b354b467cd6a7c27f82696b0f7fc5712de41fb368d7611d2b8705679db"
+    },
+    "MoltenVK/MoltenVK/GPUObjects/MaskScanControl.h": {
+      "before_sha256": null,
+      "after_sha256": "4803a8d3193fcb52c79b29c76cb3f1bc23fb887411d29a33b4a248110852bc4b"
+    },
+    "MoltenVK/MoltenVK/GPUObjects/VectorMaskScanControl.h": {
+      "before_sha256": null,
+      "after_sha256": "0c11b93f361d28c47ddffc7bee31404f3e70f32eabf823f3c1b5959ae0dbef16"
+    }
+  },
+  "built_artifact_sha256": "51da0ff0843aaa70cf3c5ae9bb14a76019964cf42e2568a293c16955b380278f",
+  "notes": "Optional research runtime. Captures all 13 tracked and three untracked source changes in the December 12 source-key build, including baseline shader compatibility and default-off diagnostic controls. Not a general driver or sustained 40 FPS acceptance."
+}

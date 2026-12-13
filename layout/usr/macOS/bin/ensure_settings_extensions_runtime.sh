@@ -13,6 +13,7 @@ MACHO_PATCHER=/var/jb/usr/macOS/bin/set_macos_version.py
 LOAD_PATCHER=/var/jb/usr/macOS/bin/add_macho_load_dylib.py
 SETTINGS_ENT=/var/jb/usr/macOS/bin/settings-extension-entitlements.plist
 LDID=/var/jb/usr/bin/ldid
+LIPO=/var/jb/usr/bin/lipo
 JBCTL=/var/jb/usr/bin/jbctl
 OTOOL=/var/jb/usr/bin/otool
 PLUTIL=/var/jb/usr/bin/plutil
@@ -28,6 +29,8 @@ RUNTIME_BASE_FINGERPRINT=""
 RUNTIME_HOOK_HASH=""
 RUNTIME_SUBSTRATE_HASH=""
 RUNTIME_TRAMPOLINES_HASH=""
+SANDBOX_VNODE_ROOT="$ROOTFS/private/var/mnt/rootfs"
+SANDBOX_SYSTEM_ALIAS="$SANDBOX_VNODE_ROOT/System"
 
 if [ ! -d "$EXTENSIONS_ROOT" ]; then
     echo '[INFO] Settings extension runtime deferred: macOS rootfs is not mounted'
@@ -40,6 +43,39 @@ for required in "$LIBMACHOOK" "$SUBSTRATE" "$TRAMPOLINES" \
         exit 1
     fi
 done
+
+ensure_sandbox_system_vnode_alias() {
+    local temporary="${SANDBOX_SYSTEM_ALIAS}.new-$$"
+    mkdir -p "$SANDBOX_VNODE_ROOT" || return 1
+    if [ -L "$SANDBOX_SYSTEM_ALIAS" ]; then
+        [ "$(readlink "$SANDBOX_SYSTEM_ALIAS")" = /System ] || {
+            echo "[ERROR] Unexpected Settings vnode alias: $SANDBOX_SYSTEM_ALIAS" >&2
+            return 1
+        }
+        return 0
+    fi
+    if [ -e "$SANDBOX_SYSTEM_ALIAS" ]; then
+        echo "[ERROR] Refusing to replace Settings vnode path: $SANDBOX_SYSTEM_ALIAS" >&2
+        return 1
+    fi
+    rm -f "$temporary"
+    ln -s /System "$temporary" || return 1
+    mv -f "$temporary" "$SANDBOX_SYSTEM_ALIAS" || {
+        rm -f "$temporary"
+        return 1
+    }
+}
+
+# RE-confirmed on the iPad14,3 / 20F75 Sandbox image UUID
+# 76F7D2B6-C711-3F75-AFFA-24E97DE64292: hook..execve obtains the executable
+# bundle path from the real vnode, truncates it at the .appex boundary, then
+# resolves that global spelling again while attaching
+# com.apple.sandbox.executable.  A chroot vnode under /var/mnt/rootfs is thus
+# named /private/var/mnt/rootfs/System/... by the iOS kernel.  Publish only the
+# exact /System prefix inside the chroot so the second lookup reaches the same
+# macOS tree.  Do not bypass Sandbox or replace an existing path.
+ensure_sandbox_system_vnode_alias || exit 1
+
 if [ ! -f "$BASE_CARRIER_APP/Info.plist" ] ||
    [ ! -x "$BASE_CARRIER_EXECUTABLE" ]; then
     echo "[ERROR] Settings extension carrier is missing: $BASE_CARRIER_APP" >&2
@@ -176,6 +212,30 @@ fresh_copy_if_changed() {
     mv -f "$temporary" "$destination"
 }
 
+substrate_is_thin_arm64e_macos() {
+    local path="$1"
+    [ "$($LIPO -archs "$path" 2>/dev/null)" = arm64e ] &&
+        $OTOOL -l "$path" 2>/dev/null |
+            grep -A4 LC_BUILD_VERSION | grep -q 'platform 1'
+}
+
+install_thin_arm64e_substrate() {
+    local destination="$1" temporary
+    # Bash expands every assignment in one `local` command before assigning
+    # any of them.  Keep this separate or `temporary` becomes `.new-$$` and
+    # lipo tries to create it in postinst's read-only working directory.
+    temporary="${destination}.new-$$"
+    rm -f "$temporary"
+    $LIPO "$SUBSTRATE" -thin arm64e -output "$temporary" || return 1
+    /var/jb/usr/bin/python3 "$MACHO_PATCHER" "$temporary" || return 1
+    chmod 755 "$temporary" || return 1
+    chown root:wheel "$temporary" 2>/dev/null || true
+    $LDID -S -M "$temporary" || return 1
+    $LDID -S -M "$temporary" || return 1
+    substrate_is_thin_arm64e_macos "$temporary" || return 1
+    mv -f "$temporary" "$destination"
+}
+
 prepare_carrier() {
     local identifier="$1" carrier_identifier carrier_app carrier_executable
     local source_hash marker_hash temporary arch hash
@@ -305,13 +365,8 @@ prepare_extension() {
     trust_macho "$frameworks/libmachook.dylib"
 
     substrate_local="$frameworks/.jbroot/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate"
-    if [ ! -f "$substrate_local" ] ||
-       ! $OTOOL -l "$substrate_local" 2>/dev/null |
-           grep -A4 LC_BUILD_VERSION | grep -q 'platform 1'; then
-        fresh_copy_if_changed "$SUBSTRATE" "$substrate_local"
-        /var/jb/usr/bin/python3 "$MACHO_PATCHER" "$substrate_local"
-        $LDID -S -M "$substrate_local"
-        $LDID -S -M "$substrate_local"
+    if ! substrate_is_thin_arm64e_macos "$substrate_local"; then
+        install_thin_arm64e_substrate "$substrate_local"
     fi
     trust_macho "$substrate_local"
 
@@ -449,7 +504,8 @@ repair_dependency_runtime() {
     local candidate_path marker_schema marker_base_hook marker_base_substrate
     local marker_base_tramp marker_executable marker_carrier marker_hook
     local marker_substrate marker_tramp marker_extra substrate_local
-    local output local_substrate_hash="" repaired_count=0 hash=""
+    local output local_substrate_hash="" executable_hash="" carrier_hash=""
+    local repaired_count=0 hash=""
 
     ensure_trust_hash "$RUNTIME_HOOK_HASH" || return 1
     ensure_trust_hash "$RUNTIME_TRAMPOLINES_HASH" || return 1
@@ -507,28 +563,32 @@ repair_dependency_runtime() {
             "$TRAMPOLINES" "$frameworks/libobjc-trampolines.dylib" || return 1
 
         if [ "$marker_base_substrate" != "$RUNTIME_SUBSTRATE_HASH" ] ||
-           ! $OTOOL -l "$substrate_local" 2>/dev/null |
-               grep -A4 LC_BUILD_VERSION | grep -q 'platform 1'; then
-            fresh_copy_if_changed "$SUBSTRATE" "$substrate_local" ||
-                return 1
-            /var/jb/usr/bin/python3 "$MACHO_PATCHER" "$substrate_local" ||
-                return 1
-            $LDID -S -M "$substrate_local" || return 1
-            $LDID -S -M "$substrate_local" || return 1
+           ! substrate_is_thin_arm64e_macos "$substrate_local"; then
+            install_thin_arm64e_substrate "$substrate_local" || return 1
             local_substrate_hash=$(selected_cdhash "$substrate_local")
             [ -n "$local_substrate_hash" ] || return 1
         else
-            local_substrate_hash="$marker_substrate"
+            local_substrate_hash=$(selected_cdhash "$substrate_local")
+            [ -n "$local_substrate_hash" ] || return 1
         fi
 
-        for hash in "$marker_executable" "$marker_carrier" \
+        # Carrier binaries are re-signed when their package payload changes.
+        # A dependency-only repair may therefore begin with a structurally
+        # valid carrier whose marker still names the previous CodeDirectory.
+        # Record and trust the live files, never carry those stale hashes into
+        # the replacement marker for the Python verifier to reject later.
+        executable_hash=$(selected_cdhash "$executable")
+        carrier_hash=$(selected_cdhash "$carrier_executable")
+        [ -n "$executable_hash" ] && [ -n "$carrier_hash" ] || return 1
+
+        for hash in "$executable_hash" "$carrier_hash" \
                     "$RUNTIME_HOOK_HASH" "$local_substrate_hash" \
                     "$RUNTIME_TRAMPOLINES_HASH"; do
             ensure_trust_hash "$hash" || return 1
         done
         printf '%s|%s|%s|%s|%s|%s\n' \
-            "$RUNTIME_BASE_FINGERPRINT" "$marker_executable" \
-            "$marker_carrier" "$RUNTIME_HOOK_HASH" \
+            "$RUNTIME_BASE_FINGERPRINT" "$executable_hash" \
+            "$carrier_hash" "$RUNTIME_HOOK_HASH" \
             "$local_substrate_hash" "$RUNTIME_TRAMPOLINES_HASH" > \
             "$runtime_marker" || return 1
         chmod 0644 "$runtime_marker" || return 1

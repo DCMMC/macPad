@@ -536,6 +536,13 @@ sudo install -o root -g wheel -m 0755 \
     "\$PROJECT/layout/usr/macOS/bin/ensure_objc_trampolines_arm64.py" \
     /var/jb/usr/macOS/bin/ensure_objc_trampolines_arm64.py
 sudo install -o root -g wheel -m 0755 \
+    "\$PROJECT/layout/usr/macOS/bin/macws_boot_trust.py" \
+    "\$PROJECT/layout/usr/macOS/bin/macws_macho_dependencies.py" \
+    "\$PROJECT/layout/usr/macOS/bin/macws_system_app_prepare.py" \
+    "\$PROJECT/layout/usr/macOS/bin/macws_verify_code_signature.py" \
+    "\$PROJECT/layout/usr/macOS/bin/sign_installed.sh" \
+    /var/jb/usr/macOS/bin/
+sudo install -o root -g wheel -m 0755 \
     "\$PROJECT/layout/usr/macOS/bin/ensure_metal2metal_compat.sh" \
     /var/jb/usr/macOS/bin/ensure_metal2metal_compat.sh
 sudo install -o root -g wheel -m 0644 \
@@ -561,6 +568,16 @@ cmp -s "\$PROJECT/layout/usr/macOS/bin/ensure_settings_extensions_runtime.sh" \
     /var/jb/usr/macOS/bin/ensure_settings_extensions_runtime.sh
 cmp -s "\$PROJECT/layout/usr/macOS/bin/ensure_objc_trampolines_arm64.py" \
     /var/jb/usr/macOS/bin/ensure_objc_trampolines_arm64.py
+cmp -s "\$PROJECT/layout/usr/macOS/bin/macws_boot_trust.py" \
+    /var/jb/usr/macOS/bin/macws_boot_trust.py
+cmp -s "\$PROJECT/layout/usr/macOS/bin/macws_macho_dependencies.py" \
+    /var/jb/usr/macOS/bin/macws_macho_dependencies.py
+cmp -s "\$PROJECT/layout/usr/macOS/bin/macws_system_app_prepare.py" \
+    /var/jb/usr/macOS/bin/macws_system_app_prepare.py
+cmp -s "\$PROJECT/layout/usr/macOS/bin/macws_verify_code_signature.py" \
+    /var/jb/usr/macOS/bin/macws_verify_code_signature.py
+cmp -s "\$PROJECT/layout/usr/macOS/bin/sign_installed.sh" \
+    /var/jb/usr/macOS/bin/sign_installed.sh
 cmp -s "\$PROJECT/layout/usr/macOS/bin/ensure_metal2metal_compat.sh" \
     /var/jb/usr/macOS/bin/ensure_metal2metal_compat.sh
 cmp -s "\$PROJECT/misc/com.macwsguide.steam.runtime.plist" \
@@ -594,6 +611,11 @@ verify_runtime_artifacts() {
         cmp -s '$REMOTE_PROJECT/layout/usr/macOS/bin/macos_gui.sh' /var/jb/usr/macOS/bin/macos_gui.sh; \
         cmp -s '$REMOTE_PROJECT/layout/usr/macOS/bin/ensure_settings_extensions_runtime.sh' /var/jb/usr/macOS/bin/ensure_settings_extensions_runtime.sh; \
         cmp -s '$REMOTE_PROJECT/layout/usr/macOS/bin/ensure_objc_trampolines_arm64.py' /var/jb/usr/macOS/bin/ensure_objc_trampolines_arm64.py; \
+        cmp -s '$REMOTE_PROJECT/layout/usr/macOS/bin/macws_boot_trust.py' /var/jb/usr/macOS/bin/macws_boot_trust.py; \
+        cmp -s '$REMOTE_PROJECT/layout/usr/macOS/bin/macws_macho_dependencies.py' /var/jb/usr/macOS/bin/macws_macho_dependencies.py; \
+        cmp -s '$REMOTE_PROJECT/layout/usr/macOS/bin/macws_system_app_prepare.py' /var/jb/usr/macOS/bin/macws_system_app_prepare.py; \
+        cmp -s '$REMOTE_PROJECT/layout/usr/macOS/bin/macws_verify_code_signature.py' /var/jb/usr/macOS/bin/macws_verify_code_signature.py; \
+        cmp -s '$REMOTE_PROJECT/layout/usr/macOS/bin/sign_installed.sh' /var/jb/usr/macOS/bin/sign_installed.sh; \
         cmp -s '$REMOTE_PROJECT/layout/usr/macOS/bin/prepare_steam_runtime.sh' /var/jb/usr/macOS/bin/prepare_steam_runtime.sh; \
         cmp -s '$REMOTE_PROJECT/layout/usr/macOS/bin/ensure_metal2metal_compat.sh' /var/jb/usr/macOS/bin/ensure_metal2metal_compat.sh; \
         /var/jb/usr/bin/python3 -c 'import plistlib,sys; a=plistlib.load(open(sys.argv[1],\"rb\")); b=plistlib.load(open(sys.argv[2],\"rb\")); assert a == b' '$REMOTE_PROJECT/misc/com.macwsguide.steam.runtime.plist' /var/jb/usr/macOS/gui-launchd/com.macwsguide.steam.runtime.plist; \

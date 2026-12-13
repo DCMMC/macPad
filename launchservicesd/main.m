@@ -5,9 +5,13 @@
 //  Created by Duy Tran on 3/8/25.
 //
 
-@import Darwin;
-@import MachO;
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static bool path_has_suffix(const char *path, const char *suffix) {

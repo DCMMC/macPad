@@ -1,4 +1,15 @@
 @import CydiaSubstrate;
+// Logos injects <substrate.h> again at the first %c expansion.  Some
+// rootless Theos installations ship that compatibility header alongside the
+// framework module with a different MSImageRef typedef.  The framework is the
+// required runtime dependency inside the macOS chroot, so keep the module and
+// suppress only the redundant generated header body.
+#ifndef __CYDIASUBSTRATE_H__
+#define __CYDIASUBSTRATE_H__ 1
+#endif
+#ifndef SUBSTRATE_H_
+#define SUBSTRATE_H_ 1
+#endif
 @import Darwin;
 @import Foundation;
 @import Metal;
@@ -2753,9 +2764,16 @@ static void macws_record_xpc_service_context_if_requested(void) {
 // login-completion bit for MacWS's exact shared synthetic audit session and
 // exact pre-login placeholder identity. A future real loginwindow session, a
 // different audit session, or an already-complete login remains untouched.
+extern CFDictionaryRef CGSSessionCopyCurrentSessionProperties(void);
+extern CFDictionaryRef CGSessionCopyCurrentDictionary(void);
 typedef CFDictionaryRef (*macws_copy_cgsession_fn)(void);
 static macws_copy_cgsession_fn macws_cgsession_private_orig = NULL;
 static macws_copy_cgsession_fn macws_cgsession_public_orig = NULL;
+static const struct mach_header *macws_cgsession_skylight_header = NULL;
+static _Atomic(BOOL) macws_cgsession_callback_validated = NO;
+static void macws_repair_cgsession_provider_table_if_needed(void);
+static BOOL macws_macho_has_uuid(const struct mach_header *header,
+                                 const uint8_t expected[16]);
 
 static BOOL macws_cgsession_is_prelogin_placeholder(CFDictionaryRef session) {
     if (!session || CFGetTypeID(session) != CFDictionaryGetTypeID()) return NO;
@@ -2841,15 +2859,181 @@ static CFDictionaryRef macws_cgsession_complete_login_handoff(
 }
 
 static CFDictionaryRef macws_cgsession_private_compat(void) {
-    return macws_cgsession_complete_login_handoff(
-        macws_cgsession_private_orig
-            ? macws_cgsession_private_orig() : NULL);
+    macws_repair_cgsession_provider_table_if_needed();
+    CFDictionaryRef session = macws_cgsession_private_orig
+        ? macws_cgsession_private_orig() : NULL;
+    if (getenv("MACWS_RUNTIME_DIAGNOSTICS")) {
+        fprintf(stderr,
+                "#### MACWS CGSESSION private original=%p result=%p\n",
+                (void *)macws_cgsession_private_orig, session);
+    }
+    return macws_cgsession_complete_login_handoff(session);
 }
 
 static CFDictionaryRef macws_cgsession_public_compat(void) {
-    return macws_cgsession_complete_login_handoff(
-        macws_cgsession_public_orig
-            ? macws_cgsession_public_orig() : NULL);
+    macws_repair_cgsession_provider_table_if_needed();
+    CFDictionaryRef session = macws_cgsession_public_orig
+        ? macws_cgsession_public_orig() : NULL;
+    return macws_cgsession_complete_login_handoff(session);
+}
+
+DYLD_INTERPOSE(macws_cgsession_private_compat,
+               CGSSessionCopyCurrentSessionProperties)
+DYLD_INTERPOSE(macws_cgsession_public_compat,
+               CGSessionCopyCurrentDictionary)
+
+static const struct mach_header *macws_cgsession_skylight_image(void) {
+    static const uint8_t skyLightVentura134UUID[16] = {
+        0x96, 0x67, 0x6a, 0x53, 0xb1, 0xe0, 0x3d, 0x7e,
+        0xb9, 0x8b, 0xb7, 0x38, 0x73, 0xcd, 0x18, 0x80,
+    };
+    for (uint32_t index = 0; index < _dyld_image_count(); index++) {
+        const struct mach_header *header = _dyld_get_image_header(index);
+        if (header && macws_macho_has_uuid(
+                header, skyLightVentura134UUID))
+            return header;
+    }
+    return NULL;
+}
+
+static uintptr_t macws_cgsession_decode_adrp(uintptr_t pc,
+                                              uint32_t instruction) {
+    uint64_t immediate =
+        (((uint64_t)instruction >> 5) & 0x7ffffu) << 2;
+    immediate |= ((uint64_t)instruction >> 29) & 3u;
+    int64_t signedImmediate = (int64_t)(immediate << 43) >> 43;
+    return (pc & ~(uintptr_t)0xfff) +
+        (uintptr_t)(signedImmediate * 4096);
+}
+
+static void macws_repair_cgsession_provider_table_if_needed(void) {
+    BOOL diagnostics = getenv("MACWS_RUNTIME_DIAGNOSTICS") != NULL;
+    static dispatch_once_t providerOnce;
+    dispatch_once(&providerOnce, ^{
+        const struct mach_header *header =
+            macws_cgsession_skylight_image();
+        if (!header) {
+            if (diagnostics)
+                fprintf(stderr, "#### MACWS CGSESSION reject=no-skylight\n");
+            return;
+        }
+        const uint8_t *provider = (const uint8_t *)header + 0xa0074;
+        const uint32_t *entry = (const uint32_t *)provider;
+        if (entry[0] != 0x1408f6bb || entry[1] != 0x1408f790) {
+            if (diagnostics)
+                fprintf(stderr,
+                        "#### MACWS CGSESSION reject=private-entry "
+                        "words=%08x,%08x\n", entry[0], entry[1]);
+            return;
+        }
+        macws_copy_cgsession_fn signedProvider =
+            (macws_copy_cgsession_fn)ptrauth_sign_unauthenticated(
+                (void *)provider, ptrauth_key_function_pointer, 0);
+        const uint8_t *publicProvider =
+            (const uint8_t *)header + 0x13b660;
+        const uint32_t *publicEntry =
+            (const uint32_t *)publicProvider;
+        // Runtime-confirmed on iPad14,3 / 20F75 with SkyLight UUID
+        // 96676A53: CGSessionCopyCurrentDictionary is the full implementation
+        // at image+0x13b660 with this exact arm64e prologue.  Resolve it from
+        // the identified image rather than through RTLD_DEFAULT, which dyld
+        // interposition intentionally redirects back to our replacement.
+        if (publicEntry[0] != 0xd503237f ||
+            publicEntry[1] != 0xa9be4ff4 ||
+            publicEntry[2] != 0xa9017bfd ||
+            publicEntry[3] != 0x910043fd) {
+            if (diagnostics)
+                fprintf(stderr,
+                        "#### MACWS CGSESSION reject=public-entry "
+                        "words=%08x,%08x,%08x,%08x\n",
+                        publicEntry[0], publicEntry[1],
+                        publicEntry[2], publicEntry[3]);
+            return;
+        }
+        macws_cgsession_skylight_header = header;
+        macws_cgsession_private_orig = signedProvider;
+        macws_cgsession_public_orig = (macws_copy_cgsession_fn)
+            ptrauth_sign_unauthenticated(
+                (void *)publicProvider, ptrauth_key_function_pointer, 0);
+    });
+    if (!macws_cgsession_private_orig ||
+        atomic_load_explicit(&macws_cgsession_callback_validated,
+                             memory_order_acquire))
+        return;
+
+    const struct mach_header *header = macws_cgsession_skylight_header;
+    const uint8_t *provider = (const uint8_t *)header + 0xa0074;
+    const uint32_t *entry = (const uint32_t *)provider;
+
+    int32_t entryImmediate = ((int32_t)(entry[0] << 6)) >> 6;
+    const uint8_t *implementation = provider +
+        ((intptr_t)entryImmediate << 2);
+    const uint32_t *code = (const uint32_t *)implementation;
+    static const uint32_t callbackWindow[] = {
+        0xf9479288, 0xb4000048, 0xf9402d08, 0x90000010,
+        0x91218210, 0xdac123f0, 0xf100011f, 0x9a880208,
+        0xaa1303e0, 0xd63f091f,
+    };
+    if (memcmp(code + 0xec / 4, callbackWindow,
+               sizeof(callbackWindow)) != 0 ||
+        code[0x64 / 4] != 0xd02b04f4) {
+        if (diagnostics)
+            fprintf(stderr,
+                    "#### MACWS CGSESSION reject=callback-window "
+                    "impl=%p word64=%08x words=%08x,%08x,%08x,%08x\n",
+                    implementation, code[0x64 / 4], code[0xec / 4],
+                    code[0xf0 / 4], code[0xf4 / 4], code[0xf8 / 4]);
+        return;
+    }
+
+    uintptr_t tablePointerAddress = macws_cgsession_decode_adrp(
+        (uintptr_t)implementation + 0x64, code[0x64 / 4]);
+    tablePointerAddress +=
+        (((uintptr_t)code[0xec / 4] >> 10) & 0xfffu) * sizeof(void *);
+    void **table = __atomic_load_n(
+        (void ***)tablePointerAddress, __ATOMIC_ACQUIRE);
+    if (!table) {
+        if (diagnostics)
+            fprintf(stderr,
+                    "#### MACWS CGSESSION pending=nil-table address=%p\n",
+                    (void *)tablePointerAddress);
+        return;
+    }
+    void **callbackSlot = table + 0x58 / sizeof(void *);
+    void *oldSignedCallback = __atomic_load_n(
+        callbackSlot, __ATOMIC_ACQUIRE);
+    void *oldCallback = oldSignedCallback
+        ? ptrauth_strip(oldSignedCallback,
+                        ptrauth_key_function_pointer) : NULL;
+    Dl_info callbackImage = {};
+    if (!oldCallback || dladdr(oldCallback, &callbackImage)) {
+        atomic_store_explicit(&macws_cgsession_callback_validated, YES,
+                              memory_order_release);
+        return;
+    }
+
+    uintptr_t fallback = macws_cgsession_decode_adrp(
+        (uintptr_t)implementation + 0xf8, code[0xf8 / 4]);
+    fallback += (code[0xfc / 4] >> 10) & 0xfffu;
+    Dl_info fallbackImage = {};
+    if (!dladdr((void *)fallback, &fallbackImage) ||
+        fallbackImage.dli_fbase != header) {
+        if (diagnostics)
+            fprintf(stderr,
+                    "#### MACWS CGSESSION reject=fallback-image "
+                    "fallback=%p image=%p expected=%p\n",
+                    (void *)fallback, fallbackImage.dli_fbase, header);
+        return;
+    }
+    void *signedFallback = ptrauth_sign_unauthenticated(
+        (void *)fallback, ptrauth_key_function_pointer, 0);
+    __atomic_store_n(callbackSlot, signedFallback, __ATOMIC_RELEASE);
+    atomic_store_explicit(&macws_cgsession_callback_validated, YES,
+                          memory_order_release);
+    fprintf(stderr,
+            "[macws] CGSession repaired incompatible callback "
+            "old=%p fallback=%p SkyLight=96676A53\n",
+            oldCallback, (void *)fallback);
 }
 
 static void macws_install_cgsession_login_handoff_compatibility(void) {
@@ -2860,19 +3044,21 @@ static void macws_install_cgsession_login_handoff_compatibility(void) {
     // than an executable-name list: every real consumer has NSApplication
     // loaded before this constructor, while defaults/cfprefsd do not.
     if (!objc_getClass("NSApplication")) return;
-    void *privateProvider = dlsym(
-        RTLD_DEFAULT, "CGSSessionCopyCurrentSessionProperties");
-    void *publicProvider = dlsym(
-        RTLD_DEFAULT, "CGSessionCopyCurrentDictionary");
-    if (privateProvider) {
-        MSHookFunction(privateProvider,
-                       (void *)macws_cgsession_private_compat,
-                       (void **)&macws_cgsession_private_orig);
-    }
-    if (publicProvider && publicProvider != privateProvider) {
-        MSHookFunction(publicProvider,
-                       (void *)macws_cgsession_public_compat,
-                       (void **)&macws_cgsession_public_orig);
+    macws_repair_cgsession_provider_table_if_needed();
+    if (getenv("MACWS_RUNTIME_DIAGNOSTICS")) {
+        const struct mach_header *header =
+            macws_cgsession_skylight_image();
+        const uint32_t *publicEntry = header
+            ? (const uint32_t *)((const uint8_t *)header + 0x13b660)
+            : NULL;
+        fprintf(stderr, "#### MACWS CGSESSION exact private=%p "
+                "public=%p public-words=%08x,%08x,%08x,%08x\n",
+                (void *)macws_cgsession_private_orig,
+                (void *)macws_cgsession_public_orig,
+                publicEntry ? publicEntry[0] : 0,
+                publicEntry ? publicEntry[1] : 0,
+                publicEntry ? publicEntry[2] : 0,
+                publicEntry ? publicEntry[3] : 0);
     }
 }
 

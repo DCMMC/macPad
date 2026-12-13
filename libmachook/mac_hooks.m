@@ -47,6 +47,7 @@
 #include "macws_iosurface_protection_abi.h"
 #include "macws_iosurface_layout_abi.h"
 #include "macws_nocopy_abi.h"
+#include "Compatibility/MacWSWeChatPageAllocator.h"
 
 // These macOS code-signing entry points are present in the iPadOS shared
 // cache and used by Ventura's CoreLocationAgent, but the iPhoneOS SDK omits
@@ -5540,6 +5541,9 @@ static void macws_configure_mono_interpreter_if_requested(void) {
 }
 
 extern void MacWSInstallAudioRenderBridge(void);
+
+void *mmap_new(void *address, size_t size, int protection, int flags, int fd,
+               off_t offset);
 
 static _Atomic bool g_macws_controlcenter_airplay_route_configured = false;
 
@@ -12463,13 +12467,19 @@ int getaudit_addr_new(auditinfo_addr_t *auditinfo_addr, u_int length) {
     return 0;
 }
 
-void *mmap_new(void *address, size_t size, int protection, int flags, int fd,
-               off_t offset) {
+static void *macws_mmap_from_caller(
+        void *caller, void *address, size_t size, int protection, int flags,
+        int fd, off_t offset) {
+    void *aligned_result = NULL;
+    if (MacWSWeChatTryAlignedReservation(
+            caller, address, size, protection, flags, fd, offset, 0,
+            &aligned_result)) {
+        return aligned_result;
+    }
     void *result = mmap(address, size, protection, flags, fd, offset);
     if (getenv("MACWS_STEAM_VA_DIAGNOSTICS") &&
         size >= (1ULL << 30)) {
         int saved_error = errno;
-        void *caller = __builtin_return_address(0);
         Dl_info image = {0};
         dladdr(caller, &image);
         fprintf(stderr,
@@ -12481,6 +12491,17 @@ void *mmap_new(void *address, size_t size, int protection, int flags, int fd,
                 (unsigned long long)(image.dli_fbase
                     ? (uintptr_t)caller - (uintptr_t)image.dli_fbase : 0));
         fflush(stderr);
+        errno = saved_error;
+    }
+    if (result == MAP_FAILED) {
+        int saved_error = errno;
+        aligned_result = NULL;
+        if (MacWSWeChatTryAlignedReservation(
+                caller, address, size, protection, flags, fd, offset,
+                saved_error, &aligned_result)) {
+            errno = saved_error;
+            return aligned_result;
+        }
         errno = saved_error;
     }
     if (!macws_jit_mprotect_compat_enabled() ||
@@ -12498,6 +12519,25 @@ void *mmap_new(void *address, size_t size, int protection, int flags, int fd,
         macws_jit_record_range(result, size, protection);
     }
     return result;
+}
+
+void *mmap_new(void *address, size_t size, int protection, int flags, int fd,
+               off_t offset) {
+    return macws_mmap_from_caller(__builtin_return_address(0), address, size,
+                                  protection, flags, fd, offset);
+}
+
+// The UUID-locked WeChat AppEx port changes its chained `_mmap` import to the
+// same-length flat-lookup name `_mwmp`. AppEx is already mapped before an
+// inserted-library constructor can receive an add-image callback, so binding
+// the exact import is the earliest reliable boundary. Keep this symbol's ABI
+// identical to mmap and route through the ordinary interposed implementation;
+// all non-matching calls retain mmap_new's existing behavior.
+__attribute__((visibility("default")))
+void *mwmp(void *address, size_t size, int protection, int flags, int fd,
+           off_t offset) {
+    return macws_mmap_from_caller(__builtin_return_address(0), address, size,
+                                  protection, flags, fd, offset);
 }
 
 int mprotect_new(void *address, size_t size, int protection) {

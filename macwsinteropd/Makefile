@@ -10,6 +10,7 @@ _THEOS_INTERNAL_IFLAGS_BASE = -I$(THEOS_TARGET_INCLUDE_PATH) \
 TOOL_NAME = macwsinteropd
 
 macwsinteropd_FILES = main.m
+macwsinteropd_USE_MODULES = 0
 macwsinteropd_CFLAGS = -fobjc-arc -fblocks -Wall -Wextra \
 	-I$(CURDIR)/../include -isystem $(CURDIR)/../vendor/ios-xpc
 macwsinteropd_FRAMEWORKS = Foundation AppKit CoreLocation

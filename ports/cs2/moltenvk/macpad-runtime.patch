@@ -1,0 +1,2694 @@
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+index f6c9462546d2c23a522c517087dc55a9ebbc5203..e3e3eb1b56a2a37762ddd2a04772ea145c79a1e0 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+@@ -260,0 +261,3 @@ public:
++	/** Keep an indirectly declared buffer alive through the Metal command buffer. */
++	void retainGPUAddressableBuffer(id<MTLBuffer> buffer);
++
+@@ -491,0 +495 @@ public:
++	NSHashTable<id<MTLBuffer>>* _gpuAddressableBufferLease = nil;  // Owned by the command buffer's completion block.
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index de39c9616efb2cc85e0e6ea00ac3a1fa58fc8c64..8da8f566b3902706b2354d75988b729a5f0957ea 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -435,0 +436 @@
++	_gpuAddressableBufferLease = nil;
+@@ -471,0 +473,12 @@
++void MVKCommandEncoder::retainGPUAddressableBuffer(id<MTLBuffer> buffer) {
++	if (!_gpuAddressableBufferLease) {
++		auto* lease = [[NSHashTable alloc] initWithOptions:NSPointerFunctionsStrongMemory |
++														  NSPointerFunctionsObjectPointerPersonality
++												 capacity:0];
++		[_mtlCmdBuffer addCompletedHandler:^(id<MTLCommandBuffer>) { [lease removeAllObjects]; }];
++		_gpuAddressableBufferLease = lease;
++		[lease release];
++	}
++	[_gpuAddressableBufferLease addObject:buffer];
++}
++
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
+index 0a4d180e194eac1dfbd84b3ff0ae900949cc7a6f..60dfe8e783e486c76c1e393a12dc21a27805ee96 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
+@@ -27 +27 @@
+-#include <unordered_map>
++#include <vector>
+@@ -160 +160 @@ struct MVKUseResourceHelper {
+-	std::unordered_map<id<MTLResource>, ResourceInfo> used;
++	bool covers(id<MTLResource> resource, MVKResourceUsageStages stage, bool write) const;
+@@ -169,0 +170,15 @@ struct MVKUseResourceHelper {
++	void reset();
++
++private:
++	struct Slot {
++		id<MTLResource> resource = nil;
++		uint32_t generation = 0;
++		ResourceInfo info {};
++	};
++	static_assert(sizeof(Slot) == 16);
++	std::vector<Slot> _used;
++	size_t _count = 0;
++	uint32_t _generation = 1;
++
++	size_t findSlot(id<MTLResource> resource) const;
++	std::pair<ResourceInfo&, bool> findOrInsert(id<MTLResource> resource, ResourceInfo info);
+@@ -246 +261,2 @@ struct MVKMetalSharedCommandEncoderState {
+-	/** Which GPU addressable resources have been added to `_useResource`. */
++	/** Which publication generation and stages have been added to `_useResource`. */
++	uint64_t _gpuAddressableBufferGeneration;
+@@ -249,0 +266 @@ struct MVKMetalSharedCommandEncoderState {
++		_gpuAddressableBufferGeneration = 0;
+@@ -251 +268 @@ struct MVKMetalSharedCommandEncoderState {
+-		_useResource.used.clear();
++		_useResource.reset();
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+index 199172a042d89bf09f1d61fb993d2019f590472b..3ba95dfce2870b40aa9ed8dc7999df2a80640a49 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+@@ -533 +533,3 @@ static void executeBindOp(id<MTLCommandEncoder> encoder,
+-				if (resource) {
++				if (resource &&
++                    !mvkEncoder.getState().mtlShared()._useResource.covers(
++                        resource, useResourceStage, target)) {
+@@ -553,0 +556,9 @@ static void executeBindOps(id<MTLCommandEncoder> encoder,
++		if (isUseResource(op.opcode)) {
++			// Unlike binds, useResource can't be undone by binding something else
++			// So we can store a list of which resources have been used in a bit array and use that to early exit on repeat binds
++			// Some resources (e.g. multi-planar textures) can require multiple bind ops to fully bind, mark in a separate pass after all bind ops have executed
++			if (bindings.descriptorSetResourceUse[op.set].get(op.bindingIdx))
++				continue;
++			didUseResource = true;
++		}
++
+@@ -563,8 +573,0 @@ static void executeBindOps(id<MTLCommandEncoder> encoder,
+-		if (isUseResource(op.opcode)) {
+-			// Unlike binds, useResource can't be undone by binding something else
+-			// So we can store a list of which resources have been used in a bit array and use that to early exit on repeat binds
+-			// Some resources (e.g. multi-planar textures) can require multiple bind ops to fully bind, mark in a separate pass after all bind ops have executed
+-			if (bindings.descriptorSetResourceUse[op.set].get(op.bindingIdx))
+-				continue;
+-			didUseResource = true;
+-		}
+@@ -631,0 +635,14 @@ static MVKResourceUsageStages combineStages(MVKResourceUsageStages a, MVKResourc
++namespace {
++struct FragmentBindingSample {
++    unsigned draws = 0;
++    uint64_t operations = 0;
++    unsigned addressScans = 0;
++    double descriptorSet = 0, bindOps = 0, deviceAddress = 0, implicit = 0;
++};
++thread_local FragmentBindingSample fragmentBindingSample;
++bool measureMacPadFragmentBindings() {
++    static const bool enabled = getenv("MACWS_MVK_FRAGMENT_BINDINGS") != nullptr;
++    return enabled;
++}
++}
++
+@@ -642,0 +660,2 @@ static void bindMetalResources(id<MTLCommandEncoder> encoder,
++    const auto setStart = (vkStage == kMVKShaderStageFragment && measureMacPadFragmentBindings())
++        ? mvkGetTimestamp() : 0;
+@@ -652,0 +672 @@ static void bindMetalResources(id<MTLCommandEncoder> encoder,
++    const auto opsStart = setStart ? mvkGetTimestamp() : 0;
+@@ -653,0 +674 @@ static void bindMetalResources(id<MTLCommandEncoder> encoder,
++    const auto addressStart = setStart ? mvkGetTimestamp() : 0;
+@@ -656,6 +677,12 @@ static void bindMetalResources(id<MTLCommandEncoder> encoder,
+-	if (resources.usesPhysicalStorageBufferAddresses && !isCompatible(mtlShared._gpuAddressableResourceStages, useResourceStage)) {
+-		if (mtlShared._gpuAddressableResourceStages == MVKResourceUsageStages::None)
+-			mtlShared._gpuAddressableResourceStages = useResourceStage;
+-		else
+-			mtlShared._gpuAddressableResourceStages = combineStages(mtlShared._gpuAddressableResourceStages, useResourceStage);
+-		mvkEncoder.getDevice()->encodeGPUAddressableBuffers(mtlShared._useResource, useResourceStage);
++	if (resources.usesPhysicalStorageBufferAddresses) {
++		MVKDevice* device = mvkEncoder.getDevice();
++		auto previousStages = mtlShared._gpuAddressableResourceStages;
++		if (mtlShared._gpuAddressableBufferGeneration != device->getGPUAddressableBufferGeneration() ||
++			!isCompatible(previousStages, useResourceStage)) {
++			auto stages = previousStages == MVKResourceUsageStages::None
++				? useResourceStage : combineStages(previousStages, useResourceStage);
++			mtlShared._gpuAddressableBufferGeneration =
++				device->encodeGPUAddressableBuffers(mvkEncoder, mtlShared._useResource, stages);
++			mtlShared._gpuAddressableResourceStages = stages;
++			if (setStart) ++fragmentBindingSample.addressScans;
++		}
+@@ -663,0 +691 @@ static void bindMetalResources(id<MTLCommandEncoder> encoder,
++    const auto implicitStart = setStart ? mvkGetTimestamp() : 0;
+@@ -726,2 +754,18 @@ static void bindMetalResources(id<MTLCommandEncoder> encoder,
+-		bindings.buffers[idx] = MVKStageResourceBindings::InvalidBuffer();
+-	}
++        bindings.buffers[idx] = MVKStageResourceBindings::InvalidBuffer();
++    }
++    if (setStart) {
++        fragmentBindingSample.operations += resources.bindScript.ops.contents().size();
++        fragmentBindingSample.descriptorSet += mvkGetElapsedMilliseconds(setStart, opsStart);
++        fragmentBindingSample.bindOps += mvkGetElapsedMilliseconds(opsStart, addressStart);
++        fragmentBindingSample.deviceAddress += mvkGetElapsedMilliseconds(addressStart, implicitStart);
++        fragmentBindingSample.implicit += mvkGetElapsedMilliseconds(implicitStart);
++        if (++fragmentBindingSample.draws == 50000) {
++            fprintf(stderr, "MacPad fragment bindings draws=%u operations=%llu address_scans=%u"
++                            " set_ms=%.2f ops_ms=%.2f address_ms=%.2f implicit_ms=%.2f\n",
++                    fragmentBindingSample.draws, (unsigned long long)fragmentBindingSample.operations,
++                    fragmentBindingSample.addressScans, fragmentBindingSample.descriptorSet,
++                    fragmentBindingSample.bindOps, fragmentBindingSample.deviceAddress,
++                    fragmentBindingSample.implicit);
++            fragmentBindingSample = {};
++        }
++    }
+@@ -878,0 +923,50 @@ static bool isCompatible(MVKUseResourceHelper::ResourceInfo current, MVKUseResou
++// Open addressing keeps repeated coverage checks in contiguous storage.
++size_t MVKUseResourceHelper::findSlot(id<MTLResource> resource) const {
++	const size_t mask = _used.size() - 1;
++	const size_t mixed = reinterpret_cast<uintptr_t>(resource) * 0x9e3779b97f4a7c15ull;
++	size_t index = (mixed >> 32) & mask;
++	while (_used[index].generation == _generation && _used[index].resource != resource)
++		index = (index + 1) & mask;
++	return index;
++}
++
++std::pair<MVKUseResourceHelper::ResourceInfo&, bool>
++MVKUseResourceHelper::findOrInsert(id<MTLResource> resource, ResourceInfo info) {
++	if (!_used.empty()) {
++		auto& slot = _used[findSlot(resource)];
++		if (slot.generation == _generation)
++			return {slot.info, false};
++	}
++	if (_count * 2 >= _used.size()) {
++		std::vector<Slot> old(_used.empty() ? 64 : _used.size() * 2);
++		_used.swap(old);
++		for (const auto& slot : old) {
++			if (slot.generation == _generation)
++				_used[findSlot(slot.resource)] = slot;
++		}
++	}
++	auto& slot = _used[findSlot(resource)];
++	slot = {resource, _generation, info};
++	++_count;
++	return {slot.info, true};
++}
++
++void MVKUseResourceHelper::reset() {
++	_count = 0;
++	if (++_generation == 0) {
++		for (auto& slot : _used)
++			slot.generation = 0;
++		_generation = 1;
++	}
++}
++
++// Coverage expires when the encoder resets. New resources and upgrades
++// still take the live-list lock at the binding site.
++bool MVKUseResourceHelper::covers(id<MTLResource> resource,
++                                 MVKResourceUsageStages stage, bool write) const {
++	if (_used.empty())
++		return false;
++	const auto& slot = _used[findSlot(resource)];
++	return slot.generation == _generation && isCompatible(slot.info, {stage, write, false});
++}
++
+@@ -881,4 +975,3 @@ static bool isCompatible(MVKUseResourceHelper::ResourceInfo current, MVKUseResou
+-	auto res = used.emplace(resource, info);
+-	if (res.second || !isCompatible(res.first->second, info)) {
+-		ResourceInfo& stored = res.first->second;
+-		if (!res.second) {
++	auto [stored, inserted] = findOrInsert(resource, info);
++	if (inserted || !isCompatible(stored, info)) {
++		if (!inserted) {
+@@ -895,4 +988,3 @@ static bool isCompatible(MVKUseResourceHelper::ResourceInfo current, MVKUseResou
+-	auto res = used.emplace(resource, info);
+-	if (res.second || !isCompatible(res.first->second, info)) {
+-		ResourceInfo& stored = res.first->second;
+-		if (!res.second) {
++	auto [stored, inserted] = findOrInsert(resource, info);
++	if (inserted || !isCompatible(stored, info)) {
++		if (!inserted) {
+@@ -1442,0 +1535,15 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
++namespace {
++struct DrawStageSample {
++    unsigned draws = 0;
++    double state = 0;
++    double vertex = 0;
++    double fragment = 0;
++    double residency = 0;
++};
++thread_local DrawStageSample drawStageSample;
++bool macwsMeasureDrawStages() {
++    static const bool enabled = getenv("MACWS_MVK_DRAW_STAGES") != nullptr;
++    return enabled;
++}
++}
++
+@@ -1468,0 +1576 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
++    const auto stateStart = macwsMeasureDrawStages() ? mvkGetTimestamp() : 0;
+@@ -1469,0 +1578 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
++    const auto vertexStart = stateStart ? mvkGetTimestamp() : 0;
+@@ -1477,0 +1587 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
++    const auto fragmentStart = stateStart ? mvkGetTimestamp() : 0;
+@@ -1478,0 +1589 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
++    const auto residencyStart = stateStart ? mvkGetTimestamp() : 0;
+@@ -1479,0 +1591,13 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
++    if (stateStart) {
++        drawStageSample.state += mvkGetElapsedMilliseconds(stateStart, vertexStart);
++        drawStageSample.vertex += mvkGetElapsedMilliseconds(vertexStart, fragmentStart);
++        drawStageSample.fragment += mvkGetElapsedMilliseconds(fragmentStart, residencyStart);
++        drawStageSample.residency += mvkGetElapsedMilliseconds(residencyStart);
++        if (++drawStageSample.draws == 50000) {
++            fprintf(stderr, "MacPad draw stages draws=%u state_ms=%.2f vertex_ms=%.2f "
++                            "fragment_ms=%.2f residency_ms=%.2f\n",
++                    drawStageSample.draws, drawStageSample.state, drawStageSample.vertex,
++                    drawStageSample.fragment, drawStageSample.residency);
++            drawStageSample = {};
++        }
++    }
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm b/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm
+index a00c09bdf4e4a280441ecd791d5aacbf530f3d0b..e138cc6d3f4f695a6148f619adfe0b26edc14027 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm
+@@ -173 +173,9 @@
+-	return [getMTLBuffer() gpuAddress] + getMTLBufferOffset();
++	// A Vulkan buffer can exist before a successful memory binding. Only
++	// publish addresses backed by a real Metal allocation.
++	if (!_deviceMemory) { return 0; }
++	id<MTLBuffer> buffer = getMTLBuffer();
++	uint64_t address = [buffer gpuAddress];
++	if (!address) { return 0; }
++
++	_device->publishGPUAddressableBuffer(this, buffer);
++	return address + getMTLBufferOffset();
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
+index 3cdc6234d865e5f5134571a90c5df79e76677fe0..4361c31b8461d31bcfbb9de58d624c09804af84d 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
+@@ -1368,0 +1369,8 @@ static void writeDescriptorSetBinding(
++	// An image bound as a storage image needs ShaderWrite, which an image may have been made without
++	// (MVKImage::getMTLTextureUsage()); it gets it before the descriptor takes its texture.
++	if (binding->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && src) {
++		for (uint32_t i = 0; i < count; i++) {
++			const auto* info = reinterpret_cast<const VkDescriptorImageInfo*>(static_cast<const char*>(src) + i * stride);
++			if (auto* view = reinterpret_cast<MVKImageView*>(info->imageView)) { view->getImage()->ensureShaderWrite(); }
++		}
++	}
+@@ -1743,0 +1752,4 @@ void mvkUpdateDescriptorSets(uint32_t numWrites, const VkWriteDescriptorSet* pDe
++	// Copies rebind their argument encoder for each source/destination pair.
++	// A destination cached by the write phase can otherwise suppress a rebind
++	// after an intervening copy points that shared encoder at another set.
++	lastDstSet = nullptr;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+index 534a414f6718bd2d1fea6c21f4bee45c8e80f5c0..ec63b4851cb7ec287446beedbbbd34daaad88f66 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+@@ -29,0 +30 @@
++#include <atomic>
+@@ -870,2 +871,10 @@ public:
+-	/** Tell the GPU to be ready to use any of the GPU-addressable buffers. */
+-	void encodeGPUAddressableBuffers(MVKUseResourceHelper& resources, MVKResourceUsageStages stage);
++	/** Track backing storage once its address has been returned to Vulkan. */
++	void publishGPUAddressableBuffer(MVKBuffer* buffer, id<MTLBuffer> backing);
++	uint64_t getGPUAddressableBufferGeneration() const {
++		return _gpuAddressableBufferGeneration.load(std::memory_order_relaxed);
++	}
++
++	/** Declare the published buffers and return the generation of that snapshot. */
++	uint64_t encodeGPUAddressableBuffers(MVKCommandEncoder& encoder,
++										 MVKUseResourceHelper& resources,
++										 MVKResourceUsageStages stage);
+@@ -1100 +1109,6 @@ protected:
+-	MVKSmallVector<MVKBuffer*> _gpuAddressableBuffers;
++	struct GPUAddressableBuffer {
++		MVKDeviceMemory* memory;
++		id<MTLBuffer> backing;
++	};
++	std::unordered_map<MVKBuffer*, GPUAddressableBuffer> _gpuAddressableBuffers;
++	std::atomic<uint64_t> _gpuAddressableBufferGeneration{0};
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index 359f8a2b2b42c7c498ae444b45b2bc34984cd627..b801605db267a3216ef4b0782261ca173503cbe0 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -2726,0 +2727,57 @@
++
++	// Read-only pipeline control using an archive exported by native iPadOS.
++	if (const char* archive = getenv("MACWS_MVK_ARCHIVE_REPLAY")) {
++		NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:archive]];
++		NSError* error = nil;
++		id<MTLLibrary> library = [[_mtlDevice newLibraryWithURL:url error:&error] autorelease];
++		fprintf(stderr, "MacPad archive replay: load=%d domain=%s code=%ld error=%s\n",
++		        library != nil, error.domain.UTF8String ?: "-", (long)error.code,
++		        error.localizedDescription.UTF8String ?: "-");
++		id<MTLFunction> function = [[library newFunctionWithName:@"MainCs"] autorelease];
++		if (function) {
++			MTLComputePipelineDescriptor* descriptor = [[MTLComputePipelineDescriptor new] autorelease];
++			descriptor.computeFunction = function;
++			descriptor.maxTotalThreadsPerThreadgroup = 32;
++			error = nil;
++			id state = [[_mtlDevice newComputePipelineStateWithDescriptor:descriptor
++			                        options:0 reflection:nullptr error:&error] autorelease];
++			fprintf(stderr, "MacPad archive replay: compute=%d domain=%s code=%ld error=%s\n",
++			        state != nil, error.domain.UTF8String ?: "-", (long)error.code,
++			        error.localizedDescription.UTF8String ?: "-");
++		}
++		fflush(stderr);
++	}
++
++	// In-process shader replay for a bounded, private experiment.
++	if (const char* replay = getenv("MACWS_MVK_COMPUTE_REPLAY")) {
++		NSString* path = [NSString stringWithUTF8String:replay];
++		NSError* sourceError = nil;
++		NSString* text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&sourceError];
++		if (text) {
++			for (int m = 0; m < 2; ++m) {
++				MTLCompileOptions* options = [[MTLCompileOptions new] autorelease];
++				options.languageVersion = MTLLanguageVersion3_0;
++				options.fastMathEnabled = !m;
++				NSError* error = nil;
++				id<MTLLibrary> library = [[_mtlDevice newLibraryWithSource:text options:options error:&error] autorelease];
++				fprintf(stderr, "MacPad replay: library math=%d result=%d domain=%s error=%s\n",
++				        !m, library != nil, error.domain.UTF8String ?: "-", error.localizedDescription.UTF8String ?: "-");
++				if (!library) continue;
++				id<MTLFunction> kernel = [[library newFunctionWithName:@"MainCs"] autorelease];
++				if (!kernel) continue;
++				for (NSUInteger maxThreads : {NSUInteger(0), NSUInteger(32)}) {
++					MTLComputePipelineDescriptor* descriptor = [[MTLComputePipelineDescriptor new] autorelease];
++					descriptor.computeFunction = kernel;
++					descriptor.maxTotalThreadsPerThreadgroup = maxThreads;
++					error = nil;
++					id pipeline = [[_mtlDevice newComputePipelineStateWithDescriptor:descriptor options:0 reflection:NULL error:&error] autorelease];
++					fprintf(stderr, "MacPad replay: compute math=%d maxThreads=%lu result=%d domain=%s code=%ld error=%s\n",
++					        !m, maxThreads, pipeline != nil, error.domain.UTF8String ?: "-", error.code,
++					        error.localizedDescription.UTF8String ?: "-");
++				}
++			}
++		} else {
++			fprintf(stderr, "MacPad replay: unable to read shader: %s\n", sourceError.localizedDescription.UTF8String ?: "-");
++		}
++	}
++
+@@ -2739,0 +2797,6 @@
++	if (const char* legacy = getenv("MACWS_MVK_USE_LEGACY_ARGUMENT_ENCODERS")) {
++		if (strcmp(legacy, "1") == 0) {
++			_metalFeatures.needsArgumentBufferEncoders = true;
++			fprintf(stderr, "MacPad MoltenVK control: using Metal argument encoders\n");
++		}
++	}
+@@ -3315,0 +3379,16 @@ static uint32_t mvkGetEntryProperty(io_registry_entry_t entry, CFStringRef prope
++	mtlFeatures |= _metalFeatures.needsArgumentBufferEncoders << 2;
++	const char* lowerSimdOr = getenv("MACWS_MVK_LOWER_SIMD_OR");
++	if (lowerSimdOr && strcmp(lowerSimdOr, "1") == 0) mtlFeatures |= 1 << 4;
++	const char* depth32 = getenv("MACWS_MVK_UPGRADE_D16");
++	if (depth32 && strcmp(depth32, "1") == 0) mtlFeatures |= 1 << 3;
++    const char* scan = getenv("MACWS_MVK_SCAN_SHADER_MASK");
++    if (scan && !strcmp(scan, "1")) mtlFeatures |= 1 << 12;
++	const auto sizeProfile = getenv("MACWS_MVK_OPTIMIZE_SHADER_SIZE");
++	if (sizeProfile && !strcmp(sizeProfile, "1")) mtlFeatures |= 1 << 13;
++    const auto vertexScan = getenv("MACWS_MVK_SCAN_VERTEX_MASK");
++    if (vertexScan && !strcmp(vertexScan, "1")) mtlFeatures |= 1 << 15;
++    const auto vectorScan = getenv("MACWS_MVK_SCAN_VECTOR_MASK");
++    if (vectorScan && !strcmp(vectorScan, "1")) mtlFeatures |= 1 << 16;
++    const auto lowerSwitch = getenv("MACWS_MVK_LOWER_FRAGMENT_SWITCH");
++    if (lowerSwitch && !strcmp(lowerSwitch, "1")) mtlFeatures |= 1 << 14;
++	mtlFeatures |= 1 << 1;		// Vertex positions are invariant: caches made without it are not reused.
+@@ -4575 +4654,14 @@ static uint32_t mvkGetEntryProperty(io_registry_entry_t entry, CFStringRef prope
+-	if (mvkDevMem) { mvkDevMem->destroy(); }
++	if (!mvkDevMem) { return; }
++
++	{
++		lock_guard<mutex> lock(_rezLock);
++		if (mvkDevMem->_hasPublishedGPUAddresses) {
++			for (auto it = _gpuAddressableBuffers.begin(); it != _gpuAddressableBuffers.end();) {
++				if (it->second.memory == mvkDevMem)
++					it = _gpuAddressableBuffers.erase(it);
++				else
++					++it;
++			}
++		}
++	}
++	mvkDevMem->destroy();
+@@ -4621,4 +4712,0 @@ static uint32_t mvkGetEntryProperty(io_registry_entry_t entry, CFStringRef prope
+-// If the underlying MTLBuffer is referenced in a shader only via its gpuAddress,
+-// the GPU might not be aware that the MTLBuffer needs to be made resident.
+-// Track the buffer as needing to be made resident if a shader is bound that uses
+-// PhysicalStorageBufferAddresses to access the contents of the underlying MTLBuffer.
+@@ -4630,3 +4717,0 @@ static uint32_t mvkGetEntryProperty(io_registry_entry_t entry, CFStringRef prope
+-	if (mvkIsAnyFlagEnabled(mvkBuff->getUsage(), VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT)) {
+-		_gpuAddressableBuffers.push_back(mvkBuff);
+-	}
+@@ -4642 +4727 @@ static uint32_t mvkGetEntryProperty(io_registry_entry_t entry, CFStringRef prope
+-		mvkRemoveFirstOccurance(_gpuAddressableBuffers, mvkBuff);
++		_gpuAddressableBuffers.erase(mvkBuff);
+@@ -4647 +4732,15 @@ static uint32_t mvkGetEntryProperty(io_registry_entry_t entry, CFStringRef prope
+-void MVKDevice::encodeGPUAddressableBuffers(MVKUseResourceHelper& resources, MVKResourceUsageStages stage) {
++void MVKDevice::publishGPUAddressableBuffer(MVKBuffer* buffer, id<MTLBuffer> backing) {
++	// getMTLBufferGPUAddress only publishes a bound, address-bearing backing.
++	// Capture-replay addresses are unsupported, so buffers created with the
++	// usage bit alone need no residency declaration.
++	lock_guard<mutex> lock(_rezLock);
++	auto* memory = buffer->getDeviceMemory();
++	if (_gpuAddressableBuffers.try_emplace(buffer, GPUAddressableBuffer{memory, backing}).second) {
++		memory->_hasPublishedGPUAddresses = true;
++		_gpuAddressableBufferGeneration.fetch_add(1, std::memory_order_relaxed);
++	}
++}
++
++uint64_t MVKDevice::encodeGPUAddressableBuffers(MVKCommandEncoder& encoder,
++												MVKUseResourceHelper& resources,
++												MVKResourceUsageStages stage) {
+@@ -4649,2 +4748,6 @@ static uint32_t mvkGetEntryProperty(io_registry_entry_t entry, CFStringRef prope
+-	for (auto& buff : _gpuAddressableBuffers) {
+-		resources.add(buff->getMTLBuffer(), stage, true);
++	for (const auto& entry : _gpuAddressableBuffers) {
++		id<MTLBuffer> backing = entry.second.backing;
++		// Either the VkBuffer or its VkDeviceMemory can be destroyed once
++		// Vulkan is done with it, even during encoding of unrelated work.
++		encoder.retainGPUAddressableBuffer(backing);
++		resources.add(backing, stage, true);
+@@ -4651,0 +4755 @@ static uint32_t mvkGetEntryProperty(io_registry_entry_t entry, CFStringRef prope
++	return getGPUAddressableBufferGeneration();
+@@ -5017 +5121,2 @@ static uint32_t mvkGetEntryProperty(io_registry_entry_t entry, CFStringRef prope
+-// Can't use prefilled Metal command buffers if any of the resource descriptors can be updated after binding.
++// Prefilling cannot observe descriptors updated after binding or buffer
++// addresses published between recording and submission.
+@@ -5020 +5125,3 @@ static uint32_t mvkGetEntryProperty(io_registry_entry_t entry, CFStringRef prope
+-			!(_enabledDescriptorIndexingFeatures.descriptorBindingUniformBufferUpdateAfterBind ||
++			!(_enabledBufferDeviceAddressFeatures.bufferDeviceAddress ||
++			  _enabledExtensions.vk_EXT_buffer_device_address.enabled ||
++			  _enabledDescriptorIndexingFeatures.descriptorBindingUniformBufferUpdateAfterBind ||
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h
+index b349d6ea899bc23c353ae4f56bfffbb05bf8b277..2177269afb436e66f19a161fa9a8c8526498e071 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h
+@@ -147,0 +148,4 @@ protected:
++	friend class MVKDevice;
++
++	// Protected by MVKDevice::_rezLock.
++	bool _hasPublishedGPUAddresses = false;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
+index 45ddd3a470e5eacb7d4aeeb0c3b750e487a253b2..8ad4fb59c3ffc96eedd5012668f8994f359bb4de 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
+@@ -20,0 +21,2 @@
++#include <atomic>
++
+@@ -64,0 +67,3 @@ public:
++    /** Replaces a texture made without ShaderWrite with a copy that has it. */
++    void promoteToShaderWrite();
++
+@@ -95,0 +101,2 @@ protected:
++    // Textures replaced by promoteToShaderWrite(), kept for descriptors written before.
++    MVKSmallVector<id<MTLTexture>, 1> _retiredMTLTextures;
+@@ -335,0 +343,6 @@ public:
++	/**
++	 * Gives the image's textures the ShaderWrite usage before a first use as a storage image,
++	 * if they were made without it. See getMTLTextureUsage().
++	 */
++	void ensureShaderWrite();
++
+@@ -404,0 +418,2 @@ protected:
++	bool _canDeferShaderWrite = false;
++	std::atomic<bool> _shaderWriteGranted{false};
+@@ -563 +578 @@ protected:
+-    void initializeMTLTexture(id<MTLTexture> mtlTexture);
++    void initializeMTLTexture(id<MTLTexture> mtlTexture, id<MTLTexture> baseMTLTexture);
+@@ -572,0 +588 @@ protected:
++    id<MTLTexture> _mtlTextureBase = nil; // Retained exact source; prevents pointer reuse.
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+index 2b394922d183373cff63d3f5d64c9a611f825041..5a6e20802910810cbc8efd710d5d62dab8ee1558 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -37,6 +36,0 @@
+-static id<MTLTexture> mvkGetRootMTLTexture(id<MTLTexture> tex) {
+-    while (tex.parentTexture && tex.parentTexture != tex) {
+-      tex = tex.parentTexture;
+-    }
+-    return tex;
+-}
+@@ -44,3 +37,0 @@
+-static id<MTLTexture> mvkGetBaseMTLTexture(id<MTLTexture> tex) {
+-    return tex.parentTexture ? tex.parentTexture : tex;
+-}
+@@ -48,3 +39,52 @@
+-static uint32_t mvkGetMTLTextureIOSurfaceID(id<MTLTexture> tex) {
+-    IOSurfaceRef ioSurface = tex.iosurface;
+-    return ioSurface ? IOSurfaceGetID(ioSurface) : 0;
++#pragma mark -
++#pragma mark Zeroing new render targets
++
++// A render target Metal allocates for an image of its own starts with contents Apple GPUs leave
++// in a pattern of their own (magenta, or NaN in float formats), where the drivers of other
++// platforms hand out zeroed memory. Vulkan leaves a new image's contents undefined, but a game
++// that samples a little past the part it rendered then draws that pattern: Counter-Strike 2
++// with FSR on drew a magenta bottom row and right column. Each such texture is cleared to
++// zero once, on a queue of its own, and the clear completes before the texture is handed out,
++// so nothing the app encodes can run before it. Textures placed in a heap share memory the
++// app manages, and are left as they are.
++static void mvkZeroNewRenderTarget(id<MTLTexture> tex, MVKPixelFormats* pixFmts) {
++	if (tex.storageMode != MTLStorageModePrivate || !mvkIsAnyFlagEnabled(tex.usage, MTLTextureUsageRenderTarget)) { return; }
++
++	static id<MTLCommandQueue> mtlZeroQueue = [tex.device newCommandQueue];	// retained for the process
++	MTLPixelFormat mtlPixFmt = tex.pixelFormat;
++	bool isDepth = pixFmts->isDepthFormat(mtlPixFmt);
++	bool isStencil = pixFmts->isStencilFormat(mtlPixFmt);
++	bool is3D = tex.textureType == MTLTextureType3D;
++	bool isCube = tex.textureType == MTLTextureTypeCube || tex.textureType == MTLTextureTypeCubeArray;
++	NSUInteger sliceCount = is3D ? 1 : tex.arrayLength * (isCube ? 6 : 1);
++
++	@autoreleasepool {
++		id<MTLCommandBuffer> mtlCmdBuff = [mtlZeroQueue commandBufferWithUnretainedReferences];
++		mtlCmdBuff.label = @"Zero new render target";
++		for (NSUInteger level = 0; level < tex.mipmapLevelCount; level++) {
++			NSUInteger layerCount = is3D ? std::max<NSUInteger>(tex.depth >> level, 1) : sliceCount;
++			for (NSUInteger layer = 0; layer < layerCount; layer++) {
++				MTLRenderPassDescriptor* mtlRPDesc = [MTLRenderPassDescriptor renderPassDescriptor];
++				if (isDepth) {
++					auto* att = mtlRPDesc.depthAttachment;
++					att.texture = tex; att.level = level; att.slice = layer;
++					att.loadAction = MTLLoadActionClear; att.storeAction = MTLStoreActionStore; att.clearDepth = 0.0;
++				}
++				if (isStencil) {
++					auto* att = mtlRPDesc.stencilAttachment;
++					att.texture = tex; att.level = level; att.slice = layer;
++					att.loadAction = MTLLoadActionClear; att.storeAction = MTLStoreActionStore; att.clearStencil = 0;
++				}
++				if ( !isDepth && !isStencil ) {
++					auto* att = mtlRPDesc.colorAttachments[0];
++					att.texture = tex; att.level = level;
++					if (is3D) { att.depthPlane = layer; } else { att.slice = layer; }
++					att.loadAction = MTLLoadActionClear; att.storeAction = MTLStoreActionStore;
++					att.clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
++				}
++				[[mtlCmdBuff renderCommandEncoderWithDescriptor: mtlRPDesc] endEncoding];
++			}
++		}
++		[mtlCmdBuff commit];
++		[mtlCmdBuff waitUntilCompleted];
++	}
+@@ -113,0 +154 @@ static uint32_t mvkGetMTLTextureIOSurfaceID(id<MTLTexture> tex) {
++            mvkZeroNewRenderTarget(tex, _image->getPixelFormats());
+@@ -160,0 +202,41 @@ static uint32_t mvkGetMTLTextureIOSurfaceID(id<MTLTexture> tex) {
++
++    for (id<MTLTexture> tex : _retiredMTLTextures) {
++        dev->removeResidency(tex);
++        live.remove(tex);
++        [tex release];
++    }
++    _retiredMTLTextures.clear();
++}
++
++// Replaces this plane's texture, made without ShaderWrite (see MVKImage::getMTLTextureUsage()),
++// with a copy that has it. The caller holds the image's lock and has waited for the device to
++// be idle, so no GPU work uses the old texture. The old texture and its views stay alive and
++// resident: descriptors written before still name them, and read what they held until the app
++// writes those descriptors again.
++void MVKImagePlane::promoteToShaderWrite() {
++	id<MTLTexture> old = _mtlTexture;
++	if ( !old || mvkIsAnyFlagEnabled(old.usage, MTLTextureUsageShaderWrite) ) { return; }
++
++	MTLTextureDescriptor* mtlTexDesc = newMTLTextureDescriptor();	// temp retain
++	id<MTLTexture> tex = [_image->getMTLDevice() newTextureWithDescriptor: mtlTexDesc];	// retained
++	[mtlTexDesc release];											// temp release
++	if ( !tex ) { return; }
++
++	@autoreleasepool {
++		static id<MTLCommandQueue> mtlCopyQueue = [_image->getMTLDevice() newCommandQueue];	// retained for the process
++		id<MTLCommandBuffer> mtlCmdBuff = [mtlCopyQueue commandBufferWithUnretainedReferences];
++		mtlCmdBuff.label = @"Give a texture ShaderWrite";
++		id<MTLBlitCommandEncoder> mtlBlitEnc = [mtlCmdBuff blitCommandEncoder];
++		[mtlBlitEnc copyFromTexture: old toTexture: tex];
++		[mtlBlitEnc endEncoding];
++		[mtlCmdBuff commit];
++		[mtlCmdBuff waitUntilCompleted];
++	}
++
++	_image->_device->makeResident(tex);
++	_image->_device->getLiveResources().add(tex);
++	_retiredMTLTextures.push_back(old);
++	for (auto& elem : _mtlTextureViews) { _retiredMTLTextures.push_back(elem.second); }
++	_mtlTextureViews.clear();
++	_mtlTexture = tex;
++	propagateDebugName();
+@@ -1188,0 +1271,10 @@ static MTLRegion getMTLRegion(const ImgRgn& imgRgn) {
++	// ShaderWrite turns Apple's lossless compression off. An app may give an image the storage
++	// usage and never bind it as a storage image: Counter-Strike 2 does so with most of its
++	// full-screen targets, which then take 7% more GPU time a frame
++	// (docs/LOSSLESS_COMPRESSION_MEASUREMENT_2026-12-01.md). Such an image's own texture is made
++	// without ShaderWrite, and given it by ensureShaderWrite() before its first use as storage.
++	if (_canDeferShaderWrite && !_shaderWriteGranted.load(std::memory_order_acquire) &&
++		dvcMem && !dvcMem->getMTLHeap() && !dvcMem->_mtlTexture && !_memoryBindings[0]->_mtlTexelBuffer) {
++		mvkDisableFlags(mtlUsage, MTLTextureUsageShaderWrite);
++	}
++
+@@ -1191,0 +1284,22 @@ static MTLRegion getMTLRegion(const ImgRgn& imgRgn) {
++void MVKImage::ensureShaderWrite() {
++	if ( !_canDeferShaderWrite || _shaderWriteGranted.load(std::memory_order_acquire) ) { return; }
++	{
++		lock_guard<mutex> lock(_lock);
++		if (_shaderWriteGranted.load(std::memory_order_relaxed)) { return; }
++		bool hasTexture = false;
++		for (auto* plane : _planes) { hasTexture = hasTexture || plane->_mtlTexture; }
++		if ( !hasTexture ) {
++			// Not made yet: it will be made with ShaderWrite.
++			_shaderWriteGranted.store(true, std::memory_order_release);
++			return;
++		}
++	}
++	// The GPU work that uses the textures made without ShaderWrite finishes first.
++	_device->waitIdle();
++	lock_guard<mutex> lock(_lock);
++	if (_shaderWriteGranted.load(std::memory_order_relaxed)) { return; }
++	_shaderWriteGranted.store(true, std::memory_order_release);
++	for (auto* plane : _planes) { plane->promoteToShaderWrite(); }
++	MVKLogInfo("Gave a %u x %u image of format %d ShaderWrite before its first use as a storage image.", _extent.width, _extent.height, _vkFormat);
++}
++
+@@ -1312,0 +1427,12 @@ static MTLRegion getMTLRegion(const ImgRgn& imgRgn) {
++
++	// See getMTLTextureUsage(). MVK_CONFIG_DEFER_SHADER_WRITE=0 turns it off.
++	static const bool deferShaderWrite = [] {
++		const char* setting = getenv("MVK_CONFIG_DEFER_SHADER_WRITE");
++		return !(setting && strcmp(setting, "0") == 0);
++	}();
++	_canDeferShaderWrite = (deferShaderWrite &&
++							mvkIsAnyFlagEnabled(getCombinedUsage(), VK_IMAGE_USAGE_STORAGE_BIT) &&
++							_samples == VK_SAMPLE_COUNT_1_BIT && !_isLinear && !_isAliasable &&
++							!_shouldSupportAtomics && !_isLinearForAtomics && _planes.size() == 1 &&
++							pCreateInfo->tiling == VK_IMAGE_TILING_OPTIMAL &&
++							!mvkIsAnyFlagEnabled(pCreateInfo->flags, VK_IMAGE_CREATE_SPARSE_BINDING_BIT));
+@@ -1905 +2031 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-            initializeMTLTexture(newMTLTextureFromBaseMTLTexture(baseMTLTexture)); // retained
++            initializeMTLTexture(newMTLTextureFromBaseMTLTexture(baseMTLTexture), baseMTLTexture); // retained
+@@ -1914,20 +2040,3 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-    id<MTLTexture> cachedBaseMTLTexture = mvkGetBaseMTLTexture(_mtlTexture);
+-    if (cachedBaseMTLTexture == mtlTexture) { return true; }
+-
+-    uint32_t cachedBaseIOSurfaceID = mvkGetMTLTextureIOSurfaceID(cachedBaseMTLTexture);
+-    uint32_t baseIOSurfaceID = mvkGetMTLTextureIOSurfaceID(mtlTexture);
+-    if (cachedBaseIOSurfaceID && baseIOSurfaceID) {
+-      return cachedBaseIOSurfaceID == baseIOSurfaceID;
+-    }
+-
+-    id<MTLTexture> cachedRootMTLTexture = mvkGetRootMTLTexture(_mtlTexture);
+-    id<MTLTexture> rootMTLTexture = mvkGetRootMTLTexture(mtlTexture);
+-    if (cachedRootMTLTexture == rootMTLTexture) { return true; }
+-
+-    uint32_t cachedRootIOSurfaceID = mvkGetMTLTextureIOSurfaceID(cachedRootMTLTexture);
+-    uint32_t rootIOSurfaceID = mvkGetMTLTextureIOSurfaceID(rootMTLTexture);
+-    if (cachedRootIOSurfaceID && rootIOSurfaceID) {
+-        return cachedRootIOSurfaceID == rootIOSurfaceID;
+-    }
+-
+-    return false;
++    // The parent of a Metal view may be an alias or an optimized internal
++    // texture. Cache the exact source supplied to view creation instead.
++    return _mtlTextureBase == mtlTexture;
+@@ -1936 +2045 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-void MVKImageViewPlane::initializeMTLTexture(id<MTLTexture> mtlTexture) {
++void MVKImageViewPlane::initializeMTLTexture(id<MTLTexture> mtlTexture, id<MTLTexture> baseMTLTexture) {
+@@ -1941,0 +2051 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
++    _mtlTextureBase = [baseMTLTexture retain];
+@@ -2204,0 +2315,2 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
++    [_mtlTextureBase release];
++    _mtlTextureBase = nil;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+index 3aa44a44bb09343b7e8a7f1e9b20adbd24b093a1..9537e16d07da64167386348139177e7ff2b83009 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+@@ -417,0 +418,1538 @@ static uint32_t getWorkgroupDimensionSize(const SPIRVWorkgroupSizeDimension& wgD
++// Temporary, exact-source test. Apply only if every edit has a unique match.
++struct MacWSMaskScanEdit { const char* from; const char* to; };
++
++template<size_t N>
++static bool macwsApplyMaskScanEdits(std::string& source, const MacWSMaskScanEdit (&edits)[N]) {
++    std::string rewritten = source;
++    for (const auto& edit : edits) {
++        const auto first = rewritten.find(edit.from);
++        if (first == std::string::npos || rewritten.find(edit.from, first + 1) != std::string::npos) {
++            return false;
++        }
++        rewritten.replace(first, strlen(edit.from), edit.to);
++    }
++    source.swap(rewritten);
++    return true;
++}
++
++#include "MaskScanControl.h"
++#include "VectorMaskScanControl.h"
++#include "FragmentSwitchControl.h"
++
++static bool macwsScanKnownShaderMask(size_t codeHash, std::string& source) {
++    if (codeHash != UINT64_C(0xd35c14da434414f8) &&
++        codeHash != UINT64_C(0xcced53bc3a837b7a) &&
++        codeHash != UINT64_C(0x98edf34e07a7066c) &&
++        codeHash != UINT64_C(0x7dcf97c5ea061d05) &&
++        codeHash != UINT64_C(0x56c208b6faf12dd5) &&
++        codeHash != UINT64_C(0x145635d5d9002988) &&
++        codeHash != UINT64_C(0x4006db8a75d7dd4b) &&
++        codeHash != UINT64_C(0x782944f4709614a5) &&
++        codeHash != UINT64_C(0x11a6bc97d1a4a4ee) &&
++        codeHash != UINT64_C(0x048aa1de785c83c2) &&
++        codeHash != UINT64_C(0xec24c1eb5eac598d) &&
++        codeHash != UINT64_C(0x1e5c5b8e66087680) &&
++        codeHash != UINT64_C(0xfbb7118000f1cb73) &&
++        codeHash != UINT64_C(0x86ca51a3995fa024) &&
++        codeHash != UINT64_C(0x421065dafe73fa38) &&
++        codeHash != UINT64_C(0xaa776fa7bf214948) &&
++        codeHash != UINT64_C(0x71132c5e8434d893) &&
++        codeHash != UINT64_C(0x778d380acd4a3791) &&
++        codeHash != UINT64_C(0x09f94a595a9f41a7) &&
++        codeHash != UINT64_C(0x215da49499b375d5) &&
++        codeHash != UINT64_C(0x4648723beb43f055) &&
++        codeHash != UINT64_C(0x4e7f8526c31beb6c) &&
++        codeHash != UINT64_C(0x57b6f3fed4d3dec8) &&
++        codeHash != UINT64_C(0x65e8c35cde31b09d) &&
++        codeHash != UINT64_C(0x91ac042cc481cc58) &&
++        codeHash != UINT64_C(0x9aecf4633134ffc1) &&
++        codeHash != UINT64_C(0xccdff409002bf73d) &&
++        codeHash != UINT64_C(0xd3c095b661bb30a2) &&
++        codeHash != UINT64_C(0xe51cb6be86d85019) &&
++        codeHash != UINT64_C(0xff6b3b3af6e8aa77)) return false;
++    uint64_t hash = UINT64_C(1469598103934665603);
++    for (unsigned char byte : source) {
++        hash = (hash ^ byte) * UINT64_C(1099511628211);
++    }
++if (codeHash == UINT64_C(0xd35c14da434414f8) && hash == UINT64_C(0x370231e438f03a19)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(    uint _3461;
++)MSL", R"MSL()MSL" },
++    { R"MSL(    uint _17017 = _20568;
++    for (;;)
++)MSL", R"MSL(    for (uint _17426 = 0u; _17426 != 32u; ++_17426)
++)MSL" },
++    { R"MSL(        if (!(_17017 != 0u))
++)MSL", R"MSL(        if ((_20568 & (1u << _17426)) == 0u)
++)MSL" },
++    { R"MSL(        {
++            break;
++)MSL", R"MSL(        {
++            continue;
++)MSL" },
++    { R"MSL(        uint _17426 = spvFindLSB(_17017);
++        _3461 = _17017 & (_17017 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(        _17017 = _3461;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0xcced53bc3a837b7a) && hash == UINT64_C(0xf0ad3f2b3fcb1600)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17018 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_17018 = 0u; macws_bit_17018 <= 32u; ++macws_bit_17018)
++)MSL" },
++    { R"MSL(            if (!(_17018 != 0u))
++)MSL", R"MSL(            if (macws_bit_17018 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_17018) + (_17017 * 32u));
++            _20344 = _17018 & (_17018 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_17018)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_17018 + (_17017 * 32u));
++)MSL" },
++    { R"MSL(            _17018 = _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17021 = _14476;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        float _17134 = _16308;
++        for (;;)
++)MSL", R"MSL(        float _17134 = _16308;
++        for (uint macws_bit_17021 = 0u; macws_bit_17021 <= 32u; ++macws_bit_17021)
++)MSL" },
++    { R"MSL(            if (!(_17021 != 0u))
++)MSL", R"MSL(            if (macws_bit_17021 == 32u)
++)MSL" },
++    { R"MSL(            uint _18154 = spvFindLSB(_17021);
++)MSL", R"MSL(            if ((_14476 & (1u << macws_bit_17021)) == 0u)
++            {
++                continue;
++            }
++            uint _18154 = macws_bit_17021;
++)MSL" },
++    { R"MSL(            _10154 = _17021 & (_17021 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _17021 = _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _17134 = _16479;
++            _17021 = _10154;
++)MSL", R"MSL(            _17134 = _16479;
++)MSL" },
++    { R"MSL(            uint _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            uint _17023 = _14477;
++            for (;;)
++)MSL", R"MSL(            for (uint macws_bit_17023 = 0u; macws_bit_17023 <= 32u; ++macws_bit_17023)
++)MSL" },
++    { R"MSL(                if (!(_17023 != 0u))
++)MSL", R"MSL(                if (macws_bit_17023 == 32u)
++)MSL" },
++    { R"MSL(                uint _18155 = spvFindLSB(_17023);
++)MSL", R"MSL(                if ((_14477 & (1u << macws_bit_17023)) == 0u)
++                {
++                    continue;
++                }
++                uint _18155 = macws_bit_17023;
++)MSL" },
++    { R"MSL(                _10155 = _17023 & (_17023 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                    _17023 = _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16326 = _15671;
++                _17023 = _10155;
++)MSL", R"MSL(                _16326 = _15671;
++)MSL" },
++    { R"MSL(            uint _10156;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            uint _17025 = _14478;
++            for (;;)
++)MSL", R"MSL(            for (uint macws_bit_17025 = 0u; macws_bit_17025 <= 32u; ++macws_bit_17025)
++)MSL" },
++    { R"MSL(                if (!(_17025 != 0u))
++)MSL", R"MSL(                if (macws_bit_17025 == 32u)
++)MSL" },
++    { R"MSL(                uint _18156 = spvFindLSB(_17025);
++)MSL", R"MSL(                if ((_14478 & (1u << macws_bit_17025)) == 0u)
++                {
++                    continue;
++                }
++                uint _18156 = macws_bit_17025;
++)MSL" },
++    { R"MSL(                _10156 = _17025 & (_17025 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                    _17025 = _10156;
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16327 = _15672;
++                _17025 = _10156;
++)MSL", R"MSL(                _16327 = _15672;
++)MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x98edf34e07a7066c) && hash == UINT64_C(0xa4c471ef5237663d)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17018 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_17018 = 0u; macws_bit_17018 <= 32u; ++macws_bit_17018)
++)MSL" },
++    { R"MSL(            if (!(_17018 != 0u))
++)MSL", R"MSL(            if (macws_bit_17018 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_17018) + (_17017 * 32u));
++            _20344 = _17018 & (_17018 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_17018)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_17018 + (_17017 * 32u));
++)MSL" },
++    { R"MSL(            _17018 = _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17021 = _14476;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        float _17134 = _16308;
++        for (;;)
++)MSL", R"MSL(        float _17134 = _16308;
++        for (uint macws_bit_17021 = 0u; macws_bit_17021 <= 32u; ++macws_bit_17021)
++)MSL" },
++    { R"MSL(            if (!(_17021 != 0u))
++)MSL", R"MSL(            if (macws_bit_17021 == 32u)
++)MSL" },
++    { R"MSL(            uint _18154 = spvFindLSB(_17021);
++)MSL", R"MSL(            if ((_14476 & (1u << macws_bit_17021)) == 0u)
++            {
++                continue;
++            }
++            uint _18154 = macws_bit_17021;
++)MSL" },
++    { R"MSL(            _10154 = _17021 & (_17021 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _17021 = _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _17134 = _16479;
++            _17021 = _10154;
++)MSL", R"MSL(            _17134 = _16479;
++)MSL" },
++    { R"MSL(            uint _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            uint _17023 = _14477;
++            for (;;)
++)MSL", R"MSL(            for (uint macws_bit_17023 = 0u; macws_bit_17023 <= 32u; ++macws_bit_17023)
++)MSL" },
++    { R"MSL(                if (!(_17023 != 0u))
++)MSL", R"MSL(                if (macws_bit_17023 == 32u)
++)MSL" },
++    { R"MSL(                uint _18155 = spvFindLSB(_17023);
++)MSL", R"MSL(                if ((_14477 & (1u << macws_bit_17023)) == 0u)
++                {
++                    continue;
++                }
++                uint _18155 = macws_bit_17023;
++)MSL" },
++    { R"MSL(                _10155 = _17023 & (_17023 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                    _17023 = _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16326 = _15671;
++                _17023 = _10155;
++)MSL", R"MSL(                _16326 = _15671;
++)MSL" },
++    { R"MSL(            uint _10156;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            uint _17025 = _14478;
++            for (;;)
++)MSL", R"MSL(            for (uint macws_bit_17025 = 0u; macws_bit_17025 <= 32u; ++macws_bit_17025)
++)MSL" },
++    { R"MSL(                if (!(_17025 != 0u))
++)MSL", R"MSL(                if (macws_bit_17025 == 32u)
++)MSL" },
++    { R"MSL(                uint _18156 = spvFindLSB(_17025);
++)MSL", R"MSL(                if ((_14478 & (1u << macws_bit_17025)) == 0u)
++                {
++                    continue;
++                }
++                uint _18156 = macws_bit_17025;
++)MSL" },
++    { R"MSL(                _10156 = _17025 & (_17025 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                    _17025 = _10156;
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16327 = _15672;
++                _17025 = _10156;
++)MSL", R"MSL(                _16327 = _15672;
++)MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x7dcf97c5ea061d05) && hash == UINT64_C(0x2a65ad6d8ff6d642)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17018 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_17018 = 0u; macws_bit_17018 <= 32u; ++macws_bit_17018)
++)MSL" },
++    { R"MSL(            if (!(_17018 != 0u))
++)MSL", R"MSL(            if (macws_bit_17018 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_17018) + (_17017 * 32u));
++            _20344 = _17018 & (_17018 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_17018)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_17018 + (_17017 * 32u));
++)MSL" },
++    { R"MSL(            _17018 = _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17020 = _14476;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        float _17134 = _16308;
++        for (;;)
++)MSL", R"MSL(        float _17134 = _16308;
++        for (uint macws_bit_17020 = 0u; macws_bit_17020 <= 32u; ++macws_bit_17020)
++)MSL" },
++    { R"MSL(            if (!(_17020 != 0u))
++)MSL", R"MSL(            if (macws_bit_17020 == 32u)
++)MSL" },
++    { R"MSL(            uint _18154 = spvFindLSB(_17020);
++)MSL", R"MSL(            if ((_14476 & (1u << macws_bit_17020)) == 0u)
++            {
++                continue;
++            }
++            uint _18154 = macws_bit_17020;
++)MSL" },
++    { R"MSL(            _10154 = _17020 & (_17020 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _17020 = _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _17134 = _16479;
++            _17020 = _10154;
++)MSL", R"MSL(            _17134 = _16479;
++)MSL" },
++    { R"MSL(            uint _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            uint _17022 = _14477;
++            for (;;)
++)MSL", R"MSL(            for (uint macws_bit_17022 = 0u; macws_bit_17022 <= 32u; ++macws_bit_17022)
++)MSL" },
++    { R"MSL(                if (!(_17022 != 0u))
++)MSL", R"MSL(                if (macws_bit_17022 == 32u)
++)MSL" },
++    { R"MSL(                uint _18155 = spvFindLSB(_17022);
++)MSL", R"MSL(                if ((_14477 & (1u << macws_bit_17022)) == 0u)
++                {
++                    continue;
++                }
++                uint _18155 = macws_bit_17022;
++)MSL" },
++    { R"MSL(                _10155 = _17022 & (_17022 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                    _17022 = _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16326 = _15671;
++                _17022 = _10155;
++)MSL", R"MSL(                _16326 = _15671;
++)MSL" },
++    { R"MSL(            uint _10156;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            uint _17024 = _14478;
++            for (;;)
++)MSL", R"MSL(            for (uint macws_bit_17024 = 0u; macws_bit_17024 <= 32u; ++macws_bit_17024)
++)MSL" },
++    { R"MSL(                if (!(_17024 != 0u))
++)MSL", R"MSL(                if (macws_bit_17024 == 32u)
++)MSL" },
++    { R"MSL(                uint _18156 = spvFindLSB(_17024);
++)MSL", R"MSL(                if ((_14478 & (1u << macws_bit_17024)) == 0u)
++                {
++                    continue;
++                }
++                uint _18156 = macws_bit_17024;
++)MSL" },
++    { R"MSL(                _10156 = _17024 & (_17024 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                    _17024 = _10156;
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16327 = _15672;
++                _17024 = _10156;
++)MSL", R"MSL(                _16327 = _15672;
++)MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x56c208b6faf12dd5) && hash == UINT64_C(0x4476225c283f92db)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17018 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_17018 = 0u; macws_bit_17018 <= 32u; ++macws_bit_17018)
++)MSL" },
++    { R"MSL(            if (!(_17018 != 0u))
++)MSL", R"MSL(            if (macws_bit_17018 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_17018) + (_17017 * 32u));
++            _20344 = _17018 & (_17018 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_17018)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_17018 + (_17017 * 32u));
++)MSL" },
++    { R"MSL(            _17018 = _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17021 = _14476;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        float _17134 = _16310;
++        for (;;)
++)MSL", R"MSL(        float _17134 = _16310;
++        for (uint macws_bit_17021 = 0u; macws_bit_17021 <= 32u; ++macws_bit_17021)
++)MSL" },
++    { R"MSL(            if (!(_17021 != 0u))
++)MSL", R"MSL(            if (macws_bit_17021 == 32u)
++)MSL" },
++    { R"MSL(            uint _18154 = spvFindLSB(_17021);
++)MSL", R"MSL(            if ((_14476 & (1u << macws_bit_17021)) == 0u)
++            {
++                continue;
++            }
++            uint _18154 = macws_bit_17021;
++)MSL" },
++    { R"MSL(            _10154 = _17021 & (_17021 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _17021 = _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _17134 = _16480;
++            _17021 = _10154;
++)MSL", R"MSL(            _17134 = _16480;
++)MSL" },
++    { R"MSL(            uint _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            uint _17023 = _14477;
++            for (;;)
++)MSL", R"MSL(            for (uint macws_bit_17023 = 0u; macws_bit_17023 <= 32u; ++macws_bit_17023)
++)MSL" },
++    { R"MSL(                if (!(_17023 != 0u))
++)MSL", R"MSL(                if (macws_bit_17023 == 32u)
++)MSL" },
++    { R"MSL(                uint _18155 = spvFindLSB(_17023);
++)MSL", R"MSL(                if ((_14477 & (1u << macws_bit_17023)) == 0u)
++                {
++                    continue;
++                }
++                uint _18155 = macws_bit_17023;
++)MSL" },
++    { R"MSL(                _10155 = _17023 & (_17023 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                    _17023 = _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16326 = _15671;
++                _17023 = _10155;
++)MSL", R"MSL(                _16326 = _15671;
++)MSL" },
++    { R"MSL(            uint _10156;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            uint _17025 = _14478;
++            for (;;)
++)MSL", R"MSL(            for (uint macws_bit_17025 = 0u; macws_bit_17025 <= 32u; ++macws_bit_17025)
++)MSL" },
++    { R"MSL(                if (!(_17025 != 0u))
++)MSL", R"MSL(                if (macws_bit_17025 == 32u)
++)MSL" },
++    { R"MSL(                uint _18156 = spvFindLSB(_17025);
++)MSL", R"MSL(                if ((_14478 & (1u << macws_bit_17025)) == 0u)
++                {
++                    continue;
++                }
++                uint _18156 = macws_bit_17025;
++)MSL" },
++    { R"MSL(                _10156 = _17025 & (_17025 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                    _17025 = _10156;
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16327 = _15672;
++                _17025 = _10156;
++)MSL", R"MSL(                _16327 = _15672;
++)MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x145635d5d9002988) && hash == UINT64_C(0xb02f58ceb7a6e2da)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16209 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16209 = 0u; macws_bit_16209 <= 32u; ++macws_bit_16209)
++)MSL" },
++    { R"MSL(            if (!(_16209 != 0u))
++)MSL", R"MSL(            if (macws_bit_16209 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_16209) + (_16208 * 32u));
++            _20344 = _16209 & (_16209 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16209)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_16209 + (_16208 * 32u));
++)MSL" },
++    { R"MSL(            _16209 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x4006db8a75d7dd4b) && hash == UINT64_C(0x055e635178a17373)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16209 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16209 = 0u; macws_bit_16209 <= 32u; ++macws_bit_16209)
++)MSL" },
++    { R"MSL(            if (!(_16209 != 0u))
++)MSL", R"MSL(            if (macws_bit_16209 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_16209) + (_16208 * 32u));
++            _20344 = _16209 & (_16209 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16209)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_16209 + (_16208 * 32u));
++)MSL" },
++    { R"MSL(            _16209 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x782944f4709614a5) && hash == UINT64_C(0xf58928ef84c2c809)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16208 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16208 = 0u; macws_bit_16208 <= 32u; ++macws_bit_16208)
++)MSL" },
++    { R"MSL(            if (!(_16208 != 0u))
++)MSL", R"MSL(            if (macws_bit_16208 == 32u)
++)MSL" },
++    { R"MSL(            uint _18153 = spvFindLSB(_16208);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16208)) == 0u)
++            {
++                continue;
++            }
++            uint _18153 = macws_bit_16208;
++)MSL" },
++    { R"MSL(            _10154 = _16208 & (_16208 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16208 = _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _13155 = _12502;
++            _16208 = _10154;
++)MSL", R"MSL(            _13155 = _12502;
++)MSL" },
++    { R"MSL(        uint _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17019 = _14476;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        float _17134 = _17114;
++        for (;;)
++)MSL", R"MSL(        float _17134 = _17114;
++        for (uint macws_bit_17019 = 0u; macws_bit_17019 <= 32u; ++macws_bit_17019)
++)MSL" },
++    { R"MSL(            if (!(_17019 != 0u))
++)MSL", R"MSL(            if (macws_bit_17019 == 32u)
++)MSL" },
++    { R"MSL(            uint _18154 = spvFindLSB(_17019);
++)MSL", R"MSL(            if ((_14476 & (1u << macws_bit_17019)) == 0u)
++            {
++                continue;
++            }
++            uint _18154 = macws_bit_17019;
++)MSL" },
++    { R"MSL(            _10155 = _17019 & (_17019 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _17019 = _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _17134 = _16479;
++            _17019 = _10155;
++)MSL", R"MSL(            _17134 = _16479;
++)MSL" },
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16210 = _14477;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16210 = 0u; macws_bit_16210 <= 32u; ++macws_bit_16210)
++)MSL" },
++    { R"MSL(            if (!(_16210 != 0u))
++)MSL", R"MSL(            if (macws_bit_16210 == 32u)
++)MSL" },
++    { R"MSL(            int _12610 = int(spvFindLSB(_16210) + (_16209 * 32u));
++            _20344 = _16210 & (_16210 - 1u);
++)MSL", R"MSL(            if ((_14477 & (1u << macws_bit_16210)) == 0u)
++            {
++                continue;
++            }
++            int _12610 = int(macws_bit_16210 + (_16209 * 32u));
++)MSL" },
++    { R"MSL(            _16210 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x11a6bc97d1a4a4ee) && hash == UINT64_C(0xc9802dc5aab7b7ba)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16208 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16208 = 0u; macws_bit_16208 <= 32u; ++macws_bit_16208)
++)MSL" },
++    { R"MSL(            if (!(_16208 != 0u))
++)MSL", R"MSL(            if (macws_bit_16208 == 32u)
++)MSL" },
++    { R"MSL(            uint _18153 = spvFindLSB(_16208);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16208)) == 0u)
++            {
++                continue;
++            }
++            uint _18153 = macws_bit_16208;
++)MSL" },
++    { R"MSL(            _10154 = _16208 & (_16208 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16208 = _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _13155 = _12502;
++            _16208 = _10154;
++)MSL", R"MSL(            _13155 = _12502;
++)MSL" },
++    { R"MSL(        uint _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17019 = _14476;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        float _17134 = _17114;
++        for (;;)
++)MSL", R"MSL(        float _17134 = _17114;
++        for (uint macws_bit_17019 = 0u; macws_bit_17019 <= 32u; ++macws_bit_17019)
++)MSL" },
++    { R"MSL(            if (!(_17019 != 0u))
++)MSL", R"MSL(            if (macws_bit_17019 == 32u)
++)MSL" },
++    { R"MSL(            uint _18154 = spvFindLSB(_17019);
++)MSL", R"MSL(            if ((_14476 & (1u << macws_bit_17019)) == 0u)
++            {
++                continue;
++            }
++            uint _18154 = macws_bit_17019;
++)MSL" },
++    { R"MSL(            _10155 = _17019 & (_17019 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _17019 = _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _17134 = _16479;
++            _17019 = _10155;
++)MSL", R"MSL(            _17134 = _16479;
++)MSL" },
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17021 = _14477;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_17021 = 0u; macws_bit_17021 <= 32u; ++macws_bit_17021)
++)MSL" },
++    { R"MSL(            if (!(_17021 != 0u))
++)MSL", R"MSL(            if (macws_bit_17021 == 32u)
++)MSL" },
++    { R"MSL(            int _12610 = int(spvFindLSB(_17021) + (_17020 * 32u));
++            _20344 = _17021 & (_17021 - 1u);
++)MSL", R"MSL(            if ((_14477 & (1u << macws_bit_17021)) == 0u)
++            {
++                continue;
++            }
++            int _12610 = int(macws_bit_17021 + (_17020 * 32u));
++)MSL" },
++    { R"MSL(            _17021 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x048aa1de785c83c2) && hash == UINT64_C(0xf56a72df663851cf)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16209 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16209 = 0u; macws_bit_16209 <= 32u; ++macws_bit_16209)
++)MSL" },
++    { R"MSL(            if (!(_16209 != 0u))
++)MSL", R"MSL(            if (macws_bit_16209 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_16209) + (_16208 * 32u));
++            _20344 = _16209 & (_16209 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16209)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_16209 + (_16208 * 32u));
++)MSL" },
++    { R"MSL(            _16209 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0xec24c1eb5eac598d) && hash == UINT64_C(0xa9656638e927e29f)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16209 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16209 = 0u; macws_bit_16209 <= 32u; ++macws_bit_16209)
++)MSL" },
++    { R"MSL(            if (!(_16209 != 0u))
++)MSL", R"MSL(            if (macws_bit_16209 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_16209) + (_16208 * 32u));
++            _20344 = _16209 & (_16209 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16209)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_16209 + (_16208 * 32u));
++)MSL" },
++    { R"MSL(            _16209 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x1e5c5b8e66087680) && hash == UINT64_C(0xd32f64fe2ded5ee0)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16208 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16208 = 0u; macws_bit_16208 <= 32u; ++macws_bit_16208)
++)MSL" },
++    { R"MSL(            if (!(_16208 != 0u))
++)MSL", R"MSL(            if (macws_bit_16208 == 32u)
++)MSL" },
++    { R"MSL(            uint _18153 = spvFindLSB(_16208);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16208)) == 0u)
++            {
++                continue;
++            }
++            uint _18153 = macws_bit_16208;
++)MSL" },
++    { R"MSL(            _10154 = _16208 & (_16208 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16208 = _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _13155 = _12502;
++            _16208 = _10154;
++)MSL", R"MSL(            _13155 = _12502;
++)MSL" },
++    { R"MSL(        uint _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17019 = _14476;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        float _17134 = _17114;
++        for (;;)
++)MSL", R"MSL(        float _17134 = _17114;
++        for (uint macws_bit_17019 = 0u; macws_bit_17019 <= 32u; ++macws_bit_17019)
++)MSL" },
++    { R"MSL(            if (!(_17019 != 0u))
++)MSL", R"MSL(            if (macws_bit_17019 == 32u)
++)MSL" },
++    { R"MSL(            uint _18154 = spvFindLSB(_17019);
++)MSL", R"MSL(            if ((_14476 & (1u << macws_bit_17019)) == 0u)
++            {
++                continue;
++            }
++            uint _18154 = macws_bit_17019;
++)MSL" },
++    { R"MSL(            _10155 = _17019 & (_17019 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _17019 = _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _17134 = _16479;
++            _17019 = _10155;
++)MSL", R"MSL(            _17134 = _16479;
++)MSL" },
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17021 = _14477;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_17021 = 0u; macws_bit_17021 <= 32u; ++macws_bit_17021)
++)MSL" },
++    { R"MSL(            if (!(_17021 != 0u))
++)MSL", R"MSL(            if (macws_bit_17021 == 32u)
++)MSL" },
++    { R"MSL(            int _12610 = int(spvFindLSB(_17021) + (_17020 * 32u));
++            _20344 = _17021 & (_17021 - 1u);
++)MSL", R"MSL(            if ((_14477 & (1u << macws_bit_17021)) == 0u)
++            {
++                continue;
++            }
++            int _12610 = int(macws_bit_17021 + (_17020 * 32u));
++)MSL" },
++    { R"MSL(            _17021 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0xfbb7118000f1cb73) && hash == UINT64_C(0x58aa9e30ae3cf746)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17018 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_17018 = 0u; macws_bit_17018 <= 32u; ++macws_bit_17018)
++)MSL" },
++    { R"MSL(            if (!(_17018 != 0u))
++)MSL", R"MSL(            if (macws_bit_17018 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_17018) + (_17017 * 32u));
++            _20344 = _17018 & (_17018 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_17018)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_17018 + (_17017 * 32u));
++)MSL" },
++    { R"MSL(            _17018 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x86ca51a3995fa024) && hash == UINT64_C(0xa29bb68f826a06bc)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16209 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16209 = 0u; macws_bit_16209 <= 32u; ++macws_bit_16209)
++)MSL" },
++    { R"MSL(            if (!(_16209 != 0u))
++)MSL", R"MSL(            if (macws_bit_16209 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_16209) + (_16208 * 32u));
++            _20344 = _16209 & (_16209 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16209)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_16209 + (_16208 * 32u));
++)MSL" },
++    { R"MSL(            _16209 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x421065dafe73fa38) && hash == UINT64_C(0x648d934d7466439f)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16208 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16208 = 0u; macws_bit_16208 <= 32u; ++macws_bit_16208)
++)MSL" },
++    { R"MSL(            if (!(_16208 != 0u))
++)MSL", R"MSL(            if (macws_bit_16208 == 32u)
++)MSL" },
++    { R"MSL(            uint _18153 = spvFindLSB(_16208);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16208)) == 0u)
++            {
++                continue;
++            }
++            uint _18153 = macws_bit_16208;
++)MSL" },
++    { R"MSL(            _10154 = _16208 & (_16208 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16208 = _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _13155 = _12502;
++            _16208 = _10154;
++)MSL", R"MSL(            _13155 = _12502;
++)MSL" },
++    { R"MSL(        uint _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17019 = _14476;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        float _17134 = _17114;
++        for (;;)
++)MSL", R"MSL(        float _17134 = _17114;
++        for (uint macws_bit_17019 = 0u; macws_bit_17019 <= 32u; ++macws_bit_17019)
++)MSL" },
++    { R"MSL(            if (!(_17019 != 0u))
++)MSL", R"MSL(            if (macws_bit_17019 == 32u)
++)MSL" },
++    { R"MSL(            uint _18154 = spvFindLSB(_17019);
++)MSL", R"MSL(            if ((_14476 & (1u << macws_bit_17019)) == 0u)
++            {
++                continue;
++            }
++            uint _18154 = macws_bit_17019;
++)MSL" },
++    { R"MSL(            _10155 = _17019 & (_17019 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _17019 = _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _17134 = _16479;
++            _17019 = _10155;
++)MSL", R"MSL(            _17134 = _16479;
++)MSL" },
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17021 = _14477;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_17021 = 0u; macws_bit_17021 <= 32u; ++macws_bit_17021)
++)MSL" },
++    { R"MSL(            if (!(_17021 != 0u))
++)MSL", R"MSL(            if (macws_bit_17021 == 32u)
++)MSL" },
++    { R"MSL(            int _12610 = int(spvFindLSB(_17021) + (_17020 * 32u));
++            _20344 = _17021 & (_17021 - 1u);
++)MSL", R"MSL(            if ((_14477 & (1u << macws_bit_17021)) == 0u)
++            {
++                continue;
++            }
++            int _12610 = int(macws_bit_17021 + (_17020 * 32u));
++)MSL" },
++    { R"MSL(            _17021 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0xaa776fa7bf214948) && hash == UINT64_C(0x22f9625889dd5313)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17018 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_17018 = 0u; macws_bit_17018 <= 32u; ++macws_bit_17018)
++)MSL" },
++    { R"MSL(            if (!(_17018 != 0u))
++)MSL", R"MSL(            if (macws_bit_17018 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_17018) + (_17017 * 32u));
++            _20344 = _17018 & (_17018 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_17018)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_17018 + (_17017 * 32u));
++)MSL" },
++    { R"MSL(            _17018 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x71132c5e8434d893) && hash == UINT64_C(0x3f8988e92d413047)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16208 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16208 = 0u; macws_bit_16208 <= 32u; ++macws_bit_16208)
++)MSL" },
++    { R"MSL(            if (!(_16208 != 0u))
++)MSL", R"MSL(            if (macws_bit_16208 == 32u)
++)MSL" },
++    { R"MSL(            uint _18153 = spvFindLSB(_16208);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16208)) == 0u)
++            {
++                continue;
++            }
++            uint _18153 = macws_bit_16208;
++)MSL" },
++    { R"MSL(            _10154 = _16208 & (_16208 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16208 = _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _13155 = _12502;
++            _16208 = _10154;
++)MSL", R"MSL(            _13155 = _12502;
++)MSL" },
++    { R"MSL(        uint _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17019 = _14476;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        float _17134 = _17114;
++        for (;;)
++)MSL", R"MSL(        float _17134 = _17114;
++        for (uint macws_bit_17019 = 0u; macws_bit_17019 <= 32u; ++macws_bit_17019)
++)MSL" },
++    { R"MSL(            if (!(_17019 != 0u))
++)MSL", R"MSL(            if (macws_bit_17019 == 32u)
++)MSL" },
++    { R"MSL(            uint _18154 = spvFindLSB(_17019);
++)MSL", R"MSL(            if ((_14476 & (1u << macws_bit_17019)) == 0u)
++            {
++                continue;
++            }
++            uint _18154 = macws_bit_17019;
++)MSL" },
++    { R"MSL(            _10155 = _17019 & (_17019 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _17019 = _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _17134 = _16479;
++            _17019 = _10155;
++)MSL", R"MSL(            _17134 = _16479;
++)MSL" },
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16210 = _14477;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16210 = 0u; macws_bit_16210 <= 32u; ++macws_bit_16210)
++)MSL" },
++    { R"MSL(            if (!(_16210 != 0u))
++)MSL", R"MSL(            if (macws_bit_16210 == 32u)
++)MSL" },
++    { R"MSL(            int _12610 = int(spvFindLSB(_16210) + (_16209 * 32u));
++            _20344 = _16210 & (_16210 - 1u);
++)MSL", R"MSL(            if ((_14477 & (1u << macws_bit_16210)) == 0u)
++            {
++                continue;
++            }
++            int _12610 = int(macws_bit_16210 + (_16209 * 32u));
++)MSL" },
++    { R"MSL(            _16210 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x778d380acd4a3791) && hash == UINT64_C(0xcbfa4372f80227da)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16208 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16208 = 0u; macws_bit_16208 <= 32u; ++macws_bit_16208)
++)MSL" },
++    { R"MSL(            if (!(_16208 != 0u))
++)MSL", R"MSL(            if (macws_bit_16208 == 32u)
++)MSL" },
++    { R"MSL(            uint _18153 = spvFindLSB(_16208);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16208)) == 0u)
++            {
++                continue;
++            }
++            uint _18153 = macws_bit_16208;
++)MSL" },
++    { R"MSL(            _10154 = _16208 & (_16208 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16208 = _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _13155 = _12502;
++            _16208 = _10154;
++)MSL", R"MSL(            _13155 = _12502;
++)MSL" },
++    { R"MSL(        uint _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17019 = _14476;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        float _17134 = _17114;
++        for (;;)
++)MSL", R"MSL(        float _17134 = _17114;
++        for (uint macws_bit_17019 = 0u; macws_bit_17019 <= 32u; ++macws_bit_17019)
++)MSL" },
++    { R"MSL(            if (!(_17019 != 0u))
++)MSL", R"MSL(            if (macws_bit_17019 == 32u)
++)MSL" },
++    { R"MSL(            uint _18154 = spvFindLSB(_17019);
++)MSL", R"MSL(            if ((_14476 & (1u << macws_bit_17019)) == 0u)
++            {
++                continue;
++            }
++            uint _18154 = macws_bit_17019;
++)MSL" },
++    { R"MSL(            _10155 = _17019 & (_17019 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _17019 = _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _17134 = _16479;
++            _17019 = _10155;
++)MSL", R"MSL(            _17134 = _16479;
++)MSL" },
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16210 = _14477;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16210 = 0u; macws_bit_16210 <= 32u; ++macws_bit_16210)
++)MSL" },
++    { R"MSL(            if (!(_16210 != 0u))
++)MSL", R"MSL(            if (macws_bit_16210 == 32u)
++)MSL" },
++    { R"MSL(            int _12610 = int(spvFindLSB(_16210) + (_16209 * 32u));
++            _20344 = _16210 & (_16210 - 1u);
++)MSL", R"MSL(            if ((_14477 & (1u << macws_bit_16210)) == 0u)
++            {
++                continue;
++            }
++            int _12610 = int(macws_bit_16210 + (_16209 * 32u));
++)MSL" },
++    { R"MSL(            _16210 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x09f94a595a9f41a7) && hash == UINT64_C(0xd1b6b8c72a9f341f)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16209 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16209 = 0u; macws_bit_16209 <= 32u; ++macws_bit_16209)
++)MSL" },
++    { R"MSL(            if (!(_16209 != 0u))
++)MSL", R"MSL(            if (macws_bit_16209 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_16209) + (_16208 * 32u));
++            _20344 = _16209 & (_16209 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16209)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_16209 + (_16208 * 32u));
++)MSL" },
++    { R"MSL(            _16209 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x215da49499b375d5) && hash == UINT64_C(0xa9edf0ff0fb79233)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16208 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16208 = 0u; macws_bit_16208 <= 32u; ++macws_bit_16208)
++)MSL" },
++    { R"MSL(            if (!(_16208 != 0u))
++)MSL", R"MSL(            if (macws_bit_16208 == 32u)
++)MSL" },
++    { R"MSL(            uint _18153 = spvFindLSB(_16208);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16208)) == 0u)
++            {
++                continue;
++            }
++            uint _18153 = macws_bit_16208;
++)MSL" },
++    { R"MSL(            _10154 = _16208 & (_16208 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16208 = _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _13155 = _12502;
++            _16208 = _10154;
++)MSL", R"MSL(            _13155 = _12502;
++)MSL" },
++    { R"MSL(        uint _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17019 = _14476;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        float _17134 = _17114;
++        for (;;)
++)MSL", R"MSL(        float _17134 = _17114;
++        for (uint macws_bit_17019 = 0u; macws_bit_17019 <= 32u; ++macws_bit_17019)
++)MSL" },
++    { R"MSL(            if (!(_17019 != 0u))
++)MSL", R"MSL(            if (macws_bit_17019 == 32u)
++)MSL" },
++    { R"MSL(            uint _18154 = spvFindLSB(_17019);
++)MSL", R"MSL(            if ((_14476 & (1u << macws_bit_17019)) == 0u)
++            {
++                continue;
++            }
++            uint _18154 = macws_bit_17019;
++)MSL" },
++    { R"MSL(            _10155 = _17019 & (_17019 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _17019 = _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _17134 = _16479;
++            _17019 = _10155;
++)MSL", R"MSL(            _17134 = _16479;
++)MSL" },
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16210 = _14477;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16210 = 0u; macws_bit_16210 <= 32u; ++macws_bit_16210)
++)MSL" },
++    { R"MSL(            if (!(_16210 != 0u))
++)MSL", R"MSL(            if (macws_bit_16210 == 32u)
++)MSL" },
++    { R"MSL(            int _12610 = int(spvFindLSB(_16210) + (_16209 * 32u));
++            _20344 = _16210 & (_16210 - 1u);
++)MSL", R"MSL(            if ((_14477 & (1u << macws_bit_16210)) == 0u)
++            {
++                continue;
++            }
++            int _12610 = int(macws_bit_16210 + (_16209 * 32u));
++)MSL" },
++    { R"MSL(            _16210 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x4648723beb43f055) && hash == UINT64_C(0xd82800636e8a0f9e)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17018 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_17018 = 0u; macws_bit_17018 <= 32u; ++macws_bit_17018)
++)MSL" },
++    { R"MSL(            if (!(_17018 != 0u))
++)MSL", R"MSL(            if (macws_bit_17018 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_17018) + (_17017 * 32u));
++            _20344 = _17018 & (_17018 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_17018)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_17018 + (_17017 * 32u));
++)MSL" },
++    { R"MSL(            _17018 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x4e7f8526c31beb6c) && hash == UINT64_C(0x658a5b3c4a440fc0)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17018 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_17018 = 0u; macws_bit_17018 <= 32u; ++macws_bit_17018)
++)MSL" },
++    { R"MSL(            if (!(_17018 != 0u))
++)MSL", R"MSL(            if (macws_bit_17018 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_17018) + (_17017 * 32u));
++            _20344 = _17018 & (_17018 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_17018)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_17018 + (_17017 * 32u));
++)MSL" },
++    { R"MSL(            _17018 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x57b6f3fed4d3dec8) && hash == UINT64_C(0xbc3fba80a3ff125c)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17018 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_17018 = 0u; macws_bit_17018 <= 32u; ++macws_bit_17018)
++)MSL" },
++    { R"MSL(            if (!(_17018 != 0u))
++)MSL", R"MSL(            if (macws_bit_17018 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_17018) + (_17017 * 32u));
++            _20344 = _17018 & (_17018 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_17018)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_17018 + (_17017 * 32u));
++)MSL" },
++    { R"MSL(            _17018 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x65e8c35cde31b09d) && hash == UINT64_C(0xe46eeedd0664a211)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17018 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_17018 = 0u; macws_bit_17018 <= 32u; ++macws_bit_17018)
++)MSL" },
++    { R"MSL(            if (!(_17018 != 0u))
++)MSL", R"MSL(            if (macws_bit_17018 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_17018) + (_17017 * 32u));
++            _20344 = _17018 & (_17018 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_17018)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_17018 + (_17017 * 32u));
++)MSL" },
++    { R"MSL(            _17018 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x91ac042cc481cc58) && hash == UINT64_C(0xcab322238e83471a)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16208 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16208 = 0u; macws_bit_16208 <= 32u; ++macws_bit_16208)
++)MSL" },
++    { R"MSL(            if (!(_16208 != 0u))
++)MSL", R"MSL(            if (macws_bit_16208 == 32u)
++)MSL" },
++    { R"MSL(            uint _18153 = spvFindLSB(_16208);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16208)) == 0u)
++            {
++                continue;
++            }
++            uint _18153 = macws_bit_16208;
++)MSL" },
++    { R"MSL(            _10154 = _16208 & (_16208 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16208 = _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _13155 = _12502;
++            _16208 = _10154;
++)MSL", R"MSL(            _13155 = _12502;
++)MSL" },
++    { R"MSL(        uint _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17019 = _14476;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        float _17134 = _17114;
++        for (;;)
++)MSL", R"MSL(        float _17134 = _17114;
++        for (uint macws_bit_17019 = 0u; macws_bit_17019 <= 32u; ++macws_bit_17019)
++)MSL" },
++    { R"MSL(            if (!(_17019 != 0u))
++)MSL", R"MSL(            if (macws_bit_17019 == 32u)
++)MSL" },
++    { R"MSL(            uint _18154 = spvFindLSB(_17019);
++)MSL", R"MSL(            if ((_14476 & (1u << macws_bit_17019)) == 0u)
++            {
++                continue;
++            }
++            uint _18154 = macws_bit_17019;
++)MSL" },
++    { R"MSL(            _10155 = _17019 & (_17019 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _17019 = _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _17134 = _16479;
++            _17019 = _10155;
++)MSL", R"MSL(            _17134 = _16479;
++)MSL" },
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16210 = _14477;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16210 = 0u; macws_bit_16210 <= 32u; ++macws_bit_16210)
++)MSL" },
++    { R"MSL(            if (!(_16210 != 0u))
++)MSL", R"MSL(            if (macws_bit_16210 == 32u)
++)MSL" },
++    { R"MSL(            int _12610 = int(spvFindLSB(_16210) + (_16209 * 32u));
++            _20344 = _16210 & (_16210 - 1u);
++)MSL", R"MSL(            if ((_14477 & (1u << macws_bit_16210)) == 0u)
++            {
++                continue;
++            }
++            int _12610 = int(macws_bit_16210 + (_16209 * 32u));
++)MSL" },
++    { R"MSL(            _16210 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0x9aecf4633134ffc1) && hash == UINT64_C(0xb57cb89eea5f9b7f)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16209 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16209 = 0u; macws_bit_16209 <= 32u; ++macws_bit_16209)
++)MSL" },
++    { R"MSL(            if (!(_16209 != 0u))
++)MSL", R"MSL(            if (macws_bit_16209 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_16209) + (_16208 * 32u));
++            _20344 = _16209 & (_16209 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16209)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_16209 + (_16208 * 32u));
++)MSL" },
++    { R"MSL(            _16209 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0xccdff409002bf73d) && hash == UINT64_C(0x7f864fdf7afde743)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16209 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16209 = 0u; macws_bit_16209 <= 32u; ++macws_bit_16209)
++)MSL" },
++    { R"MSL(            if (!(_16209 != 0u))
++)MSL", R"MSL(            if (macws_bit_16209 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_16209) + (_16208 * 32u));
++            _20344 = _16209 & (_16209 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16209)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_16209 + (_16208 * 32u));
++)MSL" },
++    { R"MSL(            _16209 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0xd3c095b661bb30a2) && hash == UINT64_C(0xe9f8a63499ec0ecb)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16209 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16209 = 0u; macws_bit_16209 <= 32u; ++macws_bit_16209)
++)MSL" },
++    { R"MSL(            if (!(_16209 != 0u))
++)MSL", R"MSL(            if (macws_bit_16209 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_16209) + (_16208 * 32u));
++            _20344 = _16209 & (_16209 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16209)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_16209 + (_16208 * 32u));
++)MSL" },
++    { R"MSL(            _16209 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0xe51cb6be86d85019) && hash == UINT64_C(0x531a5dfe06717cf1)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16208 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16208 = 0u; macws_bit_16208 <= 32u; ++macws_bit_16208)
++)MSL" },
++    { R"MSL(            if (!(_16208 != 0u))
++)MSL", R"MSL(            if (macws_bit_16208 == 32u)
++)MSL" },
++    { R"MSL(            uint _18153 = spvFindLSB(_16208);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16208)) == 0u)
++            {
++                continue;
++            }
++            uint _18153 = macws_bit_16208;
++)MSL" },
++    { R"MSL(            _10154 = _16208 & (_16208 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _16208 = _10154;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _13155 = _12502;
++            _16208 = _10154;
++)MSL", R"MSL(            _13155 = _12502;
++)MSL" },
++    { R"MSL(        uint _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _17019 = _14476;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        float _17134 = _17114;
++        for (;;)
++)MSL", R"MSL(        float _17134 = _17114;
++        for (uint macws_bit_17019 = 0u; macws_bit_17019 <= 32u; ++macws_bit_17019)
++)MSL" },
++    { R"MSL(            if (!(_17019 != 0u))
++)MSL", R"MSL(            if (macws_bit_17019 == 32u)
++)MSL" },
++    { R"MSL(            uint _18154 = spvFindLSB(_17019);
++)MSL", R"MSL(            if ((_14476 & (1u << macws_bit_17019)) == 0u)
++            {
++                continue;
++            }
++            uint _18154 = macws_bit_17019;
++)MSL" },
++    { R"MSL(            _10155 = _17019 & (_17019 - 1u);
++)MSL", R"MSL()MSL" },
++    { R"MSL(                _17019 = _10155;
++)MSL", R"MSL()MSL" },
++    { R"MSL(            _17134 = _16479;
++            _17019 = _10155;
++)MSL", R"MSL(            _17134 = _16479;
++)MSL" },
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16210 = _14477;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16210 = 0u; macws_bit_16210 <= 32u; ++macws_bit_16210)
++)MSL" },
++    { R"MSL(            if (!(_16210 != 0u))
++)MSL", R"MSL(            if (macws_bit_16210 == 32u)
++)MSL" },
++    { R"MSL(            int _12610 = int(spvFindLSB(_16210) + (_16209 * 32u));
++            _20344 = _16210 & (_16210 - 1u);
++)MSL", R"MSL(            if ((_14477 & (1u << macws_bit_16210)) == 0u)
++            {
++                continue;
++            }
++            int _12610 = int(macws_bit_16210 + (_16209 * 32u));
++)MSL" },
++    { R"MSL(            _16210 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++if (codeHash == UINT64_C(0xff6b3b3af6e8aa77) && hash == UINT64_C(0x763add43fda301c2)) {
++  static const MacWSMaskScanEdit edits[] = {
++    { R"MSL(        uint _20344;
++)MSL", R"MSL()MSL" },
++    { R"MSL(        uint _16209 = _14475;
++        for (;;)
++)MSL", R"MSL(        for (uint macws_bit_16209 = 0u; macws_bit_16209 <= 32u; ++macws_bit_16209)
++)MSL" },
++    { R"MSL(            if (!(_16209 != 0u))
++)MSL", R"MSL(            if (macws_bit_16209 == 32u)
++)MSL" },
++    { R"MSL(            int _12608 = int(spvFindLSB(_16209) + (_16208 * 32u));
++            _20344 = _16209 & (_16209 - 1u);
++)MSL", R"MSL(            if ((_14475 & (1u << macws_bit_16209)) == 0u)
++            {
++                continue;
++            }
++            int _12608 = int(macws_bit_16209 + (_16208 * 32u));
++)MSL" },
++    { R"MSL(            _16209 = _20344;
++)MSL", R"MSL()MSL" },
++  };
++  return macwsApplyMaskScanEdits(source, edits);
++}
++    return false;
++}
++
+@@ -427,0 +1966,67 @@ static uint32_t getWorkgroupDimensionSize(const SPIRVWorkgroupSizeDimension& wgD
++
++    const char* scan = getenv("MACWS_MVK_SCAN_SHADER_MASK");
++    if (wasConverted && scan && !strcmp(scan, "1") &&
++        (macwsScanKnownShaderMask(_key.codeHash, conversionResult.msl) ||
++         (pShaderConfig->options.entryPointStage == spv::ExecutionModelFragment &&
++          MacWSMaskScanControl::rewrite(conversionResult.msl)))) {
++        fprintf(stderr, "MacPad shader mask scan applied module=%016zx\n", _key.codeHash);
++    }
++
++    const auto vertexScan = getenv("MACWS_MVK_SCAN_VERTEX_MASK");
++    if (wasConverted && vertexScan && !strcmp(vertexScan, "1") &&
++        pShaderConfig->options.entryPointStage == spv::ExecutionModelVertex &&
++        MacWSMaskScanControl::rewrite(conversionResult.msl)) {
++        fprintf(stderr, "MacPad vertex mask scan applied module=%016zx\n", _key.codeHash);
++    }
++
++    const auto vectorScan = getenv("MACWS_MVK_SCAN_VECTOR_MASK");
++    if (wasConverted && vectorScan && !strcmp(vectorScan, "1") &&
++        pShaderConfig->options.entryPointStage == spv::ExecutionModelFragment &&
++        MacWSVectorMaskScanControl::rewrite(conversionResult.msl)) {
++        fprintf(stderr, "MacPad vector mask scan applied module=%016zx\n", _key.codeHash);
++    }
++
++    const auto lowerSwitch = getenv("MACWS_MVK_LOWER_FRAGMENT_SWITCH");
++    if (wasConverted && lowerSwitch && !strcmp(lowerSwitch, "1") &&
++        pShaderConfig->options.entryPointStage == spv::ExecutionModelFragment) {
++        const auto lowered = MacWSFragmentSwitchControl::rewrite(conversionResult.msl);
++        if (lowered) fprintf(stderr, "MacPad fragment switches lowered module=%016zx count=%zu\n",
++                             _key.codeHash, lowered);
++    }
++
++	const char* lowerSimdOr = getenv("MACWS_MVK_LOWER_SIMD_OR");
++	if (wasConverted && lowerSimdOr && strcmp(lowerSimdOr, "1") == 0 &&
++		(_key.codeHash == 0xd35c14da434414f8ULL ||
++		 _key.codeHash == 0xcced53bc3a837b7aULL ||
++		 _key.codeHash == 0x7dcf97c5ea061d05ULL)) {
++		auto& source = conversionResult.msl;
++		const std::string original = "simd_or(";
++		const std::string replacement = "macws_simd_or_u32(";
++		size_t count = 0;
++		for (auto pos = source.find(original); pos != std::string::npos;
++			 pos = source.find(original, pos + replacement.size())) {
++			source.replace(pos, original.size(), replacement);
++			++count;
++		}
++		if (count) {
++			const auto usingMetal = source.find("using namespace metal;\n");
++			if (usingMetal == std::string::npos) {
++				return false;
++			}
++			source.insert(usingMetal + strlen("using namespace metal;\n"), R"(
++static inline uint macws_simd_or_u32(uint value) {
++    uint reduced = 0;
++    for (uint bit = 0; bit != 32; ++bit) {
++        const uint mask = 1u << bit;
++        if (simd_any((value & mask) != 0)) {
++            reduced |= mask;
++        }
++    }
++    return reduced;
++}
++)");
++			fprintf(stderr, "MacPad MoltenVK control: simd_or shader=%016zx reductions=%zu\n",
++			        _key.codeHash, count);
++		}
++	}
++
+@@ -579,0 +2185,6 @@ static uint32_t getWorkgroupDimensionSize(const SPIRVWorkgroupSizeDimension& wgD
++				const auto sizeProfile = getenv("MACWS_MVK_OPTIMIZE_SHADER_SIZE");
++				if (sizeProfile && !strcmp(sizeProfile, "1") &&
++				    [mtlCompileOptions respondsToSelector:@selector(setOptimizationLevel:)] &&
++				    [mslSourceCode rangeOfString:@"fragment MainPs_out MainPs("].location != NSNotFound) {
++					mtlCompileOptions.optimizationLevel = MTLLibraryOptimizationLevelSize;
++				}
+diff --git a/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp b/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp
+index 7a6272ca2584776a028d5ca22ed7fffdae830aac..31d710ce33cf596c98def11c99565e7d1962c93a 100644
+--- a/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp
++++ b/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp
+@@ -348,0 +349,25 @@ MVK_PUBLIC_SYMBOL bool SPIRVToMSLConverter::convert(SPIRVToMSLConversionConfigur
++
++		// Mark the position of every vertex shader invariant, which also turns on the
++		// compiler's preserveInvariance. Without it, fast math lets two pipelines that
++		// draw the same geometry compute different depths for it: when one pass lays
++		// down depth and a later one tests for equal depth, the later one loses pixels.
++		if (shaderConfig.options.entryPointStage == ExecutionModelVertex &&
++			!shaderConfig.options.mslOptions.vertex_for_tessellation &&
++			!shaderConfig.options.mslOptions.capture_output_to_buffer &&
++			shaderConfig.options.mslOptions.supports_msl_version(2, 1)) {
++			auto builtins = pMSLCompiler->get_shader_resources().builtin_outputs;
++			for (auto& bi : builtins) {
++				if (bi.builtin != BuiltInPosition) { continue; }
++				auto& baseType = pMSLCompiler->get_type(bi.resource.base_type_id);
++				if (baseType.basetype == SPIRType::Struct) {
++					for (uint32_t i = 0; i < baseType.member_types.size(); i++) {
++						if (pMSLCompiler->has_member_decoration(baseType.self, i, DecorationBuiltIn) &&
++							pMSLCompiler->get_member_decoration(baseType.self, i, DecorationBuiltIn) == BuiltInPosition) {
++							pMSLCompiler->set_member_decoration(baseType.self, i, DecorationInvariant);
++						}
++					}
++				} else {
++					pMSLCompiler->set_decoration(bi.resource.id, DecorationInvariant);
++				}
++			}
++		}
+diff --git a/MoltenVK/MoltenVK/GPUObjects/FragmentSwitchControl.h b/MoltenVK/MoltenVK/GPUObjects/FragmentSwitchControl.h
+new file mode 100644
+--- /dev/null
++++ b/MoltenVK/MoltenVK/GPUObjects/FragmentSwitchControl.h
+@@ -0,0 +1,129 @@
++#pragma once
++
++#include <regex>
++#include <string>
++#include <unordered_set>
++#include <vector>
++
++namespace MacWSFragmentSwitchControl {
++
++// SPIRV-Cross emits one scoped block per independent case. Convert only
++// that subset, rejecting grouped labels, fallthrough and conditional exits
++// from a case. Keep nested scopes, including nested loop breaks, verbatim.
++inline bool lower(const std::string& source, const std::string& indent,
++                  const std::string& selector, size_t body, size_t& end,
++                  std::string& replacement) {
++    static const std::regex breakToken(R"(\bbreak\b)");
++    static const std::regex breakScope(R"(^ *(?:do|switch \(.*\)|for \(.*\)|while \(.*\))$)");
++    static const std::regex label(R"(^case ((0|[1-9][0-9]*)u):$)");
++    const std::string caseIndent = indent + "    ";
++    const std::string statementIndent = caseIndent + "    ";
++    const std::string caseOpen = caseIndent + "{";
++    const std::string caseClose = caseIndent + "}";
++    const std::string finalBreak = statementIndent + "break;";
++    const std::string close = indent + "}";
++    std::unordered_set<std::string> values;
++    bool hasDefault = false;
++    auto readLine = [&](std::string& line) {
++        const auto next = source.find('\n', body);
++        if (next == std::string::npos) return false;
++        line.assign(source, body, next - body);
++        body = next + 1;
++        return true;
++    };
++
++    std::string line;
++    while (readLine(line)) {
++        if (line == close) {
++            if (values.empty()) return false;
++            end = body;
++            return true;
++        }
++        if (hasDefault || line.compare(0, caseIndent.size(), caseIndent) != 0) return false;
++        const auto text = line.substr(caseIndent.size());
++        std::smatch match;
++        if (text == "default:") {
++            if (values.empty()) return false;
++            hasDefault = true;
++            replacement += indent + "else\n";
++        } else {
++            const bool first = values.empty();
++            if (!std::regex_match(text, match, label) || !values.insert(match[1].str()).second) return false;
++            replacement += indent + (first ? "if (" : "else if (") + selector + " == " + match[1].str() + ")\n";
++        }
++        if (!readLine(line) || line != caseOpen) return false;
++        replacement += indent + "{\n";
++        bool terminated = false;
++        size_t breakScopes = 0;
++        std::vector<bool> scopes;
++        std::string previous;
++        while (readLine(line)) {
++            if (scopes.empty() && line == finalBreak) {
++                if (!readLine(line) || line != caseClose) return false;
++                replacement += indent + "}\n";
++                terminated = true;
++                break;
++            }
++            const auto first = line.find_first_not_of(' ');
++            if (first == std::string::npos) return false;
++            const auto statement = line.substr(first);
++            const auto slash = line.find("//");
++            if (slash != std::string::npos && statement != "break; // unreachable workaround") return false;
++            if (std::regex_search(line, breakToken) && !breakScopes) return false;
++            const bool openScope = (statement == "{");
++            const bool closeScope = (statement == "}" || statement == "} while(false);");
++            if (openScope) {
++                const bool ownsBreak = std::regex_match(previous, breakScope);
++                scopes.push_back(ownsBreak);
++                if (ownsBreak) ++breakScopes;
++            } else if (closeScope) {
++                if (scopes.empty()) return false;
++                if (scopes.back()) --breakScopes;
++                scopes.pop_back();
++            } else if (statement.find_first_of("{}") != std::string::npos) {
++                return false;
++            }
++            previous = line;
++            if (line.compare(0, statementIndent.size(), statementIndent) != 0 ||
++                line.find("/*") != std::string::npos ||
++                line.find('#') != std::string::npos || line.find('\'') != std::string::npos ||
++                line.find('"') != std::string::npos) return false;
++            replacement += line.substr(4) + "\n";
++        }
++        if (!terminated) return false;
++    }
++    return false;
++}
++
++inline size_t rewrite(std::string& source) {
++    static const std::regex header(R"(^( +)switch \((_[0-9]+(?:\.[xyzw])?)\)$)");
++    size_t changes = 0;
++    for (size_t start = 0; start < source.size();) {
++        const auto next = source.find('\n', start);
++        if (next == std::string::npos) break;
++        if (source.find("switch (", start) < next) {
++            const auto line = source.substr(start, next - start);
++            std::smatch match;
++            if (std::regex_match(line, match, header)) {
++                const auto indent = match[1].str();
++                const auto open = indent + "{\n";
++                if (source.compare(next + 1, open.size(), open) == 0) {
++                    std::string replacement;
++                    size_t end = 0;
++                    if (lower(source, indent, match[2].str(),
++                              next + 1 + open.size(), end, replacement)) {
++                        source.replace(start, end - start, replacement);
++                        ++changes;
++                        // Scan the replacement next, so its nested cases get
++                        // the same independent checks.
++                    }
++                }
++            }
++        }
++        if (source.find('\n', start) == std::string::npos) break;
++        start = source.find('\n', start) + 1;
++    }
++    return changes;
++}
++
++} // namespace MacWSFragmentSwitchControl
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MaskScanControl.h b/MoltenVK/MoltenVK/GPUObjects/MaskScanControl.h
+new file mode 100644
+--- /dev/null
++++ b/MoltenVK/MoltenVK/GPUObjects/MaskScanControl.h
+@@ -0,0 +1,119 @@
++// Isolated control for a canonical SPIRV-Cross set-bit walk. Verify the
++// header, loop-carried update, mask use, and continue edges before editing.
++#pragma once
++#include <algorithm>
++#include <regex>
++#include <sstream>
++#include <string>
++#include <vector>
++
++namespace MacWSMaskScanControl {
++static bool rewrite(std::string& source) {
++    if (source.size() > 512 * 1024 || source.find("spvFindLSB(") == std::string::npos) return false;
++    std::vector<std::string> lines;
++    std::istringstream input(source);
++    for (std::string line; std::getline(input, line);) lines.push_back(line);
++    const std::regex initializer(R"(^( +)uint (_[0-9]+) = (_[0-9]+);$)");
++    const std::regex declaration(R"(^ *(?:float|uint|bool) _[0-9]+ = [^;]+;$)");
++    unsigned rewrites = 0;
++    for (size_t i = lines.size(); i-- > 0;) {
++        std::smatch match;
++        if (!std::regex_match(lines[i], match, initializer)) continue;
++        const std::string indent = match[1], mask = match[2], seed = match[3];
++        const std::string branch = indent + "    ";
++        size_t loop = i + 1;
++        while (loop < lines.size() && lines[loop].compare(0, indent.size(), indent) == 0 &&
++               std::regex_match(lines[loop], declaration)) ++loop;
++        if (loop + 5 >= lines.size() || lines[loop] != indent + "for (;;)" ||
++            lines[loop + 1] != indent + "{" || lines[loop + 2] != branch + "if (!(" + mask + " != 0u))" ||
++            lines[loop + 3] != branch + "{") continue;
++        size_t exitEnd = loop + 4;
++        while (exitEnd < lines.size() && lines[exitEnd] != branch + "}") ++exitEnd;
++        if (exitEnd + 1 >= lines.size() || lines[exitEnd - 1] != branch + "    break;") continue;
++        size_t loopEnd = exitEnd + 1;
++        while (loopEnd < lines.size() && lines[loopEnd] != indent + "}") ++loopEnd;
++        if (loopEnd == lines.size()) continue;
++        const std::regex clearExpr("^" + branch + "(_[0-9]+) = " + mask + " & \\(" + mask + " - 1u\\);$");
++        const std::regex maskUse("\\b" + mask + "\\b");
++        const std::string scan = "macws_bit" + mask;
++        size_t clear = loopEnd, lookupCount = 0;
++        std::string carry;
++        for (size_t j = exitEnd + 1; j < loopEnd; ++j) {
++            if (!std::regex_match(lines[j], match, clearExpr)) continue;
++            if (clear != loopEnd) { clear = loopEnd; break; }
++            clear = j;
++            carry = match[1];
++        }
++        if (clear == loopEnd) continue;
++        size_t carryDecl = i;
++        while (carryDecl > 0 && lines[carryDecl] != indent + "uint " + carry + ";") --carryDecl;
++        if (lines[carryDecl] != indent + "uint " + carry + ";") continue;
++        // The carry is scratch local to this loop and adjacent declaration.
++        const std::regex carryUse("\\b" + carry + "\\b");
++        bool eligible = true;
++        for (size_t j = carryDecl + 1; j < exitEnd + 1; ++j) {
++            if (std::regex_search(lines[j], carryUse) ||
++                ((j < i || j > loop + 2) && std::regex_search(lines[j], maskUse))) eligible = false;
++        }
++        if (!eligible) continue;
++        // Iterate in source order. A nested matching loop has already been
++        // rewritten and is retained unchanged by the outer transformation.
++        std::vector<std::string> body;
++        size_t updates = 0;
++        const std::string find = "spvFindLSB(" + mask + ")";
++        const std::regex carryAssign("^ +" + mask + " = " + carry + ";$");
++        for (size_t j = exitEnd + 1; j < loopEnd; ++j) {
++            if (j == clear) continue;
++            std::string line = lines[j];
++            if (std::regex_match(line, carryAssign)) {
++                // The original applies the next mask immediately before
++                // each continue edge. Reaching the brace has the same
++                // iteration effect, but only after this same update.
++                const auto first = line.find_first_not_of(' ');
++                const std::string sameIndent = line.substr(0, first);
++                if (j <= clear || (j + 1 != loopEnd &&
++                        lines[j + 1] != sameIndent + "continue;")) eligible = false;
++                ++updates;
++                continue;
++            }
++            if (line == branch + "continue;" || (line.find_first_not_of(' ') != std::string::npos &&
++                  line.substr(line.find_first_not_of(' ')) == "continue;")) {
++                // The generated loops in this profile only continue
++                // after their latch update. Reject ambiguous inner
++                // continues instead of editing an unverified loop.
++                if (j == 0 || !std::regex_match(lines[j - 1], carryAssign)) eligible = false;
++            }
++            for (size_t pos = line.find(find); pos != std::string::npos; pos = line.find(find, pos + scan.size())) {
++                line.replace(pos, find.size(), scan);
++                ++lookupCount;
++            }
++            if (std::regex_search(line, maskUse) || std::regex_search(line, carryUse)) eligible = false;
++            body.push_back(std::move(line));
++        }
++        if (!eligible || !updates || lookupCount != 1 ||
++            (!std::regex_match(lines[loopEnd - 1], carryAssign) &&
++             lines[loopEnd - 1] != branch + "continue;" &&
++             lines[loopEnd - 1] != branch + "break;")) continue;
++        std::vector<std::string> replacement(lines.begin() + i + 1, lines.begin() + loop);
++        replacement.push_back(indent + "for (uint " + scan + " = 0u; " + scan + " <= 32u; ++" + scan + ")");
++        replacement.push_back(indent + "{");
++        replacement.push_back(branch + "if (" + scan + " == 32u)");
++        replacement.push_back(branch + "{");
++        replacement.insert(replacement.end(), lines.begin() + loop + 4, lines.begin() + exitEnd + 1);
++        replacement.push_back(branch + "if ((" + seed + " & (1u << " + scan + ")) == 0u)");
++        replacement.push_back(branch + "{");
++        replacement.push_back(branch + "    continue;");
++        replacement.push_back(branch + "}");
++        replacement.insert(replacement.end(), body.begin(), body.end());
++        lines.erase(lines.begin() + i, lines.begin() + loopEnd);
++        lines.insert(lines.begin() + i, replacement.begin(), replacement.end());
++        lines.erase(lines.begin() + carryDecl);
++        --i;
++        ++rewrites;
++    }
++    if (!rewrites) return false;
++    source.clear();
++    for (const auto& line : lines) { source += line; source += '\n'; }
++    return true;
++}
++}
+diff --git a/MoltenVK/MoltenVK/GPUObjects/VectorMaskScanControl.h b/MoltenVK/MoltenVK/GPUObjects/VectorMaskScanControl.h
+new file mode 100644
+--- /dev/null
++++ b/MoltenVK/MoltenVK/GPUObjects/VectorMaskScanControl.h
+@@ -0,0 +1,76 @@
++#pragma once
++
++#include <regex>
++#include <string>
++
++namespace MacWSVectorMaskScanControl {
++
++// Recognize just the SPIRV-Cross uint2 bit walk. The two halves are
++// consumed in ascending order, with every original live output preserved.
++inline bool rewrite(std::string& source) {
++    using namespace std::regex_constants;
++    if (source.size() > 512 * 1024 || source.find("!= uint2(0u)") == std::string::npos) return false;
++    static const std::regex header(
++        R"(^( +)for \(;;\)\n\1\{\n)"
++        R"(\1    if \(!any\((_[0-9]+) != uint2\(0u\)\)\)\n\1    \{\n\1        break;\n\1    \}\n)"
++        R"(\1    uint (_[0-9]+);\n\1    if \(\2\.x != 0u\)\n\1    \{\n)"
++        R"(\1        uint2 (_[0-9]+) = \2;\n\1        \4\.x = \2\.x & \(\2\.x - 1u\);\n)"
++        R"(\1        (_[0-9]+) = \4;\n\1        \3 = spvFindLSB\(\2\.x\);\n\1    \}\n)"
++        R"(\1    else\n\1    \{\n\1        uint2 (_[0-9]+) = \2;\n)"
++        R"(\1        \6\.y = \2\.y & \(\2\.y - 1u\);\n\1        \5 = \6;\n)"
++        R"(\1        \3 = 32u \+ spvFindLSB\(\2\.y\);\n\1    \}\n)", ECMAScript | multiline);
++    std::smatch match;
++    if (!std::regex_search(source, match, header)) return false;
++    const std::string indent = match[1];
++    const std::string mask = match[2];
++    const std::string index = match[3];
++    const std::string carry = match[5];
++    const std::string branch = indent + "    ";
++    const std::string scan = "macws_bit" + index;
++    const std::string word = "macws_word" + index;
++    const std::string update = mask + " = " + carry + ";";
++    const auto start = static_cast<size_t>(match.position());
++    const auto bodyStart = start + match.length();
++    const auto close = source.find("\n" + indent + "}\n", bodyStart);
++    if (close == std::string::npos || close <= bodyStart ||
++        source.find(scan) != std::string::npos || source.find(word) != std::string::npos) return false;
++
++    const std::regex scratch("\\b(?:" + mask + "|" + carry + ")\\b");
++    const auto rest = source.substr(close + 1);
++    const auto prior = source.substr(0, start);
++    if (std::regex_search(rest, scratch) || prior.rfind("\n" + indent + "uint2 " + carry + ";\n") == std::string::npos) return false;
++    const auto body = source.substr(bodyStart, close + 1 - bodyStart);
++    const auto latch = branch + update + "\n" + branch + "continue;\n";
++    if (body.size() < latch.size() || body.compare(body.size() - latch.size(), latch.size(), latch) != 0) return false;
++
++    std::string newBody;
++    for (size_t start = 0; start < body.size();) {
++        const auto end = body.find('\n', start);
++        if (end == std::string::npos) return false;
++        const auto statement = body.find_first_not_of(' ', start);
++        if (statement >= end || body.compare(statement, end - statement, update) != 0) {
++            newBody.append(body, start, end + 1 - start);
++        } else {
++            const auto next = body.substr(start, statement - start) + "continue;\n";
++            if (body.compare(end + 1, next.size(), next) != 0) return false;
++        }
++        start = end + 1;
++    }
++    if (std::regex_search(newBody, scratch)) return false;
++    const std::regex writableIndex("\\b" + index + R"(\s*[-+*/%&|^]?=(?!=)|\b)" +
++                                   index + R"(\b\s*(?:\+\+|--))");
++    if (std::regex_search(newBody, writableIndex)) return false;
++
++    std::string result = prior;
++    result += indent + "for (uint " + scan + " = 0u; " + scan + " < 64u; ++" + scan + ")\n";
++    result += indent + "{\n";
++    result += branch + "const uint " + index + " = " + scan + ";\n";
++    result += branch + "const uint " + word + " = " + index + " < 32u ? " + mask + ".x : " + mask + ".y;\n";
++    result += branch + "if ((" + word + " & (1u << (" + index + " & 31u))) == 0u)\n";
++    result += branch + "{\n" + branch + "    continue;\n" + branch + "}\n";
++    result += newBody + rest;
++    source.swap(result);
++    return true;
++}
++
++} // namespace MacWSVectorMaskScanControl

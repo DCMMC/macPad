@@ -136,12 +136,18 @@ def closure(executable, seeds, root, cache=None):
             candidates = ([os.path.join(value, name[7:]) for value in rpaths]
                           if name.startswith('@rpath/') else [expand(name, loader)])
             for candidate in candidates:
-                if not candidate:
+                if not candidate or not os.path.isfile(candidate):
                     continue
+                # An unavailable @rpath entry is not part of dyld's selected
+                # closure.  Check existence before canonical containment so a
+                # rootfs-local alias such as /var/jb/usr -> the live rootless
+                # prefix cannot reject a later, embedded .jbroot fallback when
+                # the named image is absent from that first prefix.  If the
+                # outside-root candidate does exist, contained() still rejects
+                # it before any bytes are admitted.
                 candidate = contained(candidate)
-                if os.path.isfile(candidate):
-                    visit(candidate, rpaths, depth + 1)
-                    break
+                visit(candidate, rpaths, depth + 1)
+                break
 
     visit(executable, [], 0)
     main = metadata[os.path.realpath(executable)]

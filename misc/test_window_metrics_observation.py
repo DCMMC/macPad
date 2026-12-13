@@ -122,6 +122,17 @@ int main(void) { @autoreleasepool {
             self.assertIn('CGSize ' + variable +
                           ' = MacWSOptionalDiagnosticWindowSize(', block)
 
+    def test_diagnostic_metrics_do_not_message_injected_constant_strings(self):
+        source = (ROOT / 'libmachook/AppInputBridge.m').read_text()
+        start = source.index('if (diagnosticEntries) {')
+        end = source.index('\n        }\n    }', start)
+        block = source[start:end]
+        self.assertNotIn('@"', block)
+        self.assertIn('MacWSRuntimeString(', block)
+        join = source[source.index('componentsJoinedByString:', end):]
+        self.assertTrue(join.lstrip().startswith(
+            'componentsJoinedByString:\n                    MacWSRuntimeString(" | ")'))
+
     def test_logical_group_observes_existing_stack_without_creating_one(self):
         source = (ROOT / 'libmachook/AppInputBridge.m').read_text()
         start = source.index('static uint32_t MacWSLogicalWindowGroupID(')

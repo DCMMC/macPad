@@ -345,6 +345,34 @@ else
     }
 fi
 
+# Procursus' rootless Theos stub currently advertises the live iOS path
+# /var/jb/usr/lib/libsubstrate.dylib.  That path is intentionally outside the
+# macOS chroot, whose supported bridge is the embedded framework reached via
+# the dylib's existing rootless @rpaths.  Normalize the finished Mach-O load
+# command before signing; otherwise every newly launched chroot process dies
+# in dyld even though the same source built with Apple ld64 works.
+for lib in "$LIB" "$LIB_ARM64"; do
+    substrate_dependency=@rpath/CydiaSubstrate.framework/CydiaSubstrate
+    if [ "$lib" = "$LIB_ARM64" ]; then
+        substrate_dependency=@rpath/CydiaSubstrate.framework/CydiaSubstrate.arm64
+    fi
+    for old_substrate_dependency in \
+        /var/jb/usr/lib/libsubstrate.dylib \
+        @rpath/CydiaSubstrate.framework/CydiaSubstrate \
+        @rpath/CydiaSubstrate.framework/CydiaSubstrate.arm64; do
+        [ "$old_substrate_dependency" = "$substrate_dependency" ] && continue
+        otool -L "$lib" 2>/dev/null |
+            grep -Fq $'\t'"$old_substrate_dependency " || continue
+        sudo install_name_tool -change \
+            "$old_substrate_dependency" "$substrate_dependency" "$lib"
+    done
+    if ! otool -L "$lib" 2>/dev/null |
+            grep -Fq $'\t'"$substrate_dependency "; then
+        echo "Error: $lib lacks the chroot-safe Substrate load command" >&2
+        exit 1
+    fi
+done
+
 # Re-sign both thin dylibs (signature was invalidated by set_macos_version + split).
 #
 # CRITICAL: each thin slice must be signed TWICE.  A single `ldid -S` on a slice

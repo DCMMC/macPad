@@ -16,6 +16,7 @@ LDID=/var/jb/usr/bin/ldid
 JBCTL=/var/jb/usr/bin/jbctl
 PYTHON=/var/jb/usr/bin/python3
 ENTITLEMENT_MERGER=/var/jb/usr/macOS/bin/merge_third_party_entitlements.py
+SIGNATURE_VERIFIER=/var/jb/usr/macOS/bin/macws_verify_code_signature.py
 ROOTFS=/var/mnt/rootfs
 SIGN_ENT=$ENT
 SIGN_PROFILE=system
@@ -60,6 +61,13 @@ inc_counter() {
 # inventory after that inventory was synchronized.
 current_file_is_trusted() {
     local f="$1" found=0 h
+    # ldid -h reports the stored CodeDirectory hash without checking that its
+    # code slots still describe the current bytes.  A binary modified after
+    # signing can therefore retain a trusted old CDHash and was previously
+    # skipped here.  Verify every Mach-O slice's actual code pages first;
+    # unknown or stale signatures fail closed into the normal re-sign path.
+    [ -f "$SIGNATURE_VERIFIER" ] &&
+        "$PYTHON" "$SIGNATURE_VERIFIER" "$f" 2>/dev/null || return 1
     for arch in arm64 arm64e x86_64; do
         h=$("$LDID" -arch "$arch" -h "$f" 2>/dev/null | \
             grep 'CDHash=' | cut -c8- | tr '[:upper:]' '[:lower:]')

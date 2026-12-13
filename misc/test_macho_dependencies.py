@@ -92,12 +92,32 @@ class DependencyTests(unittest.TestCase):
             paths, _ = deps.closure(str(main), [], root, metadata)
             self.assertIn(root + '/A', paths)
 
-    def test_escaping_alias_and_graph_budget_fail_closed(self):
+    def test_missing_escaping_rpath_uses_contained_fallback(self):
         with tempfile.TemporaryDirectory() as root:
+            root = os.path.realpath(root)
+            main = Path(root, 'Main')
+            local = Path(root, 'Frameworks')
+            local.mkdir()
+            (local / 'Library').write_bytes(image())
+            # Model the chroot's /var/jb/usr alias: it resolves outside the
+            # rootfs, but this particular dependency is not present there.
+            # dyld therefore continues to the embedded fallback.
+            Path(root, 'External').symlink_to(
+                Path(root).parent / 'missing-rootless-prefix')
+            main.write_bytes(image(['@rpath/Library'],
+                ['/External', '@loader_path/Frameworks']))
+            paths, _ = deps.closure(str(main), [], root)
+            self.assertEqual(paths, [str(main), str(local / 'Library')])
+
+    def test_escaping_alias_and_graph_budget_fail_closed(self):
+        with tempfile.TemporaryDirectory() as root, \
+                tempfile.TemporaryDirectory() as outside:
             main = Path(root, 'Main')
             main.write_bytes(image(['/A']))
+            external = Path(outside, 'Image')
+            external.write_bytes(image())
             alias = Path(root, 'A')
-            alias.symlink_to('/usr/lib')
+            alias.symlink_to(external)
             with self.assertRaisesRegex(ValueError, 'escapes rootfs'):
                 deps.closure(str(main), [], root)
             alias.unlink()

@@ -446,6 +446,23 @@ acceptance before making that claim.
   The observer may inline-hook only a disposable one-shot probe; production
   `libmachook` must continue to use the versioned interposition path.
 
+### Source recovery checkpoint (2026-12-13)
+
+The previously local Settings/Substrate, exact WeChat allocator, signing
+verification, daemon build and window-metrics changes are now tracked with
+focused tests. Standalone bindfs/MCM/MIDI tools are diagnostics, and fresh
+application acceptance was not repeated during this source audit. See
+`docs/evidence/source-sync-audit-20261213.md` for scope and validation.
+
+`ports/cs2/moltenvk/` is the complete, hash-verified optional source profile
+for the December 12 source-key runtime: all 13 changed upstream files and
+three shader-control headers against pinned commit `5189f8de`. Use its
+prepare/build entry point on a clean disposable checkout. Historical
+individual patches under `docs/evidence` must not be stacked onto that
+complete profile. The manifest's deployed binary hash records provenance;
+a different SDK, generated Git revision or signature can change the binary.
+This is not additional device/FPS/match acceptance.
+
 ### Non-negotiable agent workflow
 
 For every new device, OS build, app version, feature or regression:

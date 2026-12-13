@@ -12,6 +12,7 @@ _THEOS_INTERNAL_IFLAGS_BASE = -I$(THEOS_TARGET_INCLUDE_PATH) \
 TOOL_NAME = macwsworkspacectl
 
 macwsworkspacectl_FILES = main.m
+macwsworkspacectl_USE_MODULES = 0
 # The synchronous LaunchServices call and Carbon PSN activation/reopen route
 # are deliberate compatibility contracts for short-lived and direct-chroot
 # applications. Newer SDKs deprecate them but their replacements do not expose

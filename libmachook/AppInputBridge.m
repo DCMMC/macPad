@@ -13022,6 +13022,16 @@ static void MacWSPublishWindowMetrics(void) {
             memcpy(&entry.configureAck, ackData.bytes, sizeof(entry.configureAck));
         [entries appendBytes:&entry length:sizeof(entry)];
         if (diagnosticEntries) {
+            // This injected arm64e image cannot safely message its own
+            // Objective-C constant strings in a macOS shared-cache process.
+            // Build the diagnostic-only format and substitution strings
+            // through the target runtime, exactly like the production menu
+            // and bundle-identity paths above.
+            NSString *emptyString = MacWSRuntimeString("");
+            NSString *yesString = MacWSRuntimeString("YES");
+            NSString *noString = MacWSRuntimeString("NO");
+            NSString *formatString = MacWSRuntimeString(
+                "id=%ld class=%s title=%@ style=%#lx frame=%.1fx%.1f min=%.1fx%.1f max=%.1fx%.1f resizable=%@ fixed=%@x%@ level=%ld visible=%@ transient=%@ api-min=%.1fx%.1f api-max=%.1fx%.1f content-min=%.1fx%.1f content-max=%.1fx%.1f required-min=%.1fx%.1f required-max=%.1fx%.1f increments=%.1fx%.1f");
             id title = ((MacWSMsgID)objc_msgSend)(
                 window, sel_registerName("title"));
             NSUInteger styleMask = ((MacWSMsgUInteger)objc_msgSend)(
@@ -13041,16 +13051,17 @@ static void MacWSPublishWindowMetrics(void) {
                                            &requiredMaximum);
             CGSize apiIncrements = MacWSOptionalDiagnosticWindowSize(
                 window, sel_registerName("resizeIncrements"));
-            [diagnosticEntries addObject:[NSString stringWithFormat:
-                @"id=%ld class=%s title=%@ style=%#lx frame=%.1fx%.1f min=%.1fx%.1f max=%.1fx%.1f resizable=%@ fixed=%@x%@ level=%ld visible=%@ transient=%@ api-min=%.1fx%.1f api-max=%.1fx%.1f content-min=%.1fx%.1f content-max=%.1fx%.1f required-min=%.1fx%.1f required-max=%.1fx%.1f increments=%.1fx%.1f",
-                (long)number, object_getClassName(window), title ?: @"",
+            [diagnosticEntries addObject:[NSString stringWithFormat:formatString,
+                (long)number, object_getClassName(window), title ?: emptyString,
                 (unsigned long)styleMask, frame.size.width, frame.size.height,
                 minimum.width, minimum.height, maximum.width, maximum.height,
-                resizable ? @"YES" : @"NO",
-                maximum.width <= minimum.width + 0.75 ? @"YES" : @"NO",
-                maximum.height <= minimum.height + 0.75 ? @"YES" : @"NO",
-                (long)windowLevel, visible ? @"YES" : @"NO",
-                transient ? @"YES" : @"NO",
+                resizable ? yesString : noString,
+                maximum.width <= minimum.width + 0.75
+                    ? yesString : noString,
+                maximum.height <= minimum.height + 0.75
+                    ? yesString : noString,
+                (long)windowLevel, visible ? yesString : noString,
+                transient ? yesString : noString,
                 apiMinimum.width, apiMinimum.height,
                 apiMaximum.width, apiMaximum.height,
                 apiContentMinimum.width, apiContentMinimum.height,
@@ -13086,7 +13097,8 @@ static void MacWSPublishWindowMetrics(void) {
                 "#### APP-INPUT WINDOW-METRICS pid=%d generation=%llu %s\n",
                 getpid(),
                 (unsigned long long)(MacWSWindowMetricsGeneration + 1),
-                [[diagnosticEntries componentsJoinedByString:@" | "]
+                [[diagnosticEntries componentsJoinedByString:
+                    MacWSRuntimeString(" | ")]
                     UTF8String]);
             fflush(stderr);
         }

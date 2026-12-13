@@ -34,6 +34,9 @@ WEATHER_PREPARER=/var/jb/usr/macOS/bin/prepare_weather_app.py
 WINDOWSERVER_PREPARER=/var/jb/usr/macOS/bin/prepare_ventura_windowserver.py
 LIPO=/var/jb/usr/bin/lipo
 ROOTFS=/var/mnt/rootfs
+CHROOT_SUBSTRATE_DIR="$ROOTFS/usr/local/lib/.jbroot/Library/Frameworks/CydiaSubstrate.framework"
+CHROOT_SUBSTRATE_ARM64E="$CHROOT_SUBSTRATE_DIR/CydiaSubstrate"
+CHROOT_SUBSTRATE_ARM64="$CHROOT_SUBSTRATE_DIR/CydiaSubstrate.arm64"
 WORKSPACE_WALLPAPER_SOURCE=/var/jb/usr/macOS/share/wallpapers/macws-forest-lake.png
 WORKSPACE_WALLPAPER_TARGET="$ROOTFS/usr/local/share/macws/wallpapers/macws-forest-lake.png"
 ANGLE_ASSET_SOURCE_DIR=/var/jb/usr/macOS/share/angle
@@ -196,7 +199,81 @@ if [ -f "$MACHO_PATCHER" ] && [ -f "$LIBMACHOOK" ]; then
         echo 'macOS Host install failed: thin arm64 libmachook is missing.' >&2
         exit 1
     fi
+
+    # Ventura dyld on these iPad kernels cannot select a subtype from a fat
+    # dependency reached by a chrooted macOS image: it reports
+    # "fat file ... need ''" before libmachook's constructor can run. Keep the
+    # conventional framework basename as the arm64e image used by normal
+    # applications and publish a second exact arm64 image for WindowServer.
+    substrate_source="$CHROOT_SUBSTRATE_ARM64E"
+    substrate_arches=$("$LIPO" -archs "$substrate_source" 2>/dev/null || true)
+    if [ "$substrate_arches" != 'arm64 arm64e' ] &&
+       [ "$substrate_arches" != 'arm64e arm64' ]; then
+        substrate_source=/var/jb/usr/lib/libsubstrate.dylib
+    fi
+    [ -f "$substrate_source" ] || {
+        echo 'macOS Host install failed: fat Substrate source is missing.' >&2
+        exit 1
+    }
+    mkdir -p "$CHROOT_SUBSTRATE_DIR" || exit 1
+    tmp_substrate_arm64e="${CHROOT_SUBSTRATE_ARM64E}.new-$$"
+    tmp_substrate_arm64="${CHROOT_SUBSTRATE_ARM64}.new-$$"
+    "$LIPO" "$substrate_source" -thin arm64e \
+        -output "$tmp_substrate_arm64e" || exit 1
+    "$LIPO" "$substrate_source" -thin arm64 \
+        -output "$tmp_substrate_arm64" || {
+            rm -f "$tmp_substrate_arm64e"
+            exit 1
+        }
+    for substrate_slice in "$tmp_substrate_arm64e" "$tmp_substrate_arm64"; do
+        if ! /var/jb/usr/bin/otool -l "$substrate_slice" 2>/dev/null |
+                /var/jb/usr/bin/grep -q LC_VERSION_MIN_MACOSX &&
+           ! /var/jb/usr/bin/otool -l "$substrate_slice" 2>/dev/null |
+                /var/jb/usr/bin/grep -A4 LC_BUILD_VERSION |
+                /var/jb/usr/bin/grep -q 'platform 1'; then
+            /var/jb/usr/bin/python3 "$MACHO_PATCHER" "$substrate_slice" ||
+                exit 1
+        fi
+        chmod 755 "$substrate_slice" || exit 1
+        chown root:wheel "$substrate_slice" 2>/dev/null || true
+        /var/jb/usr/bin/ldid -S -M "$substrate_slice" || exit 1
+        /var/jb/usr/bin/ldid -S -M "$substrate_slice" || exit 1
+    done
+    mv "$tmp_substrate_arm64e" "$CHROOT_SUBSTRATE_ARM64E" || exit 1
+    mv "$tmp_substrate_arm64" "$CHROOT_SUBSTRATE_ARM64" || exit 1
+    [ "$("$LIPO" -archs "$CHROOT_SUBSTRATE_ARM64E" 2>/dev/null)" = arm64e ] &&
+    [ "$("$LIPO" -archs "$CHROOT_SUBSTRATE_ARM64" 2>/dev/null)" = arm64 ] || {
+        echo 'macOS Host install failed: Substrate slices are not thin.' >&2
+        exit 1
+    }
+
     for lib in "$LIBMACHOOK" "$LIBMACHOOK_ARM64"; do
+        # Rootless Theos' on-device stub advertises the outer iOS prefix,
+        # which macOS dyld cannot resolve after chroot.  The installed images
+        # already carry the required rootless @rpaths, so publish the same
+        # framework dependency as the Apple-ld64 build before signing.
+        substrate_dependency='@rpath/CydiaSubstrate.framework/CydiaSubstrate'
+        if [ "$lib" = "$LIBMACHOOK_ARM64" ]; then
+            substrate_dependency='@rpath/CydiaSubstrate.framework/CydiaSubstrate.arm64'
+        fi
+        for old_substrate_dependency in \
+            /var/jb/usr/lib/libsubstrate.dylib \
+            @rpath/CydiaSubstrate.framework/CydiaSubstrate \
+            @rpath/CydiaSubstrate.framework/CydiaSubstrate.arm64; do
+            [ "$old_substrate_dependency" = "$substrate_dependency" ] && continue
+            /var/jb/usr/bin/otool -L "$lib" 2>/dev/null |
+                /var/jb/usr/bin/grep -Fq \
+                "$old_substrate_dependency (compatibility version" || continue
+            /var/jb/usr/bin/install_name_tool -change \
+                "$old_substrate_dependency" "$substrate_dependency" "$lib" ||
+                exit 1
+        done
+        /var/jb/usr/bin/otool -L "$lib" 2>/dev/null |
+            /var/jb/usr/bin/grep -Fq \
+            "$substrate_dependency (compatibility version" || {
+                echo "macOS Host install failed: $lib lacks the chroot-safe Substrate dependency." >&2
+                exit 1
+            }
         # Fresh lipo output needs two signing passes before its page hashes are
         # stable on this ldid build (runtime-confirmed Invalid Page otherwise).
         /var/jb/usr/bin/ldid -S"$ENTITLEMENTS" -M "$lib" || exit 1
@@ -442,6 +519,8 @@ trust_installed_macho \
     "$ROOTFS/System/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate"
 trust_installed_macho \
     /var/jb/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate
+trust_installed_macho "$CHROOT_SUBSTRATE_ARM64E"
+trust_installed_macho "$CHROOT_SUBSTRATE_ARM64"
 trust_installed_macho "$ROOTFS/usr/bin/codesign"
 # A fresh package install publishes new exec hooks before App-driven repair.
 # Start the matching signing daemon through the same bounded exact-name

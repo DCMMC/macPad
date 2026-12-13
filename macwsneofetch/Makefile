@@ -7,6 +7,7 @@ include $(THEOS)/makefiles/common.mk
 TOOL_NAME = macws-neofetch
 
 macws-neofetch_FILES = main.c
+macws-neofetch_USE_MODULES = 0
 macws-neofetch_CFLAGS = -std=c11 -Wall -Wextra -Werror
 macws-neofetch_CODESIGN_FLAGS = -S../layout/usr/macOS/bin/entitlements.plist
 macws-neofetch_INSTALL_PATH = /usr/macOS/bin
