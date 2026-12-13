@@ -8360,6 +8360,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         record.kind != MacWSInputKindKeyUp &&
         record.kind != MacWSInputKindModifierSnapshot &&
         record.kind != MacWSInputKindRelativePointer &&
+        record.kind != MacWSInputKindGameButtons &&
         record.kind != MacWSInputKindPerformPaste &&
         record.kind != MacWSInputKindActivateTarget &&
         record.kind != MacWSInputKindDesktopCommand &&
@@ -8391,6 +8392,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         case MacWSInputKindKeyUp: phase = @"key-up"; break;
         case MacWSInputKindModifierSnapshot: phase = @"modifier-snapshot"; break;
         case MacWSInputKindRelativePointer: phase = @"relative-pointer"; break;
+        case MacWSInputKindGameButtons: phase = @"game-buttons"; break;
         case MacWSInputKindConfigureWindow: phase = @"configure-window"; break;
         case MacWSInputKindActivateTarget: phase = @"activate-target"; break;
         case MacWSInputKindCloseWindow: phase = @"close-window"; break;

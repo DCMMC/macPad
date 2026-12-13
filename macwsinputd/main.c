@@ -27,6 +27,7 @@
 #include <objc/runtime.h>
 
 #include "macws_host_protocol.h"
+#include "macws_game_buttons.h"
 
 typedef uint32_t CGDirectDisplayID;
 typedef uint32_t CGEventType;
@@ -206,6 +207,7 @@ static const char *KindName(MacWSInputKind kind) {
         case MacWSInputKindOpenDocuments: return "open-documents";
         case MacWSInputKindPerformQuit: return "perform-quit";
         case MacWSInputKindRelativePointer: return "relative-pointer";
+        case MacWSInputKindGameButtons: return "game-buttons";
     }
     return "invalid";
 }
@@ -285,6 +287,8 @@ static bool RecordIsValid(const MacWSInputRecord *record) {
         return record->targetPID > 1 && record->sceneID != 0;
     if (record->kind == MacWSInputKindPerformQuit)
         return record->targetPID > 1;
+    if (record->kind == MacWSInputKindGameButtons)
+        return MacWSGameButtonRecordValid(record);
     if (record->kind == MacWSInputKindRelativePointer) {
         return record->targetPID > 1 &&
             MacWSInputWindowIDForScene(record->sceneID) != 0 &&
@@ -1661,7 +1665,8 @@ int main(void) {
         bool systemGestureRecord =
             record.kind == MacWSInputKindSystemGesture;
         bool relativePointerRecord =
-            record.kind == MacWSInputKindRelativePointer;
+            record.kind == MacWSInputKindRelativePointer ||
+            record.kind == MacWSInputKindGameButtons;
         bool gestureRecord = scrollRecord || magnifyRecord || rotateRecord;
         bool nativeKeyboardProxyRecord = IsNativeKeyboardProxyRecord(&record);
         if (nativeKeyboardProxyRecord) {
@@ -2126,19 +2131,21 @@ int main(void) {
             continue;
         }
         if (relativePointerRecord) {
-            // Relative camera motion has no meaningful global-cursor
+            // Exact game input has no meaningful global-cursor
             // fallback. It is accepted only with an exact PID/window and is
             // consumed by that process's AppInput endpoint; interpreting an
             // eventType=0 record as a Quartz mouse event would manufacture an
             // absolute move at the locked anchor.
             sequence++;
             if (GamePointerDiagnosticsEnabled() &&
-                (sequence <= 4 || (sequence % 240) == 0)) {
+                (record.kind == MacWSInputKindGameButtons ||
+                 sequence <= 4 || (sequence % 240) == 0)) {
                 fprintf(stderr,
                     "MACWS-INPUT RELATIVE seq=%llu target=%d window=%d "
-                    "delta=(%.0f,%.0f) sent=%s errno=%d\n",
+                    "kind=%s buttons=%u delta=(%.0f,%.0f) sent=%s errno=%d\n",
                     (unsigned long long)sequence, eventTarget.pid,
-                    eventTarget.windowID, record.pressure, record.altitude,
+                    eventTarget.windowID, KindName((MacWSInputKind)record.kind),
+                    record.buttons, record.pressure, record.altitude,
                     appBridgeSent ? "YES" : "NO", appBridgeError);
                 fflush(stderr);
             }

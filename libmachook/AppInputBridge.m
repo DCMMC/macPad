@@ -36,6 +36,7 @@
 #import "macws_control_protocol.h"
 #import "macws_dock_expose_notify.h"
 #import "macws_host_protocol.h"
+#include "macws_game_buttons.h"
 #import "macws_power_lifecycle.h"
 #import "macws_menu_protocol.h"
 #import "macws_stream_protocol.h"
@@ -802,6 +803,11 @@ static BOOL MacWSAppInputRFBTrackingActive;
 // NSEvent.pressedMouseButtons bit(s) represented by the one atomic gesture
 // currently dispatched through AppKit (left=1, right=2).
 static NSUInteger MacWSAppInputRFBTrackingButtons;
+// Actual held state received on the ABI-10 exact game route. Unlike an
+// atomic desktop gesture it survives sendEvent: and button-free motion.
+static _Atomic(uint32_t) MacWSAppInputGameButtons;
+static uint32_t MacWSAppInputGameButtonsWindow;
+
 // CoreDrag does not consume NSEvents appended to NSApplication's queue.  Its
 // Ventura source-drag loop installs NSCoreDragCGEventInputProc and then waits
 // in CoreDragStartDragging, so only the process's real CGS event stream can
@@ -3482,7 +3488,8 @@ static BOOL MacWSPrepareDirectKeyPostLocked(
 static NSUInteger MacWSAppInputPressedMouseButtons(id self, SEL command) {
     NSUInteger originalButtons = MacWSOriginalPressedMouseButtons
         ? MacWSOriginalPressedMouseButtons(self, command) : 0;
-    NSUInteger buttons = originalButtons;
+    NSUInteger buttons = originalButtons | atomic_load_explicit(
+        &MacWSAppInputGameButtons, memory_order_acquire);
     // RE-confirmed in the macOS 13.4 AppKit actually loaded on the device:
     // NSControlTrackMouse+668 calls +[NSEvent pressedMouseButtons], and
     // +672..720 immediately invokes _controlStopTracking when bit 0 is clear,
@@ -5075,6 +5082,8 @@ static BOOL MacWSInputRecordIsValid(const MacWSInputRecord *record) {
     if (record->kind == MacWSInputKindOpenDocuments)
         return record->sceneID != 0;
     if (record->kind == MacWSInputKindPerformQuit) return YES;
+    if (record->kind == MacWSInputKindGameButtons)
+        return MacWSGameButtonRecordValid(record);
     if (record->kind == MacWSInputKindRelativePointer) {
         return MacWSInputWindowIDForScene(record->sceneID) != 0 &&
             (record->source == MacWSInputSourceIndirectPointer ||
@@ -5589,7 +5598,9 @@ static id MacWSCreateAppRelativePointerEvent(Class eventClass,
                                              CGPoint screenPoint,
                                              CGPoint windowPoint,
                                              CGRect screenFrame,
-                                             NSInteger windowNumber) {
+                                             NSInteger windowNumber,
+                                             uint32_t eventType,
+                                             uint32_t mouseButton) {
     static MacWSCreateMouseCGEvent createMouse;
     static MacWSSetCGEventFlags setFlags;
     static MacWSSetCGEventTimestamp setTimestamp;
@@ -5615,7 +5626,7 @@ static id MacWSCreateAppRelativePointerEvent(Class eventClass,
         screenFrame.origin.y + screenFrame.size.height - screenPoint.y,
     };
     MacWSCGEventRef cgEvent = createMouse(
-        NULL, 5 /* kCGEventMouseMoved */, cgPoint, 0);
+        NULL, eventType, cgPoint, mouseButton);
     if (!cgEvent) return nil;
     setInteger(cgEvent, 4 /* kCGMouseEventDeltaX */,
                (int64_t)llround(record.pressure));
@@ -9317,6 +9328,8 @@ static void MacWSPostInputOnMainThread(MacWSInputRecord record) {
     }
 
     if (record.kind == MacWSInputKindDeactivateApplication) {
+        atomic_store_explicit(&MacWSAppInputGameButtons, 0, memory_order_release);
+        MacWSAppInputGameButtonsWindow = 0;
         BOOL before = ((MacWSMsgBool)objc_msgSend)(
             application, sel_registerName("isActive"));
         SEL deactivateSelector = sel_registerName("deactivate");
@@ -10403,7 +10416,8 @@ static void MacWSPostInputOnMainThread(MacWSInputRecord record) {
         // back to this Scene's requested base window. This preserves Scene
         // isolation between unrelated same-process document windows.
         if (!reusedGestureRoute &&
-            record.kind != MacWSInputKindRelativePointer) {
+            record.kind != MacWSInputKindRelativePointer &&
+            record.kind != MacWSInputKindGameButtons) {
             id hitWindow = MacWSWindowForScreenPoint(application, screenPoint);
             if (hitWindow && hitWindow != requestedBaseWindow) {
                 NSInteger baseLevel = ((MacWSMsgInteger)objc_msgSend)(
@@ -10642,7 +10656,7 @@ static void MacWSPostInputOnMainThread(MacWSInputRecord record) {
         MacWSAppInputPersistentMouseLocationValid = YES;
         id relativeEvent = MacWSCreateAppRelativePointerEvent(
             eventClass, record, window, screenPoint, windowPoint,
-            screenFrame, windowNumber);
+            screenFrame, windowNumber, 5 /* mouseMoved */, 0);
         if (!relativeEvent) {
             fprintf(stderr,
                 "#### APP-INPUT DROP pid=%d reason=relative-event-create "
@@ -10653,7 +10667,9 @@ static void MacWSPostInputOnMainThread(MacWSInputRecord record) {
             return;
         }
         MacWSMarkProcessLocalMouseEvent(relativeEvent);
-        MacWSSendMouseEventWithStateBridge(application, relativeEvent, 0);
+        uint32_t held = MacWSAppInputGameButtonsWindow == (uint32_t)windowNumber
+            ? atomic_load_explicit(&MacWSAppInputGameButtons, memory_order_acquire) : 0;
+        MacWSSendMouseEventWithStateBridge(application, relativeEvent, held);
         if (MacWSGamePointerDiagnosticsEnabled()) {
             static _Atomic uint64_t relativeDispatches;
             uint64_t sequence = atomic_fetch_add_explicit(
@@ -10667,6 +10683,53 @@ static void MacWSPostInputOnMainThread(MacWSInputRecord record) {
                     windowPoint.x, windowPoint.y);
                 fflush(stderr);
             }
+        }
+        return;
+    }
+    if (record.kind == MacWSInputKindGameButtons) {
+        uint32_t previous = atomic_load_explicit(
+            &MacWSAppInputGameButtons, memory_order_acquire);
+        if (previous && MacWSAppInputGameButtonsWindow != (uint32_t)windowNumber) {
+            // A held route must release its original window before another
+            // window can acquire it. Never reinterpret an old Up in a new owner.
+            fprintf(stderr, "#### APP-INPUT GAME-BUTTONS DROP reason=window-owner\n");
+            return;
+        }
+        uint32_t changed = previous ^ record.buttons;
+        id events[2] = {nil, nil};
+        // Create every edge before committing state, so a failed CGEvent/ABI
+        // validation cannot claim the game received a button it never saw.
+        for (unsigned bit = 0; bit < 2; bit++) {
+            uint32_t mask = 1u << bit;
+            if (!(changed & mask)) continue;
+            BOOL down = (record.buttons & mask) != 0;
+            uint32_t type = bit == 0 ? (down ? 1 : 2) : (down ? 3 : 4);
+            MacWSInputRecord edge = record;
+            edge.pressure = 0;
+            edge.altitude = 0;
+            events[bit] = MacWSCreateAppRelativePointerEvent(eventClass, edge,
+                window, screenPoint, windowPoint, screenFrame, windowNumber,
+                type, bit);
+            if (!events[bit]) {
+                fprintf(stderr, "#### APP-INPUT GAME-BUTTONS DROP reason=event-create\n");
+                return;
+            }
+        }
+        MacWSAppInputGameButtonsWindow = (uint32_t)windowNumber;
+        for (unsigned bit = 0; bit < 2; bit++) {
+            uint32_t mask = 1u << bit;
+            if (!(changed & mask)) continue;
+            previous = (previous & ~mask) | (record.buttons & mask);
+            atomic_store_explicit(&MacWSAppInputGameButtons, previous, memory_order_release);
+            MacWSMarkProcessLocalMouseEvent(events[bit]);
+            MacWSSendMouseEventWithStateBridge(application, events[bit], previous);
+        }
+        if (!record.buttons) MacWSAppInputGameButtonsWindow = 0;
+        if (MacWSGamePointerDiagnosticsEnabled()) {
+            fprintf(stderr, "#### APP-INPUT GAME-BUTTONS pid=%d window=%ld "
+                "mask=%u changed=%u sample=%u\n", getpid(), (long)windowNumber,
+                record.buttons, changed, record.sampleSequence);
+            fflush(stderr);
         }
         return;
     }

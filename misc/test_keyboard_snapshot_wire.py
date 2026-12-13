@@ -47,6 +47,7 @@ class KeyboardSnapshotWireTests(unittest.TestCase):
 #include <math.h>
 #include <string.h>
 #include "macws_host_protocol.h"
+#include "macws_game_buttons.h"
 #include "macws_text_input.h"
 ''' + source[start:end] + r'''
 int main(void) {
@@ -87,6 +88,18 @@ int main(void) {
     r.source=MacWSInputSourceIndirectPointer;
     r.flags=MacWSInputFlagGlobalSystemSurface;assert(!RecordIsValid(&r));
     r.flags=0;r.pressure=4097;assert(!RecordIsValid(&r));
+
+    r=(MacWSInputRecord){.magic=MACWS_INPUT_MAGIC,.version=10,
+        .kind=MacWSInputKindGameButtons,.timestamp=1,
+        .sceneID=MacWSInputSceneForWindow(521,0),.x=960,.y=540,
+        .frameWidth=1920,.frameHeight=1080,.targetPID=1234,
+        .source=MacWSInputSourceIndirectPointer,.buttons=1};
+    assert(RecordIsValid(&r));
+    r.version=9;assert(!RecordIsValid(&r));r.version=10;
+    r.buttons=0;assert(RecordIsValid(&r));
+    r.buttons=4;assert(!RecordIsValid(&r));r.buttons=1;
+    r.targetPID=0;assert(!RecordIsValid(&r));r.targetPID=1234;
+    r.flags=MacWSInputFlagGlobalSystemSurface;assert(!RecordIsValid(&r));
 
     // Both actual broker call sites use this one production predicate.
     // Global physical input keeps the session route. Exact-window physical

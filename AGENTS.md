@@ -463,6 +463,29 @@ complete profile. The manifest's deployed binary hash records provenance;
 a different SDK, generated Git revision or signature can change the binary.
 This is not additional device/FPS/match acceptance.
 
+### Held game buttons candidate (2026-12-13)
+
+Input ABI 10 adds exact-window `GameButtons` snapshots (kind 28); the 84-byte
+record and older wire dialects remain unchanged, including ABI 9 relative
+motion. Upgrade Host, broker and the mapped AppInputBridge together. The
+optional CS2 runtime has a separate libmachook image and must be rebuilt with
+the new shared input source/headers while preserving its verified GPU profile.
+An already running game cannot acquire this change from a file replacement.
+
+GCMouse owns real button edges only after confirmed pointer lock. A stationary
+finger long press starts a held primary at 350 ms; an earlier swipe keeps
+camera-only behavior. Pointer/finger contributions are independent. Terminal
+and lifecycle releases use the saved original exact route. Game button edges
+bypass ordinary deferred desktop click tracking and retain held state through
+relative motion. There is no auto-click timer or application allowlist.
+
+704 local tests, both libmachook architectures, arm64 Host/broker and the
+bounded native CGEvent/NSEvent replay passed. Target SSH/ping timed out, so
+physical CS2 continuous-fire acceptance and installed artifacts remain
+pending. Do not describe the candidate as device-accepted until real hold,
+move, release/cancel and visible firing witnesses are recorded. Details:
+`docs/evidence/game-held-buttons-20261213.md`.
+
 ### Non-negotiable agent workflow
 
 For every new device, OS build, app version, feature or regression:

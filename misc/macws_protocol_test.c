@@ -72,7 +72,7 @@ int main(void) {
         0.0, 0.0, 1194.0, 834.0));
     assert(!MacWSLayerCoversLogicalDisplay(
         0.0, 0.0, 1194.0, 417.0, 0.0, 0.0, 1194.0, 834.0));
-    assert(MACWS_INPUT_VERSION == 9u);
+    assert(MACWS_INPUT_VERSION == 10u);
     assert(MACWS_INPUT_DOCUMENT_VERSION == 6u);
     assert(MACWS_INPUT_LEGACY_VERSION == 5u);
     assert(MACWS_STREAM_VERSION == 8u);
@@ -91,6 +91,10 @@ int main(void) {
     assert(MacWSInputKindPerformQuit == 25);
     assert(MacWSInputKindModifierSnapshot == 26);
     assert(MacWSInputKindRelativePointer == 27);
+    assert(MacWSInputKindGameButtons == 28);
+    assert(MacWSInputVersionSupportsKind(9u, MacWSInputKindRelativePointer));
+    assert(!MacWSInputVersionSupportsKind(9u, MacWSInputKindGameButtons));
+    assert(MacWSInputVersionSupportsKind(10u, MacWSInputKindGameButtons));
     assert(MacWSInputVersionSupportsKind(
         MACWS_INPUT_LEGACY_VERSION, MacWSInputKindTouchDown));
     assert(MacWSInputVersionSupportsKind(
@@ -113,7 +117,7 @@ int main(void) {
            MACWS_INPUT_QUIT_VERSION);
     assert(MacWSInputWireVersionForKind(MacWSInputKindModifierSnapshot) == 8u);
     assert(MacWSInputWireVersionForKind(MacWSInputKindRelativePointer) ==
-           MACWS_INPUT_VERSION);
+           MACWS_INPUT_RELATIVE_VERSION);
     assert(!MacWSInputVersionSupportsKind(
         8u, MacWSInputKindRelativePointer));
     assert(MacWSInputVersionSupportsKind(
