@@ -1,0 +1,517 @@
+diff --git a/libmachook/AppInputBridge.m b/libmachook/AppInputBridge.m
+--- a/libmachook/AppInputBridge.m
++++ b/libmachook/AppInputBridge.m
+@@ -38,0 +39 @@
++#include "macws_game_buttons.h"
+@@ -804,0 +806,5 @@
++// Actual held state received on the ABI-10 exact game route. Unlike an
++// atomic desktop gesture it survives sendEvent: and button-free motion.
++static _Atomic(uint32_t) MacWSAppInputGameButtons;
++static uint32_t MacWSAppInputGameButtonsWindow;
++
+@@ -3485 +3491,2 @@
+-    NSUInteger buttons = originalButtons;
++    NSUInteger buttons = originalButtons | atomic_load_explicit(
++        &MacWSAppInputGameButtons, memory_order_acquire);
+@@ -4637,0 +4645 @@
++        case MacWSInputKindGameButtons:
+@@ -5077,0 +5086,2 @@
++    if (record->kind == MacWSInputKindGameButtons)
++        return MacWSGameButtonRecordValid(record);
+@@ -5592 +5602,3 @@
+-                                             NSInteger windowNumber) {
++                                             NSInteger windowNumber,
++                                             uint32_t eventType,
++                                             uint32_t mouseButton) {
+@@ -5593,0 +5606,2 @@
++    static MacWSSetCGEventLocation setLocation;
++    static MacWSGetCGEventLocation getLocation;
+@@ -5600,0 +5615,4 @@
++        setLocation = (MacWSSetCGEventLocation)dlsym(
++            RTLD_DEFAULT, "CGEventSetLocation");
++        getLocation = (MacWSGetCGEventLocation)dlsym(
++            RTLD_DEFAULT, "CGEventGetLocation");
+@@ -5609,0 +5628 @@
++        !setLocation || !getLocation ||
+@@ -5613 +5632 @@
+-    CGPoint cgPoint = {
++    CGPoint cgScreenPoint = {
+@@ -5616,0 +5636,8 @@
++    // Runtime-confirmed on Ventura's hidden SDL3Window: CG location was
++    // (341.5,256), but AppKit's CGS window conversion produced (-1,1025)
++    // instead of local (341.5,768). Initialize in local coordinates without
++    // field 51's CGS lookup, as the exact-window scroll factory does. Attach
++    // the validated NSWindow below, then restore the backing CGEvent's global
++    // coordinates. Do not overwrite NSEvent's point or waive its validation.
++    CGPoint cgPoint = {windowPoint.x,
++        screenFrame.origin.y + screenFrame.size.height - windowPoint.y};
+@@ -5618 +5645 @@
+-        NULL, 5 /* kCGEventMouseMoved */, cgPoint, 0);
++        NULL, eventType, cgPoint, mouseButton);
+@@ -5624,6 +5651,3 @@
+-    setInteger(cgEvent, 51 /* AppKit window number */, windowNumber);
+-    setInteger(cgEvent, 91 /* kCGMouseEventWindowUnderMousePointer */,
+-               windowNumber);
+-    setInteger(cgEvent,
+-               92 /* ...WindowUnderMousePointerThatCanHandleThisEvent */,
+-               windowNumber);
++    setInteger(cgEvent, 51 /* no CGS coordinate conversion */, 0);
++    if (eventType >= 1 && eventType <= 4)
++        setInteger(cgEvent, 1 /* one physical click */, 1);
+@@ -5658,0 +5683,9 @@
++    MacWSCGEventRef backing = (MacWSCGEventRef)((MacWSMsgID)objc_msgSend)(
++        event, sel_registerName("CGEvent"));
++    if (!backing) return nil;
++    setLocation(backing, cgScreenPoint);
++    setInteger(backing, 51, windowNumber);
++    setInteger(backing, 91, windowNumber);
++    setInteger(backing, 92, windowNumber);
++    CGPoint observedCG = getLocation(backing);
++
+@@ -5670,0 +5704,3 @@
++        isfinite(observedCG.x) && isfinite(observedCG.y) &&
++        fabs(observedCG.x - cgScreenPoint.x) <= 0.5 &&
++        fabs(observedCG.y - cgScreenPoint.y) <= 0.5 &&
+@@ -5695,0 +5732 @@
++
+@@ -8748 +8785,4 @@
+-                MacWSRuntimeString("com.The-Fun-Pimps.7-Days-To-Die")];
++                MacWSRuntimeString("com.The-Fun-Pimps.7-Days-To-Die")] ||
++        ([identifier isEqualToString:
++                MacWSRuntimeString("local.cs2metal.macpad")] &&
++         strcmp(getprogname(), "cs2") == 0);
+@@ -9319,0 +9360,2 @@
++        atomic_store_explicit(&MacWSAppInputGameButtons, 0, memory_order_release);
++        MacWSAppInputGameButtonsWindow = 0;
+@@ -10406 +10448,2 @@
+-            record.kind != MacWSInputKindRelativePointer) {
++            record.kind != MacWSInputKindRelativePointer &&
++            record.kind != MacWSInputKindGameButtons) {
+@@ -10645 +10688 @@
+-            screenFrame, windowNumber);
++            screenFrame, windowNumber, 5 /* mouseMoved */, 0);
+@@ -10656 +10699,3 @@
+-        MacWSSendMouseEventWithStateBridge(application, relativeEvent, 0);
++        uint32_t held = MacWSAppInputGameButtonsWindow == (uint32_t)windowNumber
++            ? atomic_load_explicit(&MacWSAppInputGameButtons, memory_order_acquire) : 0;
++        MacWSSendMouseEventWithStateBridge(application, relativeEvent, held);
+@@ -10669,0 +10715,47 @@
++        }
++        return;
++    }
++    if (record.kind == MacWSInputKindGameButtons) {
++        uint32_t previous = atomic_load_explicit(
++            &MacWSAppInputGameButtons, memory_order_acquire);
++        if (previous && MacWSAppInputGameButtonsWindow != (uint32_t)windowNumber) {
++            // A held route must release its original window before another
++            // window can acquire it. Never reinterpret an old Up in a new owner.
++            fprintf(stderr, "#### APP-INPUT GAME-BUTTONS DROP reason=window-owner\n");
++            return;
++        }
++        uint32_t changed = previous ^ record.buttons;
++        id events[2] = {nil, nil};
++        // Create every edge before committing state, so a failed CGEvent/ABI
++        // validation cannot claim the game received a button it never saw.
++        for (unsigned bit = 0; bit < 2; bit++) {
++            uint32_t mask = 1u << bit;
++            if (!(changed & mask)) continue;
++            BOOL down = (record.buttons & mask) != 0;
++            uint32_t type = bit == 0 ? (down ? 1 : 2) : (down ? 3 : 4);
++            MacWSInputRecord edge = record;
++            edge.pressure = 0;
++            edge.altitude = 0;
++            events[bit] = MacWSCreateAppRelativePointerEvent(eventClass, edge,
++                window, screenPoint, windowPoint, screenFrame, windowNumber,
++                type, bit);
++            if (!events[bit]) {
++                fprintf(stderr, "#### APP-INPUT GAME-BUTTONS DROP reason=event-create\n");
++                return;
++            }
++        }
++        MacWSAppInputGameButtonsWindow = (uint32_t)windowNumber;
++        for (unsigned bit = 0; bit < 2; bit++) {
++            uint32_t mask = 1u << bit;
++            if (!(changed & mask)) continue;
++            previous = (previous & ~mask) | (record.buttons & mask);
++            atomic_store_explicit(&MacWSAppInputGameButtons, previous, memory_order_release);
++            MacWSMarkProcessLocalMouseEvent(events[bit]);
++            MacWSSendMouseEventWithStateBridge(application, events[bit], previous);
++        }
++        if (!record.buttons) MacWSAppInputGameButtonsWindow = 0;
++        if (MacWSGamePointerDiagnosticsEnabled()) {
++            fprintf(stderr, "#### APP-INPUT GAME-BUTTONS pid=%d window=%ld "
++                "mask=%u changed=%u sample=%u\n", getpid(), (long)windowNumber,
++                record.buttons, changed, record.sampleSequence);
++            fflush(stderr);
+@@ -12528,0 +12621,8 @@
++        if (count == sizeof(record) && record.kind == MacWSInputKindGameButtons &&
++            MacWSGamePointerDiagnosticsEnabled()) {
++            fprintf(stderr, "#### APP-INPUT GAME-BUTTONS-RX pid=%d window=%u "
++                "mask=%u sample=%u valid=%s\n", getpid(),
++                MacWSInputWindowIDForScene(record.sceneID), record.buttons,
++                record.sampleSequence, MacWSInputRecordIsValid(&record) ? "YES" : "NO");
++            fflush(stderr);
++        }
+@@ -13024,0 +13125,10 @@
++            // This injected arm64e image cannot safely message its own
++            // Objective-C constant strings in a macOS shared-cache process.
++            // Build the diagnostic-only format and substitution strings
++            // through the target runtime, exactly like the production menu
++            // and bundle-identity paths above.
++            NSString *emptyString = MacWSRuntimeString("");
++            NSString *yesString = MacWSRuntimeString("YES");
++            NSString *noString = MacWSRuntimeString("NO");
++            NSString *formatString = MacWSRuntimeString(
++                "id=%ld class=%s title=%@ style=%#lx frame=%.1fx%.1f min=%.1fx%.1f max=%.1fx%.1f resizable=%@ fixed=%@x%@ level=%ld visible=%@ transient=%@ api-min=%.1fx%.1f api-max=%.1fx%.1f content-min=%.1fx%.1f content-max=%.1fx%.1f required-min=%.1fx%.1f required-max=%.1fx%.1f increments=%.1fx%.1f");
+@@ -13044,3 +13154,2 @@
+-            [diagnosticEntries addObject:[NSString stringWithFormat:
+-                @"id=%ld class=%s title=%@ style=%#lx frame=%.1fx%.1f min=%.1fx%.1f max=%.1fx%.1f resizable=%@ fixed=%@x%@ level=%ld visible=%@ transient=%@ api-min=%.1fx%.1f api-max=%.1fx%.1f content-min=%.1fx%.1f content-max=%.1fx%.1f required-min=%.1fx%.1f required-max=%.1fx%.1f increments=%.1fx%.1f",
+-                (long)number, object_getClassName(window), title ?: @"",
++            [diagnosticEntries addObject:[NSString stringWithFormat:formatString,
++                (long)number, object_getClassName(window), title ?: emptyString,
+@@ -13049,5 +13158,7 @@
+-                resizable ? @"YES" : @"NO",
+-                maximum.width <= minimum.width + 0.75 ? @"YES" : @"NO",
+-                maximum.height <= minimum.height + 0.75 ? @"YES" : @"NO",
+-                (long)windowLevel, visible ? @"YES" : @"NO",
+-                transient ? @"YES" : @"NO",
++                resizable ? yesString : noString,
++                maximum.width <= minimum.width + 0.75
++                    ? yesString : noString,
++                maximum.height <= minimum.height + 0.75
++                    ? yesString : noString,
++                (long)windowLevel, visible ? yesString : noString,
++                transient ? yesString : noString,
+@@ -13089 +13200,2 @@
+-                [[diagnosticEntries componentsJoinedByString:@" | "]
++                [[diagnosticEntries componentsJoinedByString:
++                    MacWSRuntimeString(" | ")]
+diff --git a/libmachook/mac_hooks.m b/libmachook/mac_hooks.m
+--- a/libmachook/mac_hooks.m
++++ b/libmachook/mac_hooks.m
+@@ -419,0 +420,13 @@
++        atomic_store_explicit(&cached, value, memory_order_release);
++    }
++    return value != 0;
++}
++
++static bool macws_cs2_trailerless_compute_enabled(void) {
++    static _Atomic int cached = -1;
++    int value = atomic_load_explicit(&cached, memory_order_acquire);
++    if (value < 0) {
++        const char *program = getprogname();
++        const char *setting = getenv("MACWS_CS2_KCMD_CAPTURE_AB");
++        value = program && strcmp(program, "cs2") == 0 &&
++            setting && strcmp(setting, "1") == 0;
+@@ -7468 +7481,4 @@
+-    if (!getenv("MACWS_AGX_CRASH_DIAG")) return;
++    const char *program = getprogname();
++    const BOOL cs2_test = program && strcmp(program, "cs2") == 0 &&
++        access("/tmp/macws_cs2_native_crash_test", F_OK) == 0;
++    if (!getenv("MACWS_AGX_CRASH_DIAG") && !cs2_test) return;
+@@ -19095 +19111 @@
+-#define MACWS_FAST_SUBMIT_COMMAND_CAP MACWS_AGX_KCMD_INSPECT_MAX
++#define MACWS_FAST_SUBMIT_COMMAND_CAP 0x100000u
+@@ -20018,2 +20034,4 @@
+-    if (group_count > 64 ||
+-        (size_t)group_count > (SIZE_MAX - 0x20) / 0x40)
++    // CS2 submit 13020 had two 65-group entries with 385 and 386
++    // resources. Bound the walk by the enclosing list bytes and validate
++    // every group's resource count before translating any command.
++    if ((size_t)group_count > (available - 0x20) / 0x40)
+@@ -20022,2 +20039,0 @@
+-    if (length > available)
+-        return NO;
+@@ -20638 +20654,2 @@
+-            commands, total, macws_agx_opcode_zero_compat_enabled());
++            commands, total, macws_agx_opcode_zero_compat_enabled(),
++            macws_cs2_trailerless_compute_enabled());
+@@ -20922,2 +20939,4 @@
+-    for (uint32_t reverse = count; reverse > 0; reverse--) {
+-        uint32_t i = reverse - 1;
++    size_t copied_through = 0;
++    size_t removed = 0;
++    uint32_t signal_index = 0;
++    for (uint32_t i = 0; i < count; i++) {
+@@ -20961,0 +20981,5 @@
++        // Diagnostic A/B from CS2 submit 863. All independent subtype-1
++        // layout anchors still apply before either zero window is removed.
++        BOOL cs2_kcmd_diagnostic =
++            !strcmp(getprogname(), "cs2") &&
++            getenv("MACWS_CS2_KCMD_CAPTURE_AB") != NULL;
+@@ -20964 +20988 @@
+-            macws_stray_agx_compat_enabled();
++            (macws_stray_agx_compat_enabled() || cs2_kcmd_diagnostic);
+@@ -21012 +21036,6 @@
+-            *(uint32_t *)(record + 0x304) == 0x100 &&
++            (*(uint32_t *)(record + 0x304) == 0x100 ||
++             (cs2_kcmd_diagnostic &&
++              *(uint32_t *)(record + 0x304) == 0x300 &&
++              (*(uint32_t *)(record + 0x308) == 0 ||
++               *(uint32_t *)(record + 0x308) == 1 ||
++               *(uint32_t *)(record + 0x308) == 2))) &&
+@@ -21390 +21419,2 @@
+-                record, span, macws_agx_opcode_zero_compat_enabled());
++                record, span, macws_agx_opcode_zero_compat_enabled(),
++                macws_cs2_trailerless_compute_enabled());
+@@ -21395 +21425,3 @@
+-            !subtype3_resource_compat)
++            !subtype3_resource_compat) {
++            *(uint32_t *)(range + 0x00) = start - (uint32_t)removed;
++            *(uint32_t *)(range + 0x04) = end - (uint32_t)removed;
+@@ -21396,0 +21429 @@
++        }
+@@ -21398,0 +21432,4 @@
++        if (removed && start > copied_through) {
++            memmove(commands + copied_through - removed,
++                    commands + copied_through, start - copied_through);
++        }
+@@ -21400,9 +21437,2 @@
+-            // Delete both macOS-only zero windows from the complete remaining
+-            // storage tail.  Later segments have already been normalized and
+-            // are intentionally shifted together with that tail.
+-            memmove(record + 0x4c0, record + 0x4d0,
+-                    total - ((size_t)start + 0x4d0));
+-            total -= 0x10;
+-            memmove(record + 0x1c0, record + 0x1d0,
+-                    total - ((size_t)start + 0x1d0));
+-            total -= 0x10;
++            memmove(record + 0x4c0, record + 0x4d0, span - 0x4d0);
++            memmove(record + 0x1c0, record + 0x1d0, span - 0x1e0);
+@@ -21413,3 +21443 @@
+-            memmove(record + 0x288, record + 0x298,
+-                    total - ((size_t)start + 0x298));
+-            total -= 0x10;
++            memmove(record + 0x288, record + 0x298, span - 0x298);
+@@ -21434,2 +21462 @@
+-                    total - ((size_t)start + delete_offset + 0x10));
+-            total -= 0x10;
++                    span - delete_offset - 0x10);
+@@ -21449 +21475,0 @@
+-        memset(commands + total, 0, shrink);
+@@ -21451,30 +21477,16 @@
+-
+-        // This segment's end and every later segment's start/end are offsets
+-        // into the same compacted KCMD storage.
+-        *(uint32_t *)(range + 0x04) = end - shrink;
+-        for (uint32_t later = i + 1; later < count; later++) {
+-            unsigned char *later_range =
+-                segment_list + pair_offsets[later];
+-            *(uint32_t *)(later_range + 0x00) -= shrink;
+-            *(uint32_t *)(later_range + 0x04) -= shrink;
+-        }
+-        // Fragmented native IOGPU lists retain signal events between vendor
+-        // records.  A shrink in an earlier vendor record shifts the matching
+-        // signal and every later signal in the shared KCMD storage.  Earlier
+-        // signal ranges have already completed before this record and must
+-        // remain unchanged.
+-        for (uint32_t signal_index = 0;
+-             signal_index < signal_pair_count; signal_index++) {
+-            unsigned char *signal_range =
+-                segment_list + signal_pair_offsets[signal_index];
+-            if (*(uint32_t *)(signal_range + 0x00) >= end) {
+-                *(uint32_t *)(signal_range + 0x00) -= shrink;
+-                *(uint32_t *)(signal_range + 0x04) -= shrink;
+-            }
+-        }
+-        if (wrapper_pair_offset != UINT32_MAX) {
+-            unsigned char *wrapper_range =
+-                segment_list + wrapper_pair_offset;
+-            *(uint32_t *)(wrapper_range + 0x00) -= shrink;
+-            *(uint32_t *)(wrapper_range + 0x04) -= shrink;
+-        }
++        if (removed) memmove(record - removed, record, span - shrink);
++
++        // Vendor and signal ranges were validated in stream order. Publish
++        // each translated range once and copy each intervening byte once.
++        *(uint32_t *)(range + 0x00) = start - (uint32_t)removed;
++        while (signal_index < signal_pair_count) {
++            unsigned char *signal = segment_list + signal_pair_offsets[signal_index];
++            uint32_t signal_start = *(uint32_t *)(signal + 0x00);
++            if (signal_start >= end) break;
++            *(uint32_t *)(signal + 0x00) = signal_start - (uint32_t)removed;
++            *(uint32_t *)(signal + 0x04) -= (uint32_t)removed;
++            signal_index++;
++        }
++        removed += shrink;
++        copied_through = end;
++        *(uint32_t *)(range + 0x04) = end - (uint32_t)removed;
+@@ -21488 +21500 @@
+-                start, end, end - shrink, shrink, total,
++                start, end, end - (uint32_t)removed, shrink, total - removed,
+@@ -21489,0 +21502,18 @@
++    }
++    if (removed) {
++        if (copied_through < total) {
++            memmove(commands + copied_through - removed,
++                    commands + copied_through, total - copied_through);
++        }
++        total -= removed;
++        memset(commands + total, 0, removed);
++        for (; signal_index < signal_pair_count; signal_index++) {
++            unsigned char *signal = segment_list + signal_pair_offsets[signal_index];
++            *(uint32_t *)(signal + 0x00) -= (uint32_t)removed;
++            *(uint32_t *)(signal + 0x04) -= (uint32_t)removed;
++        }
++        if (wrapper_pair_offset != UINT32_MAX) {
++            unsigned char *wrapper = segment_list + wrapper_pair_offset;
++            *(uint32_t *)(wrapper + 0x00) -= (uint32_t)removed;
++            *(uint32_t *)(wrapper + 0x04) -= (uint32_t)removed;
++        }
+@@ -21708,0 +21739,9 @@
++        // Staged CS2 A/B: the matched 0x103 command was 0x85420 bytes
++        // in a 0x100000 allocation. Keep the standard limit for other
++        // producers and retain all existing structure checks.
++        const BOOL inspect_cs2_large =
++            end > start && end - start == 0x100000 &&
++            !strcmp(getprogname(), "cs2") &&
++            getenv("MACWS_CS2_KCMD_CAPTURE_AB") != NULL;
++        const size_t command_inspect_limit = inspect_cs2_large
++            ? 0x100000U : MACWS_AGX_KCMD_INSPECT_MAX;
+@@ -21711 +21750 @@
+-            current - start > MACWS_AGX_KCMD_INSPECT_MAX || end < current) {
++            current - start > command_inspect_limit || end < current) {
+diff --git a/include/macws_game_buttons.h b/include/macws_game_buttons.h
+new file mode 100644
+--- /dev/null
++++ b/include/macws_game_buttons.h
+@@ -0,0 +1,77 @@
++#ifndef MACWS_GAME_BUTTONS_H
++#define MACWS_GAME_BUTTONS_H
++
++#include "macws_host_protocol.h"
++
++// Real state from independent pointer and finger owners. Releasing either
++// owner must not release a button still physically held by the other.
++typedef struct {
++    uint32_t pointer;
++    uint32_t finger;
++} MacWSGameButtonLedger;
++
++static inline uint32_t MacWSGameButtons(const MacWSGameButtonLedger *state) {
++    return state->pointer | state->finger;
++}
++
++static inline uint32_t MacWSGameButtonsUpdate(MacWSGameButtonLedger *state,
++                                             MacWSInputSource source,
++                                             uint32_t buttons) {
++    if (source == MacWSInputSourceIndirectPointer) state->pointer = buttons & 3u;
++    else if (source == MacWSInputSourceFinger) state->finger = buttons & 1u;
++    return MacWSGameButtons(state);
++}
++
++// UIKit's terminal touch phase, rather than a buttonMask snapshot on that
++// event, releases the button owned by the contact. This also preserves the
++// other button when simultaneous pointer contacts end separately.
++typedef struct {
++    uint64_t primaryContact;
++    uint64_t secondaryContact;
++    uint32_t buttons;
++} MacWSGamePointerContacts;
++
++static inline uint32_t MacWSGamePointerBegin(MacWSGamePointerContacts *state,
++                                            uint64_t contact, uint32_t mask) {
++    if (!contact) return state->buttons;
++    mask &= 3u;
++    if (!mask) mask = 1u; // indirect pointer contact without secondary is primary
++    uint32_t added = mask & ~state->buttons;
++    if (added & 1u) {
++        state->primaryContact = contact;
++        state->buttons |= 1u;
++    } else if (added & 2u) {
++        state->secondaryContact = contact;
++        state->buttons |= 2u;
++    }
++    return state->buttons;
++}
++
++static inline uint32_t MacWSGamePointerEnd(MacWSGamePointerContacts *state,
++                                          uint64_t contact) {
++    if (!contact) return state->buttons;
++    if (state->primaryContact == contact) {
++        state->primaryContact = 0;
++        state->buttons &= ~1u;
++    }
++    if (state->secondaryContact == contact) {
++        state->secondaryContact = 0;
++        state->buttons &= ~2u;
++    }
++    return state->buttons;
++}
++
++static inline int MacWSGameButtonRecordValid(const MacWSInputRecord *record) {
++    return record && record->kind == MacWSInputKindGameButtons &&
++        MacWSInputVersionSupportsKind(record->version, record->kind) &&
++        record->targetPID > 1 &&
++        MacWSInputWindowIDForScene(record->sceneID) != 0 &&
++        (record->source == MacWSInputSourceIndirectPointer ||
++         record->source == MacWSInputSourceFinger) &&
++        record->flags == 0 && (record->buttons & ~3u) == 0 &&
++        record->frameWidth > 0 && record->frameHeight > 0 &&
++        record->frameWidth <= 16384 && record->frameHeight <= 16384 &&
++        record->x >= 0 && record->x < record->frameWidth &&
++        record->y >= 0 && record->y < record->frameHeight;
++}
++#endif
+diff --git a/include/macws_agx_compute_abi.h b/include/macws_agx_compute_abi.h
+--- a/include/macws_agx_compute_abi.h
++++ b/include/macws_agx_compute_abi.h
+@@ -22 +22,2 @@
+-        const void *bytes, size_t size, int allow_opcode_zero) {
++        const void *bytes, size_t size, int allow_opcode_zero,
++        int allow_cs2_topologies) {
+@@ -26,3 +27,5 @@
+-    // The M2 CS2Metal trace retained this exact trailerless topology at
+-    // submit 2, which completed with 0x103. The process-scoped control
+-    // admitted it and reached Vulkan presentation with opcode untouched.
++    // M2 CS2 submits 2 and 13749 retained this macOS core with opcode zero
++    // at three observed resource topologies. Keep admission opt-in and
++    // preserve both topology words in the translated command.
++    const uint32_t resources = MacWSAGXRead32(record, 0x120);
++    const uint32_t topology = MacWSAGXRead32(record, 0x128);
+@@ -30,2 +33,4 @@
+-        MacWSAGXRead32(record, 0x120) == 5 &&
+-        MacWSAGXRead32(record, 0x128) == 1;
++        ((resources == 5 && topology == 1) ||
++         (allow_cs2_topologies &&
++          ((resources == 9 && topology == 7) ||
++           (resources == 0 && topology == 0))));
+@@ -49 +54 @@
+-    return MacWSAGXIsTrailerlessComputeWithOpcodeZero(bytes, size, 0);
++    return MacWSAGXIsTrailerlessComputeWithOpcodeZero(bytes, size, 0, 0);
+diff --git a/include/macws_host_protocol.h b/include/macws_host_protocol.h
+--- a/include/macws_host_protocol.h
++++ b/include/macws_host_protocol.h
+@@ -12 +12,2 @@
+-#define MACWS_INPUT_VERSION 9u
++#define MACWS_INPUT_RELATIVE_VERSION 9u
++#define MACWS_INPUT_VERSION 10u
+@@ -239,0 +241,4 @@
++    // Exact-window held button snapshot for Game Camera. buttons is the
++    // complete primary/secondary mask (bits 0/1); zero releases the route.
++    // It is independent of atomic taps and buffered AppKit control tracking.
++    MacWSInputKindGameButtons = 28,
+@@ -243 +248 @@
+-// and ABI 9 pointer-locked relative motion.
++// ABI 9 pointer-locked relative motion, ABI 10 exact held game buttons.
+@@ -251 +256 @@
+-// accepts v7/v8/v9 as well. PerformQuit stays on the v7 wire because older
++// accepts v7/v8/v9/v10 as well. PerformQuit stays on the v7 wire because older
+@@ -258,0 +264 @@
++            version == MACWS_INPUT_RELATIVE_VERSION ||
+@@ -262,0 +269 @@
++            version == MACWS_INPUT_RELATIVE_VERSION ||
+@@ -265,0 +273 @@
++            version == MACWS_INPUT_RELATIVE_VERSION ||
+@@ -266,0 +275,2 @@
++    if (kind == MacWSInputKindGameButtons)
++        return version == MACWS_INPUT_VERSION;
+@@ -268 +278,2 @@
+-        return version == MACWS_INPUT_VERSION;
++        return version == MACWS_INPUT_RELATIVE_VERSION ||
++            version == MACWS_INPUT_VERSION;
+@@ -274,0 +286 @@
++         version == MACWS_INPUT_RELATIVE_VERSION ||
+@@ -285,0 +298,2 @@
++        return MACWS_INPUT_RELATIVE_VERSION;
++    if (kind == MacWSInputKindGameButtons)

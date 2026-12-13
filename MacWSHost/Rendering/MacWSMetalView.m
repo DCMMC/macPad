@@ -428,6 +428,7 @@ static CGPoint MacWSInputPointInPresentationSpace(
     double _gamePointerResidualY;
     uint64_t _gamePointerMotionCount;
     MacWSGameButtonLedger _gameButtons;
+    MacWSGamePointerContacts _gamePointerContacts;
     MacWSInputRecord _gameButtonRoute;
     BOOL _pencilHoverActive;
     UITouch *_pencilTouch;
@@ -2531,10 +2532,12 @@ static CGPoint MacWSInputPointInPresentationSpace(
         [self.statusDelegate metalView:self emittedInput:record];
     }
     _gameButtons = (MacWSGameButtonLedger){0};
+    _gamePointerContacts = (MacWSGamePointerContacts){0};
     _gameButtonRoute = (MacWSInputRecord){0};
 }
 
 - (void)detachGamePointerDevice {
+    _gamePointerContacts = (MacWSGamePointerContacts){0};
     _gamePointerMouse.mouseInput.mouseMovedHandler = nil;
     _gamePointerMouse.mouseInput.leftButton.pressedChangedHandler = nil;
     _gamePointerMouse.mouseInput.rightButton.pressedChangedHandler = nil;
@@ -2556,7 +2559,11 @@ static CGPoint MacWSInputPointInPresentationSpace(
         BOOL shouldCapture = self.inputMode == MacWSHostInputModeGame &&
             self.isGamePointerLockActive && self.isMacWSInputEnabled &&
             [self gamePointerTargetPID:&targetPID windowID:&windowID];
-        GCMouse *mouse = GCMouse.current ?: GCMouse.mice.firstObject;
+        // Do not enter GameController's device queue for inactive/background
+        // scenes. A disconnect notification can be posted while the manager
+        // still owns its device lock (see the 2026-12-13 watchdog report).
+        GCMouse *mouse = shouldCapture
+            ? (GCMouse.current ?: GCMouse.mice.firstObject) : nil;
         if (!shouldCapture || !mouse.mouseInput) {
             if (MacWSGamePointerOwner == self) {
                 [self detachGamePointerDevice];
@@ -2656,7 +2663,15 @@ static CGPoint MacWSInputPointInPresentationSpace(
 
 - (void)gamePointerDeviceChanged:(NSNotification *)notification {
     (void)notification;
-    [self refreshGamePointerDevice];
+    // Runtime-confirmed: the disconnect notification ran on main while the
+    // GameController device queue was removing the same device. Querying
+    // +mice inline waited on that queue and triggered the scene watchdog.
+    // Unwind the manager's notification before querying any device state,
+    // even when this callback already runs on the main thread.
+    __weak MacWSMetalView *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf refreshGamePointerDevice];
+    });
 }
 
 - (BOOL)gamePointerCaptureReady {
@@ -6418,9 +6433,9 @@ static CGPoint MacWSInputPointInPresentationSpace(
     BOOL pointerTouch = touch.type == UITouchTypeIndirectPointer;
     if (pointerTouch && self.inputMode == MacWSHostInputModeGame) {
         if (![self gamePointerCaptureReady]) {
-            uint32_t mask = 0;
-            if (event.buttonMask & UIEventButtonMaskPrimary) mask |= 1u;
-            if (event.buttonMask & UIEventButtonMaskSecondary) mask |= 2u;
+            uint32_t raw = (uint32_t)event.buttonMask & 3u;
+            uint32_t mask = MacWSGamePointerBegin(&_gamePointerContacts,
+                (uint64_t)(uintptr_t)(__bridge void *)touch, raw);
             [self setGameButtons:mask source:MacWSInputSourceIndirectPointer
                       timestamp:touch.timestamp];
         }
@@ -6583,13 +6598,6 @@ static CGPoint MacWSInputPointInPresentationSpace(
     UITouch *touch = touches.anyObject;
     BOOL pointerTouch = touch.type == UITouchTypeIndirectPointer;
     if (pointerTouch && self.inputMode == MacWSHostInputModeGame) {
-        if (![self gamePointerCaptureReady]) {
-            uint32_t mask = 0;
-            if (event.buttonMask & UIEventButtonMaskPrimary) mask |= 1u;
-            if (event.buttonMask & UIEventButtonMaskSecondary) mask |= 2u;
-            [self setGameButtons:mask source:MacWSInputSourceIndirectPointer
-                      timestamp:touch.timestamp];
-        }
         [super touchesMoved:touches withEvent:event];
         return;
     }
@@ -6824,9 +6832,11 @@ static CGPoint MacWSInputPointInPresentationSpace(
     BOOL pointerTouch = touch.type == UITouchTypeIndirectPointer;
     if (pointerTouch && self.inputMode == MacWSHostInputModeGame) {
         if (![self gamePointerCaptureReady]) {
-            uint32_t mask = 0;
-            if (event.buttonMask & UIEventButtonMaskPrimary) mask |= 1u;
-            if (event.buttonMask & UIEventButtonMaskSecondary) mask |= 2u;
+            uint32_t mask = _gamePointerContacts.buttons;
+            for (UITouch *ended in touches) {
+                mask = MacWSGamePointerEnd(&_gamePointerContacts,
+                    (uint64_t)(uintptr_t)(__bridge void *)ended);
+            }
             [self setGameButtons:mask source:MacWSInputSourceIndirectPointer
                       timestamp:touch.timestamp];
         }
@@ -7075,9 +7085,16 @@ static CGPoint MacWSInputPointInPresentationSpace(
                 clickPoint = CGPointMake([self currentFrameWidth] * 0.5,
                                          [self currentFrameHeight] * 0.5);
             }
-            [self emitKind:kind framePoint:clickPoint pressure:0
-                  contactID:(uint32_t)_trackpadTouch.hash
-                   timestamp:touch.timestamp];
+            if (self.inputMode == MacWSHostInputModeGame) {
+                [self setGameButtons:1 source:MacWSInputSourceFinger
+                          timestamp:_trackpadBeganAt];
+                [self setGameButtons:0 source:MacWSInputSourceFinger
+                          timestamp:touch.timestamp];
+            } else {
+                [self emitKind:kind framePoint:clickPoint pressure:0
+                      contactID:(uint32_t)_trackpadTouch.hash
+                       timestamp:touch.timestamp];
+            }
         }
         _trackpadTouch = nil;
         _trackpadButtonDown = NO;
@@ -7093,7 +7110,11 @@ static CGPoint MacWSInputPointInPresentationSpace(
     BOOL pointerTouch = touch.type == UITouchTypeIndirectPointer;
     if (pointerTouch && self.inputMode == MacWSHostInputModeGame) {
         if (![self gamePointerCaptureReady]) {
-            uint32_t mask = 0;
+            uint32_t mask = _gamePointerContacts.buttons;
+            for (UITouch *ended in touches) {
+                mask = MacWSGamePointerEnd(&_gamePointerContacts,
+                    (uint64_t)(uintptr_t)(__bridge void *)ended);
+            }
             [self setGameButtons:mask source:MacWSInputSourceIndirectPointer
                       timestamp:touch.timestamp];
         }

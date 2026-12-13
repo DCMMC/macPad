@@ -4642,6 +4642,7 @@ static NSUInteger MacWSNSEventType(MacWSInputKind kind) {
         case MacWSInputKindOpenDocuments:
         case MacWSInputKindPerformQuit:
         case MacWSInputKindRelativePointer:
+        case MacWSInputKindGameButtons:
         case MacWSInputKindConfigureWindow:
         case MacWSInputKindCloseWindow:
         case MacWSInputKindCreateInitialWindow:
@@ -5602,6 +5603,8 @@ static id MacWSCreateAppRelativePointerEvent(Class eventClass,
                                              uint32_t eventType,
                                              uint32_t mouseButton) {
     static MacWSCreateMouseCGEvent createMouse;
+    static MacWSSetCGEventLocation setLocation;
+    static MacWSGetCGEventLocation getLocation;
     static MacWSSetCGEventFlags setFlags;
     static MacWSSetCGEventTimestamp setTimestamp;
     static MacWSSetCGEventIntegerField setInteger;
@@ -5609,6 +5612,10 @@ static id MacWSCreateAppRelativePointerEvent(Class eventClass,
     dispatch_once(&onceToken, ^{
         createMouse = (MacWSCreateMouseCGEvent)dlsym(
             RTLD_DEFAULT, "CGEventCreateMouseEvent");
+        setLocation = (MacWSSetCGEventLocation)dlsym(
+            RTLD_DEFAULT, "CGEventSetLocation");
+        getLocation = (MacWSGetCGEventLocation)dlsym(
+            RTLD_DEFAULT, "CGEventGetLocation");
         setFlags = (MacWSSetCGEventFlags)dlsym(
             RTLD_DEFAULT, "CGEventSetFlags");
         setTimestamp = (MacWSSetCGEventTimestamp)dlsym(
@@ -5618,13 +5625,22 @@ static id MacWSCreateAppRelativePointerEvent(Class eventClass,
     });
     SEL eventWithCGEvent = sel_registerName("eventWithCGEvent:");
     if (!eventClass || !window || windowNumber <= 0 || !createMouse ||
+        !setLocation || !getLocation ||
         !setInteger || !class_respondsToSelector(
             object_getClass(eventClass), eventWithCGEvent)) return nil;
 
-    CGPoint cgPoint = {
+    CGPoint cgScreenPoint = {
         screenPoint.x,
         screenFrame.origin.y + screenFrame.size.height - screenPoint.y,
     };
+    // Runtime-confirmed on Ventura's hidden SDL3Window: CG location was
+    // (341.5,256), but AppKit's CGS window conversion produced (-1,1025)
+    // instead of local (341.5,768). Initialize in local coordinates without
+    // field 51's CGS lookup, as the exact-window scroll factory does. Attach
+    // the validated NSWindow below, then restore the backing CGEvent's global
+    // coordinates. Do not overwrite NSEvent's point or waive its validation.
+    CGPoint cgPoint = {windowPoint.x,
+        screenFrame.origin.y + screenFrame.size.height - windowPoint.y};
     MacWSCGEventRef cgEvent = createMouse(
         NULL, eventType, cgPoint, mouseButton);
     if (!cgEvent) return nil;
@@ -5632,12 +5648,9 @@ static id MacWSCreateAppRelativePointerEvent(Class eventClass,
                (int64_t)llround(record.pressure));
     setInteger(cgEvent, 5 /* kCGMouseEventDeltaY */,
                (int64_t)llround(record.altitude));
-    setInteger(cgEvent, 51 /* AppKit window number */, windowNumber);
-    setInteger(cgEvent, 91 /* kCGMouseEventWindowUnderMousePointer */,
-               windowNumber);
-    setInteger(cgEvent,
-               92 /* ...WindowUnderMousePointerThatCanHandleThisEvent */,
-               windowNumber);
+    setInteger(cgEvent, 51 /* no CGS coordinate conversion */, 0);
+    if (eventType >= 1 && eventType <= 4)
+        setInteger(cgEvent, 1 /* one physical click */, 1);
     if (setFlags) setFlags(cgEvent,
         MacWSInputModifiersForScene(record.sceneID));
     if (setTimestamp && record.timestamp > 0.0)
@@ -5667,6 +5680,15 @@ static id MacWSCreateAppRelativePointerEvent(Class eventClass,
     memcpy((uint8_t *)(void *)event + windowNumberOffset,
            &windowNumber, sizeof(windowNumber));
 
+    MacWSCGEventRef backing = (MacWSCGEventRef)((MacWSMsgID)objc_msgSend)(
+        event, sel_registerName("CGEvent"));
+    if (!backing) return nil;
+    setLocation(backing, cgScreenPoint);
+    setInteger(backing, 51, windowNumber);
+    setInteger(backing, 91, windowNumber);
+    setInteger(backing, 92, windowNumber);
+    CGPoint observedCG = getLocation(backing);
+
     id observedWindow = ((MacWSMsgID)objc_msgSend)(
         event, sel_registerName("window"));
     NSInteger observedWindowNumber = ((MacWSMsgInteger)objc_msgSend)(
@@ -5679,6 +5701,9 @@ static id MacWSCreateAppRelativePointerEvent(Class eventClass,
         event, sel_registerName("deltaY"));
     BOOL equivalent = observedWindow == window &&
         observedWindowNumber == windowNumber &&
+        isfinite(observedCG.x) && isfinite(observedCG.y) &&
+        fabs(observedCG.x - cgScreenPoint.x) <= 0.5 &&
+        fabs(observedCG.y - cgScreenPoint.y) <= 0.5 &&
         isfinite(observedPoint.x) && isfinite(observedPoint.y) &&
         fabs(observedPoint.x - windowPoint.x) <= 2.0 &&
         fabs(observedPoint.y - windowPoint.y) <= 2.0 &&
@@ -5704,6 +5729,7 @@ static id MacWSCreateAppRelativePointerEvent(Class eventClass,
     }
     return equivalent ? event : nil;
 }
+
 
 // System pointer owner for the native Host. A process-local NSEvent reaches
 // ordinary NSViews but never enters HIToolbox's Carbon menu chain. Runtime A/B
@@ -8756,7 +8782,10 @@ static BOOL MacWSMainBundleUsesFullscreenCanvasPresentation(void) {
     return [identifier isEqualToString:
                 MacWSRuntimeString("com.annapurnainteractive.Stray")] ||
         [identifier isEqualToString:
-                MacWSRuntimeString("com.The-Fun-Pimps.7-Days-To-Die")];
+                MacWSRuntimeString("com.The-Fun-Pimps.7-Days-To-Die")] ||
+        ([identifier isEqualToString:
+                MacWSRuntimeString("local.cs2metal.macpad")] &&
+         strcmp(getprogname(), "cs2") == 0);
 }
 
 static NSSet *MacWSVisibleWindowNumberSnapshot(id application) {
@@ -12587,6 +12616,14 @@ static void *MacWSAppInputThread(void *unused) {
                     "flags=%#x contact=%u\n",
                     getpid(), count, record.kind, record.targetPID,
                     record.flags, record.contactID);
+            fflush(stderr);
+        }
+        if (count == sizeof(record) && record.kind == MacWSInputKindGameButtons &&
+            MacWSGamePointerDiagnosticsEnabled()) {
+            fprintf(stderr, "#### APP-INPUT GAME-BUTTONS-RX pid=%d window=%u "
+                "mask=%u sample=%u valid=%s\n", getpid(),
+                MacWSInputWindowIDForScene(record.sceneID), record.buttons,
+                record.sampleSequence, MacWSInputRecordIsValid(&record) ? "YES" : "NO");
             fflush(stderr);
         }
         if (count != sizeof(record) || !MacWSInputRecordIsValid(&record)) {

@@ -16,6 +16,25 @@ class GameButtonStateTests(unittest.TestCase):
 #include <math.h>
 #include "macws_game_buttons.h"
 int main(void) {
+    MacWSGamePointerContacts contacts = {0};
+    unsigned presses=0,releases=0;
+    for (unsigned i=0;i<120;i++) {
+        uint64_t id=100+i;
+        assert(MacWSGamePointerBegin(&contacts,id,1)==1);presses++;
+        // A terminal UIKit event can still name Primary in buttonMask;
+        // its ended contact is authoritative, not that event snapshot.
+        assert(MacWSGamePointerEnd(&contacts,id)==0);releases++;
+    }
+    assert(presses==120 && releases==120);
+    assert(MacWSGamePointerBegin(&contacts,1,1)==1);
+    assert(MacWSGamePointerBegin(&contacts,2,3)==3);
+    assert(MacWSGamePointerEnd(&contacts,1)==2);
+    assert(MacWSGamePointerEnd(&contacts,999)==2);
+    assert(MacWSGamePointerEnd(&contacts,2)==0);
+    assert(MacWSGamePointerBegin(&contacts,3,0)==1);
+    assert(MacWSGamePointerEnd(&contacts,3)==0);
+    assert(MacWSGamePointerBegin(&contacts,4,3)==1);
+    assert(MacWSGamePointerEnd(&contacts,4)==0);
     MacWSGameButtonLedger ledger = {0};
     assert(MacWSGameButtonsUpdate(&ledger, MacWSInputSourceIndirectPointer, 1) == 1);
     for (unsigned i = 0; i < 10000; i++) assert(MacWSGameButtons(&ledger) == 1);

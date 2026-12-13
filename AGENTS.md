@@ -379,6 +379,43 @@ Application-specific memory:
   that to a new version or to unrecorded apps such as Edge/Asobi without a
   fresh visible-output and interaction witness.
 
+### Rapid game clicks and pointer disconnect follow-up (2026-12-14)
+
+- The user clarified that rapid repeated single clicks are failing; do not
+  reinterpret that report as holding an automatic weapon. Runtime on the M2
+  received every GameButtons snapshot but rejected each Down at event-create:
+  requested local `(341.5,768)` became `(0,1024)`. An explicit CG location
+  A/B preserved the correct CG point `(341.5,256)` yet AppKit produced
+  `(-1,1025)`. The socket and FIFO were advancing. Fix the CG-to-AppKit
+  construction invariant, not delivery by adding repeats or weakening checks.
+- Process-local game events initialize with local coordinates without the
+  field-51 CGS conversion, attach the validated exact NSWindow, and restore
+  the backing CGEvent's global coordinates/target fields. Validate both
+  coordinate representations, raw deltas and real button identity. The public
+  NSEvent mouse factory alone was rejected: native RightMouseDown carried
+  buttonNumber 0, even when its CGEvent was later changed to button 1.
+  Installed M2 endpoint acceptance: 12 pointer-source clicks at 8 Hz plus
+  12 finger-source clicks at 20 Hz produced all 48 ordered edges, with no
+  event-create drops; redundant releases added no edges. This does not count
+  weapon shots or accept physical Magic Keyboard/touchscreen hardware. Both
+  library slices build, and native ordered/offscreen CGEvent replays pass;
+  this turn did not physically retest the M1.
+- Preserve the optional CS2 fullscreen-canvas identity during input upgrades.
+  Losing it made Host fail to select the game window. Its complete optional
+  hook source is in `ports/cs2/libmachook/`, with a pinned base and all five
+  source hashes. Upgrade Host, broker and optional hook as a verified set;
+  never assume updating the ordinary libmachook also updates CS2.
+- `MacWSHost-2026-12-13-223214.ips` confirms the separate 0x8BADF00D watchdog:
+  a mouse-disconnect observer called `+[GCMouse mice]` inline while the device
+  removal queue waited on main. Always unwind that notification before device
+  enumeration; inactive Scenes do not query mice. The native queue-cycle
+  replay proves this invariant; physical disconnect acceptance is separate.
+- An old-hook diagnostic run still hit GPU `InnocentVictim` and device loss.
+  This input/watchdog change does not establish whole-match GPU stability.
+  Do not infer a futex deadlock from sampled waits alone. See
+  `docs/evidence/game-rapid-clicks-and-mouse-watchdog-20261214.md` for verbatim
+  traces, rejected alternatives, tests, artifacts and acceptance limits.
+
 ### iPadOS 16.5.1 porting facts retained from the 2026-10-06 run
 
 - The iPad14,3 / 20F75 compiler service is exact UUID
