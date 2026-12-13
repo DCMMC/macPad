@@ -180,3 +180,29 @@ This accepts the repaired application event-construction/delivery boundary.
 It does not measure weapon ammo, physical Magic Keyboard taps, touchscreen
 hardware or whole-match stability. Those must not be inferred from these
 counts. The independent GPU failure above remains open.
+
+## Normal launcher and cleanup
+
+After removing the diagnostic job, the ordinary Control Center shortcut
+launched PID 72897. Its actual process environment contained neither
+`MACWS_APP_INPUT_DIAGNOSTICS` nor `CS2METAL_FUTEX_TRACE`; all five installed
+Host/broker/hook/driver paths still matched the hashes above. The temporary
+job files were removed. Host's normal startup witnesses were:
+
+```text
+1797193093.096 cs2-launch-profile pid=72897 size=1280x800 audio=macpad job=UIKitApplication:com.macwsguide.cs2-offline
+1797193152.500 launch-auto-window activated-fullscreen app=cs2 pid=72897 window=89 group=89
+```
+
+The native screenshot showed the normal CS2 main menu; JPEG SHA-256
+`37c38b0725477536cec028694c9e41a09de9117a3aa0b7c3464c2f59f54edf69`.
+The personal Steam profile pixels are not committed. This was a warm-Steam
+startup and does not resolve the separately documented Steam-cold limitation.
+
+Cleanup stopped only this trial's game, Steam instance and inventoried CEF
+children. The preexisting Terminal and preexisting pointer-diagnostic marker
+were preserved. No finite sampler was left resident. Final thermal witness:
+
+```text
+thermal-state=nominal raw=0 low-power=no battery-temp-centic=2850 virtual-temp-centic=2850 effective-temp-centic=2850 uptime=107421.506
+```
