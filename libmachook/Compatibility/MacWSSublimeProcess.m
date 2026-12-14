@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <mach-o/loader.h>
+#include <mach-o/getsect.h>
 #include <mach-o/nlist.h>
 #include <spawn.h>
 
@@ -26,6 +27,23 @@
 // exact, UUID-checked exec_process fork call site. This creates the plugin
 // host as a fresh task, so no incompatible Network/XPC state is inherited; it
 // does not suppress the plugin host or report a failed launch as successful.
+
+// Only the actual main executable in a top-level application directory.
+// Preserve the proven /Applications path and allow a relocated copy of the
+// exact same build. The basename, UUID and call instruction must all match.
+static bool MacWSSublimeMainPath(const char *path) {
+    static const char original[] = "/Applications/Sublime Text.app/Contents/MacOS/sublime_text";
+    static const char prefix[] = "/Users/mobile/Applications/";
+    static const char suffix[] = ".app/Contents/MacOS/sublime_text";
+    if (!path) return false;
+    if (!strcmp(path, original)) return true;
+    if (strncmp(path, prefix, sizeof(prefix) - 1)) return false;
+    const char *name = path + sizeof(prefix) - 1;
+    const char *slash = strchr(name, '/');
+    return name[0] != '.' && slash && slash - name > 4 && !strcmp(slash - 4, suffix);
+}
+
+static const struct mach_header *sublimeMainImage;
 
 static bool MacWSSublimeHeaderHasUUID(const struct mach_header_64 *header,
                                       const uint8_t expected[16]) {
@@ -50,8 +68,8 @@ __attribute__((used, noinline)) static pid_t MacWSSublimeSpawnFromExecProcess(
     Dl_info caller = {0};
     if (!returnAddress || !dladdr(returnAddress, &caller) ||
         !caller.dli_fname || !caller.dli_fbase ||
-        strcmp(caller.dli_fname,
-               "/Applications/Sublime Text.app/Contents/MacOS/sublime_text") ||
+        !MacWSSublimeMainPath(caller.dli_fname) ||
+        caller.dli_fbase != sublimeMainImage ||
         (uintptr_t)returnAddress - (uintptr_t)caller.dli_fbase != 0x26d3bc) {
         return fork();
     }
@@ -126,9 +144,21 @@ static void MacWSRebindSublimeForkImport(const struct mach_header *header,
 
     Dl_info image = {0};
     if (!dladdr(header, &image) || !image.dli_fname ||
-        strcmp(image.dli_fname,
-               "/Applications/Sublime Text.app/Contents/MacOS/sublime_text"))
+        !MacWSSublimeMainPath(image.dli_fname) ||
+        header64->filetype != MH_EXECUTE || image.dli_fbase != header) return;
+    // On this host dyld index zero was not the executable. Match the path
+    // returned by the process and retain the identity for the caller check.
+    char executable[PATH_MAX];
+    uint32_t size = sizeof(executable);
+    if (_NSGetExecutablePath(executable, &size) || strcmp(executable, image.dli_fname))
         return;
+    // RE-confirmed for the UUID above at +0x26d3b8: BL _fork stub +0x4a6320.
+    const uint32_t expectedCall = 0x94000000u | ((0x4a6320u - 0x26d3b8u) / 4u);
+    const uint32_t *call = (const uint32_t *)((const uint8_t *)header + 0x26d3b8);
+    unsigned long textSize = 0;
+    const uint8_t *text = getsectiondata(header64, "__TEXT", "__text", &textSize);
+    if (!text || textSize < 4 || (uintptr_t)call < (uintptr_t)text ||
+        (uintptr_t)call - (uintptr_t)text > textSize - 4 || *call != expectedCall) return;
 
     const struct segment_command_64 *linkedit = NULL;
     const struct symtab_command *symbols = NULL;
@@ -193,6 +223,7 @@ static void MacWSRebindSublimeForkImport(const struct mach_header *header,
                 if (!name || strcmp(name, "_fork")) continue;
                 uintptr_t replacement =
                     (uintptr_t)MacWSSublimeForkGateway;
+                sublimeMainImage = header;
                 __atomic_store_n(&pointers[pointerIndex], replacement,
                                  __ATOMIC_RELEASE);
                 fprintf(stderr,
@@ -216,7 +247,5 @@ static void MacWSInstallSublimeProcessCompatibility(void) {
     const char *program = getprogname();
     if (!program || strcmp(program, "sublime_text")) return;
     _dyld_register_func_for_add_image(MacWSRebindSublimeForkImport);
-    for (uint32_t index = 0; index < _dyld_image_count(); index++)
-        MacWSRebindSublimeForkImport(_dyld_get_image_header(index),
-                                     _dyld_get_image_vmaddr_slide(index));
+
 }

@@ -141,6 +141,9 @@ enum {
     // focused window carrying it, and must revoke automatic game-camera mode
     // when the producer releases or stops consuming the relative route.
     MacWSStreamWindowRelativePointerRequested = 1u << 12,
+    // AppKit metrics only. An on-screen panel can require first-run input
+    // in the full desktop, but can never authorize a standalone Host Scene.
+    MacWSWindowMetricsWorkspacePanel = 1u << 13,
 };
 
 typedef uint32_t MacWSStreamFrameFlags;

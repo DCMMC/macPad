@@ -26,6 +26,7 @@ class AppLaunchAdmission(unittest.TestCase):
                     {'CFBundleIdentifier': identifier}))
             program = '''
 #import <Foundation/Foundation.h>
+#import "macws_app_bundle.h"
 #include <assert.h>
 static const char *kRootFS;
 #define HostLog(...) ((void)0)
@@ -41,7 +42,7 @@ int main(int argc, char **argv) { @autoreleasepool {
 '''
             binary = root / 'profile'
             subprocess.run(['clang', '-x', 'objective-c', '-', '-fobjc-arc',
-                            '-framework', 'Foundation', '-o', str(binary)],
+                            '-framework', 'Foundation', '-I', str(ROOT/'include'), '-o', str(binary)],
                            input=program, text=True, capture_output=True, check=True)
             subprocess.run([str(binary), folder], check=True)
 
@@ -63,7 +64,10 @@ typedef bool BOOL;
 static double now, window_at, endpoint_at, exit_at, sent_at;
 static int requests;
 static CFAbsoluteTime CFAbsoluteTimeGetCurrent(void) { return now; }
-static BOOL WaitForWindowMetrics(pid_t pid, NSTimeInterval duration, int *status) {
+#define MacWSStreamWindowVisible 1
+static BOOL WaitForWindowMetricsFlagsAfterGeneration(pid_t pid, NSTimeInterval duration,
+    int flags, int generation, int *status, BOOL *panel) {
+    assert(flags == 1 && !generation && !panel);
     assert(duration >= 0 && pid == 42);
     if (now >= window_at) return true;
     if (now >= exit_at) { *status = 0; return false; }
@@ -71,7 +75,8 @@ static BOOL WaitForWindowMetrics(pid_t pid, NSTimeInterval duration, int *status
     return false;
 }
 static BOOL IsSocket(const char *path) { return now >= endpoint_at; }
-static BOOL RequestApplicationReopen(pid_t pid, NSTimeInterval remaining) {
+static BOOL ReopenForPresentation(pid_t pid, NSTimeInterval remaining, BOOL *panel, int *out) {
+    assert(!panel && out);
     assert(pid == 42 && remaining > 0);
     requests++; sent_at = now;
     return true;
@@ -85,16 +90,16 @@ static void reset(void) {
 int main(void) {
     int status = -1;
     reset(); endpoint_at = 0.4;
-    assert(WaitForInitialApplicationWindow(42, 30, &status));
+    assert(WaitForInitialApplicationWindow(42, 30, &status, NULL));
     assert(requests == 1 && sent_at < 0.51); /* not the old three-second grace */
     reset(); window_at = 0; endpoint_at = 0;
-    assert(WaitForInitialApplicationWindow(42, 30, &status));
+    assert(WaitForInitialApplicationWindow(42, 30, &status, NULL));
     assert(requests == 0); /* existing real window wins, no duplicate reopen */
     reset(); exit_at = 0.1;
-    assert(!WaitForInitialApplicationWindow(42, 30, &status));
+    assert(!WaitForInitialApplicationWindow(42, 30, &status, NULL));
     assert(requests == 0 && now < 0.2);
     reset(); status = -1;
-    assert(!WaitForInitialApplicationWindow(42, 0.25, &status));
+    assert(!WaitForInitialApplicationWindow(42, 0.25, &status, NULL));
     assert(requests == 0 && now < 0.31);
     return 0;
 }
@@ -105,6 +110,130 @@ int main(void) {
                            input=prefix + FUNCTION + suffix, text=True,
                            capture_output=True, check=True)
             subprocess.run([str(binary)], capture_output=True, check=True)
+
+    @unittest.skipUnless(shutil.which('clang'), 'Apple Foundation required')
+    def test_workspace_panel_admission_and_reopen_generation(self):
+        # Run the actual metrics poller and reopen transport over private files
+        # and a Unix socket. Only the chroot path becomes the fixture cwd.
+        def definition(signature):
+            start = SOURCE.rindex('static ' + signature + '(')
+            return SOURCE[start:SOURCE.index('\n}', start) + 2]
+
+        helpers = '\n'.join(definition(name) for name in (
+            'uint64_t ReadWindowMetricsGeneration',
+            'BOOL WaitForWindowMetricsFlagsAfterGeneration',
+            'BOOL WaitForWindowMetricsFlags', 'BOOL WaitForWindowMetrics',
+            'BOOL WaitForAppInputEndpoint', 'BOOL SendAppInputRecord',
+            'BOOL ReopenForPresentation', 'BOOL RequestApplicationReopen',
+            'BOOL IsSocket', 'BOOL WaitForInitialApplicationWindow',
+        )).replace('/var/mnt/rootfs/private/tmp/', './')
+        self.assertNotIn('/var/mnt/rootfs/', helpers)
+        launch = SOURCE.split('static BOOL LaunchRootExecutable(', 1)[1]
+        policy = launch.split('BOOL *workspacePanel) {', 1)[1].split('NSString *hostPath =', 1)[0]
+        program = r'''
+#import <Foundation/Foundation.h>
+#include <assert.h>
+#include <stdatomic.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include "macws_app_bundle.h"
+#include "macws_host_protocol.h"
+#include "macws_stream_protocol.h"
+#define HostLog(...) ((void)0)
+''' + helpers + r'''
+static BOOL admit(NSString *rootPath, BOOL *workspacePanel) {
+''' + policy + r'''
+    int status = -1;
+    return WaitForInitialApplicationWindow(getpid(), 0.25, &status, workspacePanel);
+}
+
+static char path[PATH_MAX];
+static void publish(uint64_t generation, uint32_t windowID, uint32_t first, uint32_t second) {
+    MacWSWindowMetricsHeader header = {
+        .magic = MACWS_WINDOW_METRICS_MAGIC, .version = MACWS_WINDOW_METRICS_VERSION,
+        .size = sizeof(header), .entrySize = sizeof(MacWSWindowMetricsEntry),
+        .entryCount = second ? 2u : 1u, .generation = generation,
+    };
+    MacWSWindowMetricsEntry entries[] = {
+        {.windowID = windowID, .flags = first}, {.windowID = 43, .flags = second},
+    };
+    FILE *out = fopen("next.bin", "wb");
+    assert(out && fwrite(&header, sizeof(header), 1, out) == 1);
+    assert(fwrite(entries, sizeof(entries[0]), header.entryCount, out) == header.entryCount);
+    assert(fclose(out) == 0 && rename("next.bin", path) == 0);
+}
+
+int main(void) { @autoreleasepool {
+    pid_t pid = getpid();
+    snprintf(path, sizeof(path), "macws_window_metrics.%d.bin", pid);
+    const uint32_t panel = MacWSWindowMetricsWorkspacePanel;
+    const uint32_t visible = MacWSStreamWindowVisible;
+    const uint32_t transient = MacWSStreamWindowTransient;
+    NSString *app = @MACWS_USER_APP_ROOT "Example.app/Contents/MacOS/Example";
+    BOOL fallback = NO;
+    int status = -1;
+    publish(7, 42, panel, 0);
+    assert(ReadWindowMetricsGeneration(pid) == 7);
+    assert(admit(app, &fallback) && fallback);
+    assert(!admit(@"/Applications/Example.app/Contents/MacOS/Example", &fallback));
+    assert(!WaitForWindowMetrics(pid, 0.05, &status));
+    assert(!WaitForWindowMetricsFlagsAfterGeneration(pid, 0.05,
+        visible | MacWSStreamWindowResizable, 0, &status, &fallback) && !fallback);
+    assert(!WaitForWindowMetricsFlagsAfterGeneration(pid, 0.05, visible, 7, &status, &fallback));
+    assert(WaitForWindowMetricsFlagsAfterGeneration(pid, 0.05, visible, 6, &status, &fallback)
+           && fallback);
+    publish(8, 42, panel, visible);
+    assert(admit(app, &fallback) && !fallback);
+    publish(8, 42, visible, panel);
+    assert(admit(app, &fallback) && !fallback);
+    publish(8, 42, panel | transient, 0);
+    assert(!admit(app, &fallback) && !fallback);
+    publish(8, 42, visible | transient, 0);
+    assert(!admit(app, &fallback) && !fallback);
+    publish(8, 42, panel | visible, 0);
+    assert(admit(app, &fallback) && fallback);
+    publish(8, 42, panel, visible | transient);
+    assert(admit(app, &fallback) && fallback);
+    publish(8, 0, panel, 0);
+    assert(!admit(app, &fallback) && !fallback);
+    publish(8, 0, visible, 0);
+    assert(!admit(app, &fallback) && !fallback);
+    publish(0, 42, panel, 0);
+    assert(!ReadWindowMetricsGeneration(pid));
+    assert(!admit(app, &fallback) && !fallback);
+
+    // Reopening must cause a newer publication. Receiving the request or
+    // replaying an old generation is insufficient to report a window.
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    snprintf(address.sun_path, sizeof(address.sun_path), "macws_app_input.%d.sock", pid);
+    int sock = socket(AF_UNIX, SOCK_DGRAM, 0);
+    assert(sock >= 0 && bind(sock, (struct sockaddr *)&address, sizeof(address)) == 0);
+    publish(9, 42, visible, 0);
+    assert(!RequestApplicationReopen(pid, 0.05));
+    MacWSInputRecord record;
+    assert(recv(sock, &record, sizeof(record), MSG_DONTWAIT) == sizeof(record));
+    assert(record.targetPID == pid && record.kind == MacWSInputKindReopenApplication);
+    dispatch_group_t group = dispatch_group_create();
+    dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        MacWSInputRecord event;
+        assert(recv(sock, &event, sizeof(event), 0) == sizeof(event));
+        assert(event.targetPID == pid && event.kind == MacWSInputKindReopenApplication);
+        publish(10, 42, panel, 0);
+    });
+    assert(ReopenForPresentation(pid, 2, &fallback, &status) && fallback && status == -1);
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    assert(ReadWindowMetricsGeneration(pid) == 10);
+    close(sock);
+} return 0; }
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / 'readiness'
+            subprocess.run(['clang', '-x', 'objective-c', '-', '-fobjc-arc',
+                            '-framework', 'Foundation', '-I', str(ROOT / 'include'),
+                            '-Wall', '-Werror', '-o', str(binary)],
+                           input=program, text=True, check=True)
+            subprocess.run([str(binary)], cwd=folder, timeout=8, check=True)
 
     def test_document_delivery_branch_remains_separate(self):
         method = SOURCE.split('static BOOL LaunchRootExecutable(', 1)[1]

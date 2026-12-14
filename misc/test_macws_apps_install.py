@@ -1,0 +1,354 @@
+"""Exercise the installer against disposable Applications directories only."""
+from __future__ import annotations
+
+import fcntl
+import io
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "layout/usr/macOS/bin"))
+from macws_apps import archive, bundle, install, tree
+sys.path.pop(0)
+
+
+class Guest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.root = self.tmp / "Guest"
+        self.apps = self.root / "Users/mobile/Applications"
+        self.apps.mkdir(parents=True)
+        version = self.root / "System/Library/CoreServices/SystemVersion.plist"
+        version.parent.mkdir(parents=True)
+        version.write_bytes(plistlib.dumps({"ProductVersion": "13.4"}))
+        self.zip = self.tmp / "Sample.zip"
+
+    def reject(self, source, message=None, **kwargs):
+        with self.assertRaisesRegex(ValueError, message or "."):
+            install.install(source, self.root, **kwargs)
+        self.assertEqual(list(self.apps.iterdir()), [])
+
+
+class ImportBoundaries(Guest):
+    def test_paths_and_name_collisions(self):
+        for path in ("", ".", "..", "/App", "App/../outside", "App//file", "App/./file",
+                     "App\\file", "App\x00file", "App\nfile", "é" * 128, "a/" * 65 + "b"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                tree.parts_of(path)
+        for second in ("é", "É", "e\u0301", "é/child"):
+            stage = tree.Tree(Path(tempfile.mkdtemp(dir=self.tmp)))
+            stage.file("A.app/é", io.BytesIO(b"ok"), 2, 0o644)
+            with self.subTest(second=second), self.assertRaises(ValueError):
+                stage.file("A.app/" + second, io.BytesIO(), 0, 0o644)
+
+    def test_defer_links_and_reject_conflicting_children(self):
+        stage = tree.Tree(self.apps)
+        stage.link("A.app/Current", "Versions/A")
+        self.assertFalse((self.apps / "A.app/Current").is_symlink())
+        with self.assertRaises(ValueError):
+            stage.file("A.app/Current/child", io.BytesIO(), 0, 0o644)
+        stage.file("A.app/Versions/A/data", io.BytesIO(b"ok"), 2, 0o644)
+        stage.finish()
+        self.assertEqual((self.apps / "A.app/Current/data").read_bytes(), b"ok")
+
+    def test_link_cannot_leave_and_reenter_the_same_app(self):
+        stage = tree.Tree(self.apps)
+        stage.file("A.app/Contents/data", io.BytesIO(b"ok"), 2, 0o644)
+        with self.assertRaises(ValueError):
+            stage.link("A.app/Contents/alias", "../../A.app/Contents/data")
+            stage.finish()
+
+    def test_zip_names_links_and_special_files(self):
+        for path, mode, data in (
+                ("../Other.app/file", stat.S_IFREG, b"x"),
+                ("A.app/../../outside", stat.S_IFREG, b"x"),
+                ("A.app/mode", stat.S_IFREG | 0o4755, b"x"),
+                ("A.app/fifo", stat.S_IFIFO | 0o644, b""),
+                ("A.app/F", stat.S_IFLNK, b"/Applications"),
+                ("A.app/F", stat.S_IFLNK, b"../B.app/target"),
+                ("A.app/F", stat.S_IFLNK, b"missing"),
+                ("A.app/F", stat.S_IFLNK, b"F")):
+            with self.subTest(path=path, data=data):
+                with zipfile.ZipFile(self.zip, "w") as z:
+                    z.writestr("B.app/target", b"x")
+                    entry = zipfile.ZipInfo(path)
+                    entry.create_system = 3
+                    entry.external_attr = mode << 16
+                    z.writestr(entry, data)
+                self.reject(self.zip)
+        self.assertFalse((self.apps / "outside").exists())
+
+    def test_limits_and_truncation(self):
+        with zipfile.ZipFile(self.zip, "w") as z:
+            z.writestr("A.app/one", b"x")
+            z.writestr("A.app/two", b"y")
+        with patch.object(archive, "MAX_ENTRIES", 1):
+            self.reject(self.zip)
+        with patch.object(tree, "RESERVE", 1 << 63):
+            self.reject(self.zip, "空间")
+        with patch.object(tree, "MAX_BYTES", 1):
+            self.reject(self.zip, "GiB")
+        with self.assertRaises(ValueError):
+            tree.copy_exact(io.BytesIO(b"short"), 10)
+        self.zip.write_bytes(self.zip.read_bytes()[:-10])
+        with self.assertRaises((ValueError, zipfile.BadZipFile)):
+            install.install(self.zip, self.root)
+        self.assertEqual(list(self.apps.iterdir()), [])
+
+    def test_zip_catalog_limit_applies_before_reading_directory(self):
+        # Sparse fixture with a complete EOCD. ZipFile must not materialize
+        # this oversized central directory before the import budget check.
+        size = (32 << 20) + 1
+        with self.zip.open("wb") as stream:
+            stream.seek(size)
+            stream.write(struct.pack("<4s4H2IH", b"PK\x05\x06", 0, 0, 1, 1, size, 0, 0))
+        with patch.object(zipfile, "ZipFile", side_effect=AssertionError("late check")):
+            self.reject(self.zip)
+
+    def test_empty_unsupported_and_aliased_sources(self):
+        with zipfile.ZipFile(self.zip, "w") as z:
+            z.writestr("manual.txt", b"manual")
+            z.writestr("__MACOSX/Example.app/Contents/._Info.plist", b"ignored")
+        self.reject(self.zip, "未找到")
+        link = self.tmp / "Link.zip"
+        link.symlink_to(self.zip)
+        self.reject(link)
+        other = self.tmp / "Other.bin"
+        other.write_bytes(self.zip.read_bytes())
+        self.reject(other)
+        self.apps.rmdir()
+        elsewhere = self.tmp / "Elsewhere"
+        elsewhere.mkdir()
+        self.apps.symlink_to(elsewhere, target_is_directory=True)
+        self.reject(self.zip, "Applications")
+
+    def test_locked_and_replaced_source(self):
+        with zipfile.ZipFile(self.zip, "w") as z:
+            z.writestr("A.app/data", b"example")
+        fd = os.open(self.apps, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.reject(self.zip, "正在安装")
+        finally:
+            os.close(fd)
+
+        def replace_during_read(source, *args, **kwargs):
+            archive.extract(source, *args, **kwargs)
+            source.write_bytes(b"changed")
+
+        with patch.object(install, "extract", replace_during_read):
+            self.reject(self.zip, "源文件")
+
+    def test_malformed_bundle_and_invalid_executable_metadata(self):
+        app = self.tmp / "Broken.app"
+        contents = app / "Contents"
+        contents.mkdir(parents=True)
+        for value in (1, ["name"], "MacOS/demo", "..", "", "missing"):
+            with self.subTest(value=value):
+                (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": value}))
+                self.reject(app)
+
+    def test_macho_rejections_precede_publication(self):
+        app = self.tmp / "Broken.app"
+        binary = app / "Contents/MacOS/demo"
+        binary.parent.mkdir(parents=True)
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "demo"}))
+
+        def image(platform=1, cpu=0x0100000c, minimum=0x0d0000, encrypted=False):
+            cmds = struct.pack("<6I", 0x32, 24, platform, minimum, 0, 0)
+            if encrypted:
+                cmds += struct.pack("<6I", 0x2c, 24, 0, 0, 1, 0)
+            return struct.pack("<8I", 0xfeedfacf, cpu, 0, 2, 1 + encrypted, len(cmds), 0, 0) + cmds
+
+        for blob, message in ((image(cpu=0x01000007), "Intel"), (image(platform=2), "平台"),
+                              (image(minimum=0x0d0401), "13.4.1"), (image(encrypted=True), "授权"),
+                              (image(), "代码页"), (image()[:-1], None)):
+            with self.subTest(message=message):
+                binary.write_bytes(blob)
+                self.reject(app, message)
+
+    def test_disk_image_rejects_special_permissions(self):
+        image = self.tmp / "Install.dmg"
+        image.touch()
+        for mode in (b"-rwsr-xr-x", b"-rwxr-Sr--", b"-rwxr-xr-t"):
+            dest = Path(tempfile.mkdtemp(dir=self.tmp))
+            table = (b"Type = Dmg\nType = HFS\n----------\n"
+                     b"Path = A.app/data\nSize = 3\nMode = " + mode + b"\n")
+            with self.subTest(mode=mode), patch.object(archive, "_seven", side_effect=[
+                    io.BytesIO(table), io.BytesIO(b"abc")]), self.assertRaises(ValueError):
+                archive.extract(image, dest, reader=image)
+
+    def test_disk_image_listing_and_exact_stream_consumption(self):
+        image = self.tmp / "Install.dmg"
+        image.touch()
+        header = b"Type = Dmg\nType = HFS\n----------\n"
+        table = (b"Path = Readme\nSize = 2\nMode = -rw-r--r--\n\n"
+                 b"Path = A.app/data\nSize = 3\nMode = -rwxr-xr-x\n\n"
+                 b"Path = A.app/link\nSize = 5\nMode = lrwxrwxrwx\nSymbolic Link = data\n")
+        payload = b"xxabcdata\0"
+        for fs in (b"HFS", b"APFS"):
+            dest = Path(tempfile.mkdtemp(dir=self.tmp))
+            with self.subTest(fs=fs), patch.object(archive, "_seven", side_effect=[
+                    io.BytesIO(header.replace(b"HFS", fs) + table), io.BytesIO(payload)]):
+                archive.extract(image, dest, reader=image)
+                self.assertFalse((dest / "Readme").exists())
+                self.assertEqual((dest / "A.app/link").read_bytes(), b"abc")
+                self.assertTrue((dest / "A.app/data").stat().st_mode & stat.S_IXUSR)
+        for data in (payload[:-1], payload + b"x", payload.replace(b"data", b"xxxx")):
+            with self.subTest(data=data), patch.object(archive, "_seven", side_effect=[
+                    io.BytesIO(header + table), io.BytesIO(data)]):
+                self.reject(image, reader=image)
+        for bad in (header.replace(b"HFS", b"Mub") + table, header + table + b"Size = 1\n",
+                    header + table.replace(b"Size = 3", b"Size = -2"),
+                    header + table.replace(b"A.app/link", b"../A.app/link"),
+                    header + table.replace(b"Size = 2", b"Size = 9999999999999")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                archive._listing(bad)
+
+
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("clang") and shutil.which("codesign"),
+                     "Requires Apple compiler and codesign")
+class SignedAppInstall(Guest):
+    """Build our own Universal app and verify the installed copy with Apple's tools."""
+
+    @classmethod
+    def setUpClass(cls):
+        build = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(build.cleanup)
+        cls.fixture = Path(build.name) / "Sample App.app"
+        binary = cls.fixture / "Contents/MacOS/Example"
+        binary.parent.mkdir(parents=True)
+        info = dict(CFBundleIdentifier="org.example.macpad.install-test", CFBundleVersion="1",
+                    CFBundleShortVersionString="1.0", CFBundleExecutable=binary.name,
+                    CFBundlePackageType="APPL", LSMinimumSystemVersion="11.0",
+                    LSMinimumSystemVersionByArchitecture={"arm64": "12.3"})
+        (cls.fixture / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+        resources = cls.fixture / "Contents/Resources"
+        (resources / "Versions/A").mkdir(parents=True)
+        (resources / "Versions/A/Text").write_text("example")
+        (resources / "Versions/Current").symlink_to("A")
+        (resources / "Text").symlink_to("Versions/Current/Text")
+        source = Path(build.name) / "example.c"
+        source.write_text("int main(void) { return 0; }")
+        subprocess.run(["clang", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=12",
+                        source, "-o", binary], check=True)
+        subprocess.run(["codesign", "-f", "-s", "-", "--timestamp=none", cls.fixture],
+                       check=True, capture_output=True)
+        cls.executable = Path("Contents/MacOS/Example")
+
+    def setUp(self):
+        super().setUp()
+        self.source = self.tmp / "Source" / self.fixture.name
+        shutil.copytree(self.fixture, self.source, symlinks=True)
+        self.target = self.apps / self.fixture.name
+
+    def verify_copy(self, result):
+        self.assertEqual(result["path"], "/Users/mobile/Applications/" + self.fixture.name)
+        self.assertTrue(result["installed"])
+        self.assertEqual(result["architecture"], "arm64")
+        self.assertEqual(result["minimum"], "12.3.0")
+        self.assertEqual(result["version"], "1.0")
+        self.assertEqual(list(self.apps.iterdir()), [self.target])
+        self.assertEqual((self.target / self.executable).read_bytes(),
+                         (self.fixture / self.executable).read_bytes())
+        self.assertTrue((self.target / self.executable).stat().st_mode & stat.S_IXUSR)
+        self.assertTrue((self.target / "Contents/Resources/Text").is_symlink())
+        self.assertEqual((self.target / "Contents/Resources/Text").read_text(), "example")
+        subprocess.run(["codesign", "--verify", "--strict", self.target], check=True)
+
+    def test_preview_and_direct_install(self):
+        result = install.install(self.source, self.root, preview=True)
+        self.assertFalse(result["installed"])
+        self.assertEqual(list(self.apps.iterdir()), [])
+        self.verify_copy(install.install(self.source, self.root))
+
+    def test_no_overwrite_including_empty_directory(self):
+        self.target.mkdir()
+        for with_file in (False, True):
+            marker = self.target / "keep"
+            if with_file:
+                marker.write_bytes(b"keep")
+            with self.subTest(with_file=with_file), self.assertRaisesRegex(ValueError, "同名"):
+                install.install(self.source, self.root)
+            self.assertEqual(list(self.apps.iterdir()), [self.target])
+            if with_file:
+                self.assertEqual(marker.read_bytes(), b"keep")
+            else:
+                self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_main_code_and_minimum_version_are_checked(self):
+        manifest = self.source / "Contents/Info.plist"
+        original = manifest.read_bytes()
+        info = plistlib.loads(original)
+        info["LSMinimumSystemVersionByArchitecture"]["arm64"] = "14.0"
+        manifest.write_bytes(plistlib.dumps(info))
+        self.reject(self.source, "14.0.0")
+        manifest.write_bytes(original)
+        binary = self.source / self.executable
+        data = bytearray(binary.read_bytes())
+        start, _ = next(bundle.native_slices(io.BytesIO(data), len(data)))
+        data[start + 28] ^= 1  # Reserved header byte inside the signed first code page.
+        binary.write_bytes(data)
+        self.reject(self.source, "代码页")
+
+    def test_multi_zip_requires_exact_choice_and_excludes_nested_apps(self):
+        with zipfile.ZipFile(self.zip, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("Readme", "ignored")
+            z.writestr("Other.app/Contents/Helpers/Nested.app/data", b"not a standalone app")
+            for path in self.source.rglob("*"):
+                name = "Install/" + path.relative_to(self.source.parent).as_posix()
+                if path.is_symlink():
+                    entry = zipfile.ZipInfo(name)
+                    entry.create_system = 3
+                    entry.external_attr = (stat.S_IFLNK | 0o777) << 16
+                    z.writestr(entry, os.readlink(path))
+                elif path.is_file():
+                    z.writestr(name, path.read_bytes())  # No executable bits.
+        selected = "Install/" + self.fixture.name
+        self.assertEqual(install.install(self.zip, self.root), {"choices": [selected, "Other.app"]})
+        self.assertEqual(list(self.apps.iterdir()), [])
+        self.reject(self.zip, selected="../" + selected)
+        self.verify_copy(install.install(self.zip, self.root, selected=selected))
+
+    @unittest.skipUnless(shutil.which("ditto"), "Apple ditto unavailable")
+    def test_real_mac_zip_preserves_framework_links_and_signature(self):
+        subprocess.run(["ditto", "-c", "-k", "--keepParent", "--sequesterRsrc",
+                        self.source, self.zip], check=True)
+        self.verify_copy(install.install(self.zip, self.root))
+
+    @unittest.skipUnless(shutil.which("hdiutil") and shutil.which("7zz"),
+                         "Requires Apple hdiutil and a current 7zz")
+    def test_real_hfs_and_apfs_images(self):
+        reader = Path(shutil.which("7zz"))
+        for fs in ("HFS+", "APFS"):
+            with self.subTest(fs=fs):
+                image = self.tmp / (fs + ".dmg")
+                subprocess.run(["hdiutil", "create", "-srcfolder", self.source.parent,
+                                "-fs", fs, "-volname", "Demo Installer", "-format", "UDZO",
+                                image], capture_output=True, check=True, timeout=90)
+                self.verify_copy(install.install(image, self.root, reader=reader))
+                shutil.rmtree(self.target)
+
+    @unittest.skipUnless(shutil.which("pkgbuild"), "Apple package tools unavailable")
+    def test_apple_component_package_inside_zip(self):
+        pkg = self.tmp / "Sample.pkg"
+        subprocess.run(["pkgbuild", "--component", self.source, "--install-location",
+                        "/Applications", pkg], capture_output=True, check=True)
+        with zipfile.ZipFile(self.zip, "w") as z:
+            z.write(pkg, "Vendor/Install.pkg")
+        self.verify_copy(install.install(self.zip, self.root))
+
+
+if __name__ == "__main__":
+    unittest.main()

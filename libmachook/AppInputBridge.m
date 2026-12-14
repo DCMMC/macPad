@@ -13025,6 +13025,15 @@ static void MacWSPublishWindowMetrics(void) {
     id keyWindow = ((MacWSMsgID)objc_msgSend)(
         application, sel_registerName("keyWindow"));
     MacWSReconcileUnityCursorState(keyWindow);
+    static BOOL userLibrary;
+    static dispatch_once_t locationOnce;
+    dispatch_once(&locationOnce, ^{
+        char path[PATH_MAX] = {0};
+        uint32_t size = sizeof(path);
+        const char prefix[] = "/Users/mobile/Applications/";
+        userLibrary = _NSGetExecutablePath(path, &size) == 0 &&
+            strncmp(path, prefix, sizeof(prefix) - 1) == 0;
+    });
     BOOL spatialCanvas = MacWSMainBundleUsesSpatialCanvasTouch();
     BOOL fullscreenCanvas =
         MacWSMainBundleUsesFullscreenCanvasPresentation();
@@ -13074,6 +13083,16 @@ static void MacWSPublishWindowMetrics(void) {
         // through displayd's transient stream and cannot satisfy launcher
         // readiness or create their own Scene.
         BOOL visible = orderedVisible && windowLevel == 0;
+        // Don't turn first-run panels into ordinary windows. Check AppKit's
+        // cached NSWindowOcclusionStateVisible, never enumerate the desktop on
+        // the metrics hot path. Status items, menu popups and sheets are out.
+        BOOL workspacePanel = NO;
+        if (userLibrary && orderedVisible && windowLevel > 0 && windowLevel < 24) {
+            SEL getter = sel_registerName("occlusionState");
+            if (((MacWSMsgBoolSEL)objc_msgSend)(window,
+                    sel_registerName("respondsToSelector:"), getter))
+                workspacePanel = (((MacWSMsgUInteger)objc_msgSend)(window, getter) & 2u) != 0;
+        }
         if (relativePointerRequested && window == keyWindow)
             relativeContractRepresented = YES;
         id presentingWindow = MacWSPresentingWindow(window, application);
@@ -13102,6 +13121,7 @@ static void MacWSPublishWindowMetrics(void) {
                 (maximum.height <= minimum.height + 0.75
                     ? MacWSStreamWindowFixedHeight : 0) |
                 (visible ? MacWSStreamWindowVisible : 0) |
+                (workspacePanel && !transient ? MacWSWindowMetricsWorkspacePanel : 0) |
                 (transient ? MacWSStreamWindowTransient : 0) |
                 (window == keyWindow ? MacWSStreamWindowFocused : 0) |
                 (hasShadow ? MacWSStreamWindowHasShadow : 0) |

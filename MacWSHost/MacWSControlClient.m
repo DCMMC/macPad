@@ -1,4 +1,5 @@
 #import "MacWSControlClient.h"
+#import "MacWSAppCatalog.h"
 
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
@@ -61,19 +62,18 @@ static NSDictionary<NSString *, id> *MacWSDictionaryFromReply(xpc_object_t reply
         "input_running", "frame_ready", "experimental_mode",
         MACWS_CONTROL_KEY_SYSTEM_INPUT_READY,
         "app_input_ready", "startup_retry_available",
-        "glassdemo_available", "terminal_available",
-        "activity_monitor_available", "finder_available",
-        "vscode_available", "system_settings_available",
-        "maps_available", "amadine_available", "word_available",
-        "excel_available", "powerpoint_available", "asphalt_available",
-        "steam_available", "weather_available", "sublime_available",
-        MACWS_CONTROL_KEY_CS2_AVAILABLE,
-        MACWS_CONTROL_KEY_CS2_ONLINE_AVAILABLE,
+        "asphalt_available", MACWS_CONTROL_KEY_WORKSPACE_PANEL,
     };
     for (NSUInteger i = 0; i < sizeof(boolKeys) / sizeof(boolKeys[0]); i++) {
         xpc_object_t value = xpc_dictionary_get_value(reply, boolKeys[i]);
         if (value && xpc_get_type(value) == XPC_TYPE_BOOL)
             result[@(boolKeys[i])] = @(xpc_dictionary_get_bool(reply, boolKeys[i]));
+    }
+    for (MacWSAppShortcut *shortcut in MacWSAppShortcuts()) {
+        NSString *key = shortcut.availabilityKey;
+        xpc_object_t value = xpc_dictionary_get_value(reply, key.UTF8String);
+        if (value && xpc_get_type(value) == XPC_TYPE_BOOL)
+            result[key] = @(xpc_dictionary_get_bool(reply, key.UTF8String));
     }
     const char *uintKeys[] = {
         "protocol_version", "frame_width", "frame_height", "frame_generation",

@@ -28,6 +28,9 @@
 #include <unistd.h>
 
 #import "MacWSControlClient.h"
+#import "MacWSAppCatalog.h"
+#import "MacWSAppCatalogPicker.h"
+#import "MacWSAppInstaller.h"
 #import "MacWSInteropClient.h"
 #import "MacWSMenuClient.h"
 #import "MacWSPerformanceMonitor.h"
@@ -1669,7 +1672,9 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     UIButton *_performanceExportButton;
     UIButton *_performanceRunButton;
     UIButton *_resetZoomButton;
-    NSArray<UIButton *> *_applicationButtons;
+    NSDictionary<NSString *, UIButton *> *_applicationButtons;
+    UIButton *_installedAppsButton;
+    UIButton *_installAppButton;
     MacWSMetalView *_metalView;
     NSTimer *_statusTimer;
     NSDictionary<NSString *, id> *_latestStatus;
@@ -3023,97 +3028,46 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
                                     action:@selector(primaryAction) prominent:YES];
     [_primaryButton.heightAnchor constraintGreaterThanOrEqualToConstant:48].active = YES;
 
-    UIButton *glassDemo = [self buttonWithTitle:@"GlassDemo" image:@"sparkles.rectangle.stack"
-                                         action:@selector(launchApplication:) prominent:NO];
-    glassDemo.accessibilityIdentifier = @"glassdemo";
-    UIButton *terminal = [self buttonWithTitle:@"终端" image:@"terminal"
-                                        action:@selector(launchApplication:) prominent:NO];
-    terminal.accessibilityIdentifier = @"terminal";
-    UIButton *activity = [self buttonWithTitle:@"活动监视器" image:@"waveform.path.ecg.rectangle"
-                                        action:@selector(launchApplication:) prominent:NO];
-    activity.accessibilityIdentifier = @"activity-monitor";
-    UIButton *finder = [self buttonWithTitle:@"Finder" image:@"folder"
-                                      action:@selector(launchApplication:) prominent:NO];
-    finder.accessibilityIdentifier = @"finder";
-    UIButton *vscode = [self buttonWithTitle:@"VS Code" image:@"chevron.left.forwardslash.chevron.right"
-                                      action:@selector(launchApplication:) prominent:NO];
-    vscode.accessibilityIdentifier = @"vscode";
-    UIButton *settings = [self buttonWithTitle:@"系统设置" image:@"gearshape"
-                                        action:@selector(launchApplication:) prominent:NO];
-    settings.accessibilityIdentifier = @"system-settings";
-    UIButton *maps = [self buttonWithTitle:@"地图" image:@"map"
-                                    action:@selector(launchApplication:) prominent:NO];
-    maps.accessibilityIdentifier = @"maps";
-    UIButton *amadine = [self buttonWithTitle:@"Amadine"
-                                        image:@"paintbrush.pointed"
-                                       action:@selector(launchApplication:)
-                                    prominent:NO];
-    amadine.accessibilityIdentifier = @"amadine";
-    UIButton *word = [self buttonWithTitle:@"Word" image:@"doc.richtext"
-                                     action:@selector(launchApplication:)
-                                  prominent:NO];
-    word.accessibilityIdentifier = @"word";
-    UIButton *excel = [self buttonWithTitle:@"Excel" image:@"tablecells"
-                                      action:@selector(launchApplication:)
-                                   prominent:NO];
-    excel.accessibilityIdentifier = @"excel";
-    UIButton *powerpoint = [self buttonWithTitle:@"PowerPoint"
-                                           image:@"play.rectangle"
-                                          action:@selector(launchApplication:)
-                                       prominent:NO];
-    powerpoint.accessibilityIdentifier = @"powerpoint";
-    UIButton *steam = [self buttonWithTitle:@"Steam"
-                                      image:@"gamecontroller"
-                                     action:@selector(launchApplication:)
-                                  prominent:NO];
-    steam.accessibilityIdentifier = @"steam";
-    UIButton *cs2 = [self buttonWithTitle:@"Counter-Strike 2（离线）"
-                                    image:@"gamecontroller.fill"
-                                   action:@selector(launchApplication:)
-                                prominent:NO];
-    cs2.accessibilityIdentifier = @MACWS_CONTROL_APP_CS2;
-    cs2.hidden = YES;
-    UIButton *cs2Online = [self buttonWithTitle:@"Counter-Strike 2（联机测试）"
-                                         image:@"network"
-                                        action:@selector(confirmCS2OnlineLaunch)
-                                     prominent:NO];
-    cs2Online.accessibilityIdentifier = @MACWS_CONTROL_APP_CS2_ONLINE;
-    cs2Online.hidden = YES;
-    UIButton *weather = [self buttonWithTitle:@"天气"
-                                        image:@"cloud.sun"
-                                       action:@selector(launchApplication:)
-                                    prominent:NO];
-    weather.accessibilityIdentifier = @"weather";
-    UIButton *sublime = [self buttonWithTitle:@"Sublime Text"
-                                        image:@"chevron.left.forwardslash.chevron.right"
-                                       action:@selector(launchApplication:)
-                                    prominent:NO];
-    sublime.accessibilityIdentifier = @"sublime";
-    _applicationButtons = @[
-        glassDemo, terminal, activity, finder, vscode, settings, maps,
-        weather, sublime, steam, cs2, cs2Online, amadine, word, excel, powerpoint,
-    ];
-    UIStackView *appRow1 = [[UIStackView alloc] initWithArrangedSubviews:@[glassDemo, terminal]];
-    UIStackView *appRow2 = [[UIStackView alloc] initWithArrangedSubviews:@[activity, finder]];
-    UIStackView *appRow3 = [[UIStackView alloc] initWithArrangedSubviews:@[vscode, settings]];
-    UIStackView *appRow4 = [[UIStackView alloc]
-        initWithArrangedSubviews:@[maps, weather]];
-    UIStackView *appRow5 = [[UIStackView alloc]
-        initWithArrangedSubviews:@[sublime, steam]];
-    UIStackView *appRow6 = [[UIStackView alloc]
-        initWithArrangedSubviews:@[amadine, word]];
-    UIStackView *appRow7 = [[UIStackView alloc]
-        initWithArrangedSubviews:@[excel, powerpoint]];
-    for (UIStackView *row in @[
-             appRow1, appRow2, appRow3, appRow4, appRow5, appRow6, appRow7]) {
-        row.axis = UILayoutConstraintAxisHorizontal;
-        row.distribution = UIStackViewDistributionFillEqually;
-        row.spacing = 8;
+    _installedAppsButton = [self buttonWithTitle:@"" image:@"square.grid.2x2"
+        action:@selector(showInstalledApps) prominent:NO];
+    _installedAppsButton.accessibilityIdentifier = @"installed-apps";
+    _installAppButton = [self buttonWithTitle:@"" image:@"arrow.down.app"
+        action:@selector(chooseAppInstaller) prominent:NO];
+    _installAppButton.accessibilityIdentifier = @"install-app";
+    for (UIButton *button in @[_installedAppsButton, _installAppButton])
+        [button.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+
+    UIStackView *shortcuts = [UIStackView new];
+    shortcuts.axis = UILayoutConstraintAxisVertical;
+    shortcuts.spacing = 10;
+    NSMutableDictionary *buttons = [NSMutableDictionary dictionary];
+    UIStackView *row = nil;
+    for (MacWSAppShortcut *shortcut in MacWSAppShortcuts()) {
+        SEL action = shortcut.requiresConfirmation
+            ? @selector(confirmCS2OnlineLaunch) : @selector(launchApplication:);
+        UIButton *button = [self buttonWithTitle:@"" image:shortcut.symbol
+                                          action:action prominent:NO];
+        button.accessibilityIdentifier = shortcut.identifier;
+        button.enabled = NO;
+        buttons[shortcut.identifier] = button;
+        if (shortcut.hiddenWhenUnavailable) {
+            button.hidden = YES;
+            [shortcuts addArrangedSubview:button];
+            row = nil;
+            continue;
+        }
+        if (!row || row.arrangedSubviews.count == 2) {
+            row = [UIStackView new];
+            row.distribution = UIStackViewDistributionFillEqually;
+            row.spacing = 8;
+            [shortcuts addArrangedSubview:row];
+        }
+        [row addArrangedSubview:button];
     }
+    _applicationButtons = [buttons copy];
 
     _appSearchField = [UITextField new];
     _appSearchField.delegate = self;
-    _appSearchField.placeholder = @"搜索应用或输入 macOS 绝对路径";
     _appSearchField.returnKeyType = UIReturnKeyGo;
     _appSearchField.clearButtonMode = UITextFieldViewModeWhileEditing;
     _appSearchField.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -3286,15 +3240,9 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         _repairDesktopButton,
         _applicationsSectionLabel,
         _appSearchField,
-        appRow1,
-        appRow2,
-        appRow3,
-        appRow4,
-        appRow5,
-        cs2,
-        cs2Online,
-        appRow6,
-        appRow7,
+        _installedAppsButton,
+        _installAppButton,
+        shortcuts,
         _windowPickerButton,
         _menuBarButton,
         _closeWindowButton,
@@ -3492,31 +3440,14 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         [_zoomScaleControl setTitle:zoom[(NSUInteger)index]
                   forSegmentAtIndex:index];
 
-    NSDictionary<NSString *, NSArray<NSString *> *> *appTitles = @{
-        @"glassdemo": @[@"GlassDemo", @"GlassDemo"],
-        @"terminal": @[@"终端", @"Terminal"],
-        @"activity-monitor": @[@"活动监视器", @"Activity Monitor"],
-        @"finder": @[@"Finder", @"Finder"],
-        @"vscode": @[@"VS Code", @"VS Code"],
-        @"system-settings": @[@"系统设置", @"System Settings"],
-        @"maps": @[@"地图", @"Maps"],
-        @"weather": @[@"天气", @"Weather"],
-        @"sublime": @[@"Sublime Text", @"Sublime Text"],
-        @"steam": @[@"Steam", @"Steam"],
-        @MACWS_CONTROL_APP_CS2: @[@"Counter-Strike 2（离线）", @"Counter-Strike 2 (Offline)"],
-        @MACWS_CONTROL_APP_CS2_ONLINE: @[@"Counter-Strike 2（联机测试）", @"Counter-Strike 2 (Online Preview)"],
-        @"amadine": @[@"Amadine", @"Amadine"],
-        @"word": @[@"Word", @"Word"],
-        @"excel": @[@"Excel", @"Excel"],
-        @"powerpoint": @[@"PowerPoint", @"PowerPoint"],
-    };
-    for (UIButton *button in _applicationButtons) {
-        NSArray<NSString *> *titles = appTitles[button.accessibilityIdentifier];
-        if (!titles) continue;
-        UIButtonConfiguration *configuration = [button.configuration copy];
-        configuration.title = titles[english ? 1 : 0];
-        button.configuration = configuration;
+    for (MacWSAppShortcut *shortcut in MacWSAppShortcuts()) {
+        [self setButton:_applicationButtons[shortcut.identifier]
+                  title:[shortcut titleForEnglish:english] image:shortcut.symbol];
     }
+    [self setButton:_installedAppsButton title:english ? @"Installed Apps" : @"已安装应用"
+              image:@"square.grid.2x2"];
+    [self setButton:_installAppButton title:english ? @"Install App…" : @"安装应用…"
+              image:@"arrow.down.app"];
     _appSearchField.placeholder = english
         ? @"Search apps or enter an absolute macOS path"
         : @"搜索应用或输入 macOS 绝对路径";
@@ -4114,9 +4045,8 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     // fullscreen workspace (mode=1) can restore hardware focus while this
     // source keeps its control panel visible. The former `_controlPanel.hidden`
     // predicate rejected that route before the already-healthy broker could
-    // see it. Preserve UIKit typing only for the two real text responders
-    // owned by this controller.
-    if (_keyboardProxy.isFirstResponder || _appSearchField.isFirstResponder)
+    // see it. UIKit owns text in the proxy, app search and modal pickers.
+    if (_keyboardProxy.isFirstResponder || [self appPickerOwnsKeyboard])
         return;
     UIWindow *window = self.viewIfLoaded.window;
     if ([window respondsToSelector:@selector(_isApplicationKeyWindow)] &&
@@ -4124,8 +4054,18 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     [_metalView restoreHardwareKeyboardFocusWithReason:reason];
 }
 
+- (BOOL)appPickerOwnsKeyboard {
+    UIViewController *presented = self.presentedViewController;
+    if ([presented isKindOfClass:UINavigationController.class])
+        presented = ((UINavigationController *)presented).topViewController;
+    return _appSearchField.isFirstResponder ||
+        [presented isKindOfClass:MacWSAppCatalogPicker.class] ||
+        [presented isKindOfClass:MacWSAppInstaller.class] ||
+        [presented isKindOfClass:UIDocumentPickerViewController.class];
+}
+
 - (BOOL)forwardHardwarePressEvent:(UIPressesEvent *)event {
-    if (_appSearchField.isFirstResponder || !event)
+    if ([self appPickerOwnsKeyboard] || !event)
         return NO;
     BOOL textInputActive = _keyboardProxy.isFirstResponder;
     BOOL forwarded = NO;
@@ -4165,7 +4105,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     UIWindow *window = self.viewIfLoaded.window;
     if ([window respondsToSelector:@selector(_isApplicationKeyWindow)] &&
         ![window _isApplicationKeyWindow]) return;
-    if (_appSearchField.isFirstResponder) {
+    if ([self appPickerOwnsKeyboard]) {
         [_metalView releaseHardwareKeyboardState];
         return;
     }
@@ -4208,7 +4148,10 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     _zoomScaleControl.enabled = enabled;
     _resetZoomButton.enabled = enabled;
     _retryStartupButton.enabled = enabled;
-    for (UIButton *button in _applicationButtons) button.enabled = enabled;
+    _installedAppsButton.enabled = enabled;
+    _installAppButton.enabled = enabled;
+    _appSearchField.enabled = enabled;
+    for (UIButton *button in _applicationButtons.objectEnumerator) button.enabled = enabled;
 }
 
 - (void)closeCurrentWindow {
@@ -4428,60 +4371,13 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     NSString *query = [textField.text stringByTrimmingCharactersInSet:
         NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!query.length) return NO;
-    NSString *lower = query.lowercaseString;
-    NSString *identifier = nil;
-    if ([lower containsString:@"visual studio"] ||
-        [lower containsString:@"vscode"] || [lower isEqualToString:@"code"])
-        identifier = @"vscode";
-    else if ([lower containsString:@"terminal"] ||
-             [query containsString:@"终端"])
-        identifier = @"terminal";
-    else if ([lower containsString:@"glass"])
-        identifier = @"glassdemo";
-    else if ([lower containsString:@"activity"] ||
-             [query containsString:@"活动"])
-        identifier = @"activity-monitor";
-    else if ([lower containsString:@"finder"])
-        identifier = @"finder";
-    else if ([lower containsString:@"maps"] ||
-             [query containsString:@"地图"])
-        identifier = @"maps";
-    else if ([lower containsString:@"settings"] ||
-             [query containsString:@"设置"])
-        identifier = @"system-settings";
-    else if ([lower containsString:@"amadine"])
-        identifier = @"amadine";
-    else if ([lower isEqualToString:@"word"] ||
-             [lower containsString:@"microsoft word"])
-        identifier = @"word";
-    else if ([lower isEqualToString:@"excel"] ||
-             [lower containsString:@"microsoft excel"])
-        identifier = @"excel";
-    else if ([lower containsString:@"powerpoint"] ||
-             [lower isEqualToString:@"ppt"])
-        identifier = @"powerpoint";
-    else if ([lower isEqualToString:@"cs2"] ||
-             [lower isEqualToString:@"counter-strike 2"] ||
-             [lower isEqualToString:@"counter strike 2"] ||
-             [query isEqualToString:@"反恐精英 2"])
-        identifier = @MACWS_CONTROL_APP_CS2;
-    else if ([lower containsString:@"steam"])
-        identifier = @"steam";
-    else if ([lower containsString:@"weather"] ||
-             [query containsString:@"天气"])
-        identifier = @"weather";
-    else if ([lower containsString:@"sublime"])
-        identifier = @"sublime";
     [textField resignFirstResponder];
-    if (identifier) {
-        [self runOperation:@MACWS_CONTROL_OP_LAUNCH_APP
-                 arguments:@{@MACWS_CONTROL_KEY_APP_ID: identifier}];
-    } else if ([query hasPrefix:@"/"]) {
-        [self runOperation:@MACWS_CONTROL_OP_LAUNCH_PATH
-                 arguments:@{@MACWS_CONTROL_KEY_APP_PATH: query}];
+    if ([query hasPrefix:@"/"]) {
+        [self openGuestAppPath:query];
     } else {
-        [self setNotice:@"未找到应用；可搜索 Steam、天气、Sublime、Office，或输入 / 开头的 macOS 绝对路径。"
-                 success:NO];
+        MacWSAppShortcut *shortcut = MacWSShortcutForQuery(query);
+        if (shortcut) [self launchApplicationIdentifier:shortcut.identifier];
+        else [self presentInstalledAppsMatching:query];
     }
     return NO;
 }
@@ -6209,31 +6105,14 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         [_logsView scrollRangeToVisible:NSMakeRange(startupLog.length - 1, 1)];
     }
 
-    NSDictionary<NSString *, NSString *> *availability = @{
-        @"glassdemo": @"glassdemo_available",
-        @"terminal": @"terminal_available",
-        @"activity-monitor": @"activity_monitor_available",
-        @"finder": @"finder_available",
-        @"vscode": @"vscode_available",
-        @"system-settings": @"system_settings_available",
-        @"maps": @"maps_available",
-        @"amadine": @"amadine_available",
-        @"word": @"word_available",
-        @"excel": @"excel_available",
-        @"powerpoint": @"powerpoint_available",
-        @"steam": @"steam_available",
-        @MACWS_CONTROL_APP_CS2: @MACWS_CONTROL_KEY_CS2_AVAILABLE,
-        @MACWS_CONTROL_APP_CS2_ONLINE: @MACWS_CONTROL_KEY_CS2_ONLINE_AVAILABLE,
-        @"weather": @"weather_available",
-        @"sublime": @"sublime_available",
-    };
-    for (UIButton *button in _applicationButtons) {
-        BOOL available = [status[availability[button.accessibilityIdentifier]] boolValue];
-        if ([button.accessibilityIdentifier isEqualToString:@MACWS_CONTROL_APP_CS2] ||
-            [button.accessibilityIdentifier isEqualToString:@MACWS_CONTROL_APP_CS2_ONLINE])
-            button.hidden = !available;
+    for (MacWSAppShortcut *shortcut in MacWSAppShortcuts()) {
+        UIButton *button = _applicationButtons[shortcut.identifier];
+        BOOL available = [status[shortcut.availabilityKey] boolValue];
+        if (shortcut.hiddenWhenUnavailable) button.hidden = !available;
         button.enabled = connected && !busy && ws && available;
     }
+    _installedAppsButton.enabled = connected && !busy && rootfs;
+    _installAppButton.enabled = connected && !busy && rootfs;
 
     // A new Host Scene is a launcher for one concrete macOS window, not a
     // full-display workspace. Start production macOS if needed, then launch
@@ -6287,12 +6166,24 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
             BOOL ok = [reply[@"ok"] boolValue];
             [self setNotice:reply[@"message"] ?: @"操作完成" success:ok];
             [self applyStatus:reply];
-            if (ok && ([operation isEqualToString:@MACWS_CONTROL_OP_LAUNCH_APP] ||
+            BOOL pathLaunch = [operation isEqualToString:@MACWS_CONTROL_OP_LAUNCH_PATH];
+            if (ok && (pathLaunch || [operation isEqualToString:@MACWS_CONTROL_OP_LAUNCH_APP] ||
                        [operation isEqualToString:@MACWS_CONTROL_OP_OPEN_DOCUMENTS])) {
                 NSString *identifier = arguments[@MACWS_CONTROL_KEY_APP_ID] ?: @"document";
+                if (pathLaunch) {
+                    NSString *path = arguments[@MACWS_CONTROL_KEY_APP_PATH];
+                    identifier = reply[@"active_app_id"];
+                    if (!identifier.length || [identifier isEqualToString:@"custom-path"])
+                        identifier = path.lastPathComponent.stringByDeletingPathExtension;
+                }
                 int32_t launchedPID =
                     (int32_t)[reply[@"launched_app_pid"] intValue];
-                if (launchedPID > 1) {
+                if (launchedPID > 1 && pathLaunch && [reply[@MACWS_CONTROL_KEY_WORKSPACE_PANEL] boolValue]) {
+                    self->_pendingApplicationWindowPID = 0;
+                    self->_pendingApplicationIdentifier = nil;
+                    [self setFullscreenWorkspaceEnabled:YES];
+                    [self hideControls];
+                } else if (launchedPID > 1) {
                     // hostd now completes Finder's native Command-N bootstrap
                     // before replying, so Finder follows the same catalog ->
                     // one Scene transaction as every other application. The
@@ -6359,14 +6250,98 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     [self launchApplicationIdentifier:sender.accessibilityIdentifier ?: @""];
 }
 
-- (void)openExternalDocumentURL:(NSURL *)url {
+// Opening a document, a selected bundle or a freshly installed app requires
+// the same workspace. Never restart a running desktop or auto-retry a failure.
+- (void)ensureWorkspaceForOpen:(void (^)(BOOL ready))completion {
     [self cancelBootstrapTerminal];
+    [_controlClient fetchStatus:^(NSDictionary<NSString *, id> *status) {
+        if ([status[@"connection_error"] boolValue]) {
+            [self setNotice:status[@"message"] ?: @"控制服务不可用" success:NO];
+            completion(NO);
+        } else if ([status[@"windowserver_running"] boolValue]) {
+            completion(YES);
+        } else {
+            [self setNotice:MacWSLocalized(@"正在启动 macOS 工作区…",
+                @"Starting the macOS workspace…") success:YES];
+            [self->_controlClient startWithExperimentalMode:NO
+                completion:^(NSDictionary<NSString *, id> *reply) {
+                    BOOL ready = [reply[@"ok"] boolValue];
+                    if (!ready)
+                        [self setNotice:reply[@"message"] ?: @"macOS 启动失败" success:NO];
+                    completion(ready);
+                }];
+        }
+    }];
+}
+
+- (void)openGuestAppPath:(NSString *)guestPath {
+    [self ensureWorkspaceForOpen:^(BOOL ready) {
+        if (ready) [self runOperation:@MACWS_CONTROL_OP_LAUNCH_PATH
+            arguments:@{@MACWS_CONTROL_KEY_APP_PATH: guestPath}];
+    }];
+}
+
+- (void)showInstalledApps {
+    [self presentInstalledAppsMatching:@""];
+}
+
+- (void)presentInstalledAppsMatching:(NSString *)query {
+    if (self.presentedViewController) return;
+    [_appSearchField resignFirstResponder];
+    [_metalView releaseHardwareKeyboardState];
+    __weak typeof(self) weakSelf = self;
+    [MacWSAppCatalogPicker presentFrom:self query:query english:MacWSControlCenterUsesEnglish()
+        open:^(NSString *guestPath) { [weakSelf openGuestAppPath:guestPath]; }];
+}
+
+- (void)chooseAppInstaller {
+    [self presentAppInstaller:nil];
+}
+
+- (void)presentAppInstaller:(NSURL *)url {
+    [self cancelBootstrapTerminal];
+    [_appSearchField resignFirstResponder];
+    [_metalView releaseHardwareKeyboardState];
+    __weak typeof(self) weakSelf = self;
+    [MacWSAppInstaller presentFrom:self sourceURL:url
+        installed:^(NSString *guestPath) { [weakSelf openGuestAppPath:guestPath]; }];
+}
+
+- (void)openExternalDocumentURL:(NSURL *)url {
+    if ([url.pathExtension.lowercaseString isEqualToString:@"zip"]) {
+        // A shared ZIP can still be an ordinary document.
+        UIAlertController *options = [UIAlertController alertControllerWithTitle:url.lastPathComponent
+            message:nil preferredStyle:UIAlertControllerStyleAlert];
+        [options addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"作为文稿打开", @"Open as Document")
+            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                [self importExternalDocumentURL:url];
+            }]];
+        [options addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"安装应用", @"Install App")
+            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                [self presentAppInstaller:url];
+            }]];
+        [options addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"取消", @"Cancel")
+            style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:options animated:YES completion:nil];
+        return;
+    }
+    if ([MacWSAppInstaller handlesURL:url]) {
+        [self presentAppInstaller:url];
+        return;
+    }
+    [self importExternalDocumentURL:url];
+}
+
+- (void)importExternalDocumentURL:(NSURL *)url {
     // Retain provider access while a stopped macOS workspace is starting.
-    // Never restart a running WindowServer for a document import.
     BOOL scoped = [url startAccessingSecurityScopedResource];
-    [self setNotice:MacWSLocalized(@"正在导入文件副本…",
-                                   @"Importing a copy of the document…") success:YES];
-    void (^stage)(void) = ^{
+    [self ensureWorkspaceForOpen:^(BOOL ready) {
+        if (!ready) {
+            if (scoped) [url stopAccessingSecurityScopedResource];
+            return;
+        }
+        [self setNotice:MacWSLocalized(@"正在导入文件副本…",
+            @"Importing a copy of the document…") success:YES];
         [MacWSInteropClient importDocumentURL:url
             completion:^(NSString *path, NSError *error) {
                 if (scoped) [url stopAccessingSecurityScopedResource];
@@ -6378,24 +6353,6 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
                 [self runOperation:@MACWS_CONTROL_OP_OPEN_DOCUMENTS
                     arguments:@{@MACWS_CONTROL_KEY_DOCUMENT_PATHS: @[path]}];
             }];
-    };
-    [_controlClient fetchStatus:^(NSDictionary<NSString *, id> *status) {
-        if ([status[@"connection_error"] boolValue]) {
-            if (scoped) [url stopAccessingSecurityScopedResource];
-            [self setNotice:status[@"message"] ?: @"控制服务不可用" success:NO];
-        } else if ([status[@"windowserver_running"] boolValue]) {
-            stage();
-        } else {
-            [self->_controlClient startWithExperimentalMode:NO
-                completion:^(NSDictionary<NSString *, id> *reply) {
-                    if ([reply[@"ok"] boolValue]) stage();
-                    else {
-                        if (scoped) [url stopAccessingSecurityScopedResource];
-                        [self setNotice:reply[@"message"] ?: @"macOS 启动失败"
-                                 success:NO];
-                    }
-                }];
-        }
     }];
 }
 
@@ -6569,24 +6526,11 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         }
     } else if ([action isEqualToString:@"stop"]) {
         [self runOperation:@MACWS_CONTROL_OP_STOP arguments:nil];
-    } else if ([action isEqualToString:@"glassdemo"]) {
-        [self runOperation:@MACWS_CONTROL_OP_LAUNCH_APP
-                 arguments:@{@MACWS_CONTROL_KEY_APP_ID: @"glassdemo"}];
-    } else if ([action isEqualToString:@"terminal"] ||
-               [action isEqualToString:@"vscode"] ||
-               [action isEqualToString:@"activity-monitor"] ||
-               [action isEqualToString:@"finder"] ||
-               [action isEqualToString:@"system-settings"] ||
-               [action isEqualToString:@"maps"] ||
-               [action isEqualToString:@"weather"] ||
-               [action isEqualToString:@"sublime"] ||
-               [action isEqualToString:@"steam"] ||
-               [action isEqualToString:@MACWS_CONTROL_APP_CS2] ||
-               [action isEqualToString:@"amadine"] ||
-               [action isEqualToString:@"word"] ||
-               [action isEqualToString:@"excel"] ||
-               [action isEqualToString:@"powerpoint"] ||
-               [action isEqualToString:@"asphalt"]) {
+    } else if ([action isEqualToString:@"installed-apps"]) {
+        [self showInstalledApps];
+    } else if ([action isEqualToString:@"install-app"]) {
+        [self chooseAppInstaller];
+    } else if (MacWSIsAppShortcutURL(action)) {
         [self launchApplicationIdentifier:action];
     } else if ([action isEqualToString:@"recover"]) {
         [self recoverAction];
@@ -9392,12 +9336,8 @@ static void MacWSDeduplicateWindowScenes(void) {
             [controller performURLAction:host];
             break;
         }
-        if ([@[@"status", @"start", @"start-experimental", @"stop",
-               @"glassdemo", @"terminal", @"vscode", @"activity-monitor", @"finder",
-               @"system-settings", @"maps", @"weather", @"sublime", @"steam",
-               @MACWS_CONTROL_APP_CS2,
-               @"amadine", @"word", @"excel",
-               @"powerpoint", @"asphalt",
+        if (MacWSIsAppShortcutURL(host) ||
+            [@[@"status", @"start", @"start-experimental", @"stop",
                @"recover", @"repair", @"repair-desktop", @"capture",
                @"retina-standard", @"retina-larger",
                @"test-open-file", @"test-quit", @"test-pasteboard-write",
@@ -9432,7 +9372,7 @@ static void MacWSDeduplicateWindowScenes(void) {
                @"performance-hud-full", @"system-performance-hud-on",
                @"system-performance-hud-off",
                @"input-direct", @"input-trackpad", @"input-game",
-               @"hide-controls", @"show-controls"]
+               @"hide-controls", @"show-controls", @"installed-apps", @"install-app"]
               containsObject:host]) {
             MacWSViewController *controller = (MacWSViewController *)self.window.rootViewController;
             [controller performURLAction:host];

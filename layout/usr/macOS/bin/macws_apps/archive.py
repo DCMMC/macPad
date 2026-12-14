@@ -1,0 +1,184 @@
+"""Bundle extraction. Archive readers never choose filesystem destinations."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+import os
+import stat
+import subprocess
+import threading
+import zipfile
+
+from .pkg import extract_pkg
+from .tree import Tree, MAX_BYTES, MAX_ENTRIES, bundle_root, check_space, copy_exact, copy_bundle, parts_of
+
+READER = Path("/var/jb/usr/macOS/bin/macpad-7zz")
+READER_FALLBACK = Path("/var/jb/usr/bin/7z")
+FORMAT_ERROR = "无法读取磁盘映像，请使用未加密的 HFS+ 或 APFS 映像，或下载 ZIP 版"
+
+
+def _wanted(path: str) -> bool:
+    return (not path.startswith("__MACOSX/") and not path.split("/")[-1].startswith("._")
+            and (bool(bundle_root(path)) or path.lower().endswith(".pkg")))
+
+
+def _write(tree, name, kind, stream, size, mode, symlink=None):
+    if not _wanted(name):
+        copy_exact(stream, size)
+    elif kind == "d":
+        if size:
+            raise ValueError("目录大小异常")
+        tree.directory(name)
+    elif kind == "l":
+        if not 0 < size <= 1025:
+            raise ValueError("符号链接长度异常")
+        target = stream.read(size)
+        if len(target) != size:
+            raise ValueError("符号链接不完整")
+        text = target.removesuffix(b"\0").decode("utf-8")
+        if symlink and text != symlink:
+            raise ValueError("磁盘映像的符号链接与目录不匹配")
+        tree.link(name, text)
+    elif kind == "-":
+        tree.file(name, stream, size, mode)
+    else:
+        raise ValueError("安装包包含不支持的文件类型")
+
+
+def _zip(source, dest):
+    tree = Tree(dest)
+    with source.open("rb") as stream:
+        # ZipFile allocates the complete central directory in its constructor.
+        # Reuse its bounded EOCD/ZIP64 reader first, on the same descriptor.
+        end = zipfile._EndRecData(stream)
+        if not end or end[zipfile._ECD_SIZE] > 32 << 20 or end[zipfile._ECD_ENTRIES_TOTAL] > MAX_ENTRIES:
+            raise ValueError("ZIP 目录过大、文件过多或数据不完整")
+        with zipfile.ZipFile(stream) as archive:
+            _unpack_zip(archive, tree)
+    tree.finish()
+
+
+def _unpack_zip(archive, tree):
+    items = archive.infolist()
+    if len(items) > MAX_ENTRIES or sum(i.file_size for i in items) > MAX_BYTES:
+        raise ValueError("ZIP 解压后过大或文件过多")
+    for item in items:
+        name = item.filename.removesuffix("/")
+        if item.orig_filename != item.filename or item.flag_bits & 1:
+            raise ValueError("无法读取加密或名称异常的 ZIP 文件")
+        if not _wanted(name):
+            continue
+        parts_of(name)
+        mode = item.external_attr >> 16 if item.create_system == 3 else 0
+        kind = stat.filemode(mode)[0] if stat.S_IFMT(mode) else "-"
+        with archive.open(item) as f:
+            _write(tree, name, "d" if item.is_dir() else kind, f, item.file_size, mode)
+            if f.read(1):
+                raise ValueError("ZIP 文件大小与目录不匹配")
+
+
+@contextmanager
+def _seven(reader, operation, source):
+    # Only list and stream to stdout. Never allow the decoder to create paths,
+    # apply ownership, prompt for a password or inherit the foreground terminal.
+    args = [str(reader), operation, "-sns-", "-sccUTF-8", "-y",
+            "-slt" if operation == "l" else "-so", "--", str(source.resolve())]
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          stdin=subprocess.DEVNULL, env={"PATH": "/var/jb/usr/bin:/usr/bin:/bin",
+                          "LANG": "en_US.UTF-8"}) as process:
+        deadline = threading.Timer(300, process.kill)
+        deadline.start()
+        try:
+            yield process.stdout
+            if process.wait() != 0:
+                raise ValueError(FORMAT_ERROR)
+        finally:
+            deadline.cancel()
+            if process.poll() is None:
+                process.kill()
+
+
+def _listing(data):
+    header, sep, body = data.decode("utf-8").partition("\n----------\n")
+    types = [line[7:] for line in header.split("\n") if line.startswith("Type = ")]
+    if not sep or types not in (["Dmg", "APFS"], ["Dmg", "HFS"], ["HFS"], ["APFS"]):
+        if "Dmg" in types and "APFS" in header:
+            raise ValueError("此映像需要新版 APFS 读取器，请更新 macPad 或下载 ZIP 版")
+        raise ValueError(FORMAT_ERROR)
+    entries = []
+    total = 0
+    for block in body.rstrip("\n").split("\n\n"):
+        fields = {}
+        for line in block.split("\n"):
+            key, equals, value = line.partition(" = ")
+            if not equals or key in fields:
+                raise ValueError(FORMAT_ERROR)
+            fields[key] = value
+        name, mode = fields.get("Path"), fields.get("Mode", "")
+        if (not name or not mode or "Size" not in fields or
+                fields.get("Alternate Stream") == "+" or fields.get("Hard Link")):
+            raise ValueError(FORMAT_ERROR)
+        size = int(fields["Size"] or "0")
+        total += size
+        if size < 0 or total > MAX_BYTES or len(entries) >= MAX_ENTRIES:
+            raise ValueError("磁盘映像解压后过大或文件过多")
+        if _wanted(name):
+            parts_of(name)
+            if any(c in mode for c in "sStT"):
+                raise ValueError("不支持包含特殊权限的文件")
+        entries.append((name, mode, size, fields.get("Symbolic Link")))
+    return entries, total
+
+
+def _dmg(source, dest, reader):
+    if not reader.is_file():
+        raise ValueError("未安装磁盘映像读取器，请安装 macPad 的 7zz 组件或改用 ZIP")
+    with _seven(reader, "l", source) as listing:
+        data = listing.read((32 << 20) + 1)
+        if len(data) > 32 << 20:
+            raise ValueError("磁盘映像目录过大")
+    entries, total = _listing(data)
+    check_space(dest, total)
+    tree = Tree(dest)
+    with _seven(reader, "x", source) as stream:
+        for name, mode, size, target in entries:
+            _write(tree, name, mode[0], stream, size, 0o755 if "x" in mode else 0o644, target)
+        if stream.read(1):
+            raise ValueError("磁盘映像数据与目录不匹配")
+    tree.finish()
+
+
+def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=None) -> None:
+    suffix = source.suffix.lower()
+    if source.is_symlink():
+        raise ValueError("请选择实际文件，不能使用替身")
+    if suffix == ".app" and source.is_dir():
+        copy_bundle(source, dest)
+        return
+    if not source.is_file() or source.stat().st_size > MAX_BYTES:
+        raise ValueError("请选择小于 8 GiB 的安装包")
+    if suffix == ".pkg":
+        extract_pkg(source, dest, guest_version=guest_version)
+        return
+    if suffix == ".zip":
+        _zip(source, dest)
+    elif suffix == ".dmg":
+        _dmg(source, dest, reader or (READER if READER.is_file() else READER_FALLBACK))
+    else:
+        raise ValueError("请选择 DMG、PKG、ZIP 或 .app")
+    # Some vendors ship a single flat installer inside a disk image.
+    if not any(bundles(dest)):
+        packages = [p for p in dest.rglob("*") if p.suffix.lower() == ".pkg" and p.is_file()]
+        if len(packages) == 1:
+            payload = dest / ".payload"
+            payload.mkdir()
+            extract_pkg(packages[0], payload, guest_version=guest_version)
+
+
+def bundles(dest):
+    for directory, folders, _ in os.walk(dest, followlinks=False):
+        for name in folders[:]:
+            if name.lower().endswith(".app"):
+                folders.remove(name)
+                if not name.startswith("."):
+                    yield Path(directory) / name

@@ -1,0 +1,195 @@
+"""Run the production Foundation catalog against disposable guest trees."""
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = ROOT / "MacWSHost"
+LAUNCH = HOST / "Launch"
+HOSTD = ROOT / "macwshostd"
+
+
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("clang"), "Apple Foundation required")
+class HostAppCatalog(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        build = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(build.cleanup)
+        cls.probe = Path(build.name) / "catalog"
+        program = r"""
+#import "MacWSAppCatalog.h"
+#import "MacWSApplicationPath.h"
+#import "MacWSHostLog.h"
+#import "macws_control_protocol.h"
+#include <stdio.h>
+
+void HostLog(NSString *format, ...) { (void)format; }
+int main(int argc, const char **argv) { @autoreleasepool {
+    if (argc != 3) return 2;
+    NSString *query = @(argv[2]);
+    NSMutableArray *apps = [NSMutableArray array];
+    NSMutableDictionary *resolved = [NSMutableDictionary dictionary];
+    for (MacWSInstalledApp *app in MacWSReadInstalledApps(@(argv[1]))) {
+        if (![app matchesQuery:query]) continue;
+        [apps addObject:app.guestPath];
+        resolved[app.guestPath] = ResolveExecutableRootPath(argv[1], app.guestPath.UTF8String, NULL)
+            ?: NSNull.null;
+    }
+    NSMutableArray *shortcuts = [NSMutableArray array];
+    for (MacWSAppShortcut *s in MacWSAppShortcuts()) {
+        [shortcuts addObject:@[s.identifier, s.availabilityKey, @(s.requiresConfirmation),
+            @(s.hiddenWhenUnavailable), @(MacWSIsAppShortcutURL(s.identifier)),
+            [s titleForEnglish:YES], [s titleForEnglish:NO], s.symbol]];
+    }
+    NSDictionary *result = @{
+        @"apps":apps, @"shortcuts":shortcuts, @"resolved":resolved,
+        @"match":MacWSShortcutForQuery(query).identifier ?: @"",
+        @"url":@(MacWSIsAppShortcutURL(query)),
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
+    fwrite(data.bytes, 1, data.length, stdout);
+    return 0;
+} }
+"""
+        subprocess.run(["clang", "-x", "objective-c", "-", "-fobjc-arc", "-Wall", "-Wextra",
+                        "-Werror", "-I", str(LAUNCH), "-I", str(ROOT / "include"),
+                        "-I", str(HOSTD), "-framework", "Foundation",
+                        str(LAUNCH / "MacWSAppCatalog.m"), str(HOSTD / "MacWSApplicationPath.m"),
+                        "-o", str(cls.probe)], input=program, text=True, check=True)
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "guest"
+
+    def catalog(self, query=""):
+        return json.loads(subprocess.check_output([self.probe, self.root, query], timeout=5))
+
+    def bundle(self, path, **metadata):
+        contents = self.root / path / "Contents"
+        binary = contents / "MacOS" / "App Binary"
+        binary.parent.mkdir(parents=True)
+        binary.touch(mode=0o755)
+        info = {"CFBundleExecutable": binary.name, **metadata}
+        (contents / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+        return contents
+
+    def test_pinned_shortcuts_and_online_confirmation(self):
+        shortcuts = self.catalog()["shortcuts"]
+        self.assertEqual([row[0] for row in shortcuts],
+                         ["glassdemo", "terminal", "activity-monitor", "finder", "vscode",
+                          "system-settings", "maps", "weather", "sublime", "steam",
+                          "cs2", "cs2-online", "amadine", "word", "excel", "powerpoint"])
+        for name, key, confirm, hide, url, en, zh, symbol in shortcuts:
+            self.assertTrue(en and zh and symbol)
+            self.assertEqual(key, name.replace("-", "_") + "_available")
+            self.assertEqual(confirm, name == "cs2-online")
+            self.assertEqual(hide, name in ("cs2", "cs2-online"))
+            self.assertEqual(url, not confirm)
+        self.assertTrue(self.catalog("asphalt")["url"])
+        for query, expected in [("cs2-online", ""), ("Counter-Strike 2 (Online Preview)", ""),
+                                ("Counter Strike 2", "cs2"), (" PPT ", "powerpoint"),
+                                ("VS code", "vscode"), ("终端", "terminal"), ("天气", "weather"),
+                                ("Other Terminal", ""), ("/Applications/Steam Tools.app", "")]:
+            with self.subTest(query=query):
+                result = self.catalog(query)
+                self.assertEqual(result["match"], expected)
+                self.assertFalse(result["url"])
+
+    def test_all_roots_duplicate_names_search_exact_launch_and_rescan(self):
+        path = "Applications/Steam Tools.app"
+        user = "Users/root/" + path
+        mobile = "Users/mobile/" + path
+        self.assertEqual(self.catalog()["apps"], [])
+        app = self.bundle(path, CFBundleName="游戏助手", CFBundleIdentifier="com.example.Tool")
+        self.bundle(user, CFBundleDisplayName="Steam", CFBundleName=1337)
+        self.bundle(mobile, CFBundleIdentifier="com.example.Mobile")
+        result = self.catalog("tools")
+        paths = ["/" + name for name in (path, mobile, user)]
+        self.assertEqual(result["apps"], paths)
+        self.assertEqual(result["resolved"], {p: p + "/Contents/MacOS/App Binary" for p in paths})
+        self.assertEqual(self.catalog("example.mobile")["apps"], ["/" + mobile])
+        for query in ["助手", "EXAMPLE.tool"]:
+            self.assertEqual(self.catalog(query)["apps"], ["/" + path])
+        self.assertEqual(self.catalog("Steam Tools")["match"], "")
+        (app / "Info.plist").unlink()
+        self.assertEqual(self.catalog()["apps"], ["/" + mobile, "/" + user])
+
+    def test_discovery_skips_malformed_hidden_nested_and_linked_bundles(self):
+        self.bundle("Applications/.staged.app")
+        self.bundle("Users/mobile/Applications/.macpad-import-123/Stage.app")
+        self.bundle("Applications/Folder/Helper.app")
+        self.bundle("Applications/bad.app", CFBundleExecutable=["array"])
+        self.bundle("Applications/nonleaf.app", CFBundleExecutable="../MacOS/App Binary")
+        self.bundle("Applications/missing.app", CFBundleExecutable="Missing")
+        app = self.bundle("Applications/No Mode.app")
+        (app / "MacOS/App Binary").chmod(0o644)
+        outside = self.bundle("Elsewhere/Other.app")
+        (self.root / "Applications/Link.app").symlink_to(outside.parent)
+        linked = self.bundle("Applications/Linked Binary.app")
+        (linked / "MacOS/App Binary").unlink()
+        (linked / "MacOS/App Binary").symlink_to(outside / "MacOS/App Binary")
+        (self.bundle("Applications/Oversized.app") / "Info.plist").write_bytes(b"x" * 4194305)
+        self.assertEqual(self.catalog()["apps"], [])
+
+    def test_mobile_redirects_and_blocking_manifest_do_not_hide_valid_siblings(self):
+        base = "Users/mobile/Applications/"
+        original = self.bundle(base + "工具 App.app")
+        (original.parent.parent / "Alias.app").symlink_to(original.parent)
+        for component in ("Contents", "Contents/MacOS", "Contents/MacOS/App Binary"):
+            alias = self.bundle(base + component.split("/")[-1] + ".app").parent / component
+            if alias.is_dir():
+                shutil.rmtree(alias)
+            else:
+                alias.unlink()
+            alias.symlink_to(original.parent / component)
+        pipe = self.bundle(base + "Pipe.app") / "Info.plist"
+        pipe.unlink()
+        os.mkfifo(pipe)
+        expected = "/" + base + "工具 App.app"
+        result = self.catalog()
+        self.assertEqual(result["apps"], [expected])
+        self.assertEqual(result["resolved"], {expected: expected + "/Contents/MacOS/App Binary"})
+
+    def test_no_parent_link_or_blocking_manifest(self):
+        outside = self.bundle("Elsewhere/root/Applications/Example.app")
+        self.bundle("Elsewhere/mobile/Applications/Example.app")
+        (self.root / "Users").symlink_to(self.root / "Elsewhere")
+        manifest = self.bundle("Applications/Linked.app") / "Info.plist"
+        manifest.unlink()
+        manifest.symlink_to(outside / "Info.plist")
+        pipe = self.bundle("Applications/Pipe.app") / "Info.plist"
+        pipe.unlink()
+        os.mkfifo(pipe)
+        self.assertEqual(self.catalog()["apps"], [])
+
+
+class HostAppCatalogWiring(unittest.TestCase):
+    def test_installer_and_picker_use_exact_path_window_transaction(self):
+        source = (HOST / "main.m").read_text()
+        self.assertIn("if ([MacWSAppInstaller handlesURL:url])", source)
+        self.assertEqual(source.count("[weakSelf openGuestAppPath:guestPath]"), 2)
+        self.assertIn("if (ready) [self runOperation:@MACWS_CONTROL_OP_LAUNCH_PATH", source)
+        launch = source.split("- (void)runOperation:", 1)[1].split("- (void)primaryAction", 1)[0]
+        self.assertIn("@MACWS_CONTROL_OP_LAUNCH_PATH", launch)
+        self.assertIn("if (ok && (pathLaunch ||", launch)
+        self.assertIn('reply[@"launched_app_pid"]', launch)
+        self.assertIn("self->_pendingApplicationWindowPID = launchedPID;", launch)
+        self.assertIn("[self schedulePendingApplicationWindowRetry];", launch)
+        self.assertIn("[self->_metalView requestStreamWindowList];", launch)
+
+    def test_catalog_io_is_explicit_and_off_main_queue(self):
+        code = (LAUNCH / "MacWSAppCatalogPicker.m").read_text()
+        begin = code.index("dispatch_async(dispatch_get_global_queue(")
+        scan = code.index("MacWSReadInstalledApps(")
+        finish = code.index("dispatch_async(dispatch_get_main_queue()")
+        self.assertLess(begin, scan)
+        self.assertLess(scan, finish)
+        self.assertNotIn("MacWSReadInstalledApps(", (HOST / "main.m").read_text())
+        self.assertIn("open(path)", code.split("didSelectRowAtIndexPath:", 1)[1])

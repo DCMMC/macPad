@@ -21,6 +21,8 @@ MacWSHost_FILES = main.m MacWSControlClient.m MacWSStreamClient.m \
 	Rendering/MacWSMetalView.m \
 	Transport/MacWSCatalystDrawableReceiver.m \
 	Rendering/MacWSCatalystDrawableCompositor.m \
+	Launch/MacWSAppCatalog.m Launch/MacWSAppCatalogPicker.m \
+	Launch/MacWSAppInstaller.m \
 	Launch/MacWSCatalystLaunchCoordinator.m \
 	Compatibility/MacWSMappedFrame.m \
 	MacWSMenuClient.m \

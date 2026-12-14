@@ -243,6 +243,8 @@ if [ "$FAST" = "1" ]; then
         echo "FAST: built libmachook not found in .theos/obj — falling back to full"
         FAST=0
     else
+        # Validate both loader dependencies before replacing a running installation.
+        bash "$SCRIPT_DIR/ensure_chroot_substrate.sh"
         echo "==> FAST: copying built libmachook to /var/jb/usr/macOS/lib/"
         # rm before cp so target gets a FRESH INODE — avoids the stale-codesign-cache
         # AMFI Invalid Page bug (see [[ondevice-arm64e-libmachook-invalidpage-regression]]).

@@ -1,0 +1,39 @@
+#pragma once
+
+#import <Foundation/Foundation.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define MACWS_USER_APP_ROOT "/Users/mobile/Applications/"
+
+static inline NSDictionary *MacWSReadAppManifest(int contents) {
+    int fd = openat(contents, "Info.plist", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return nil;
+    struct stat info;
+    NSData *data = nil;
+    if (!fstat(fd, &info) && S_ISREG(info.st_mode) &&
+        info.st_size > 0 && info.st_size <= 4 * 1024 * 1024) {
+        NSFileHandle *file = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:NO];
+        data = [file readDataUpToLength:(NSUInteger)info.st_size error:NULL];
+    }
+    close(fd);
+    if (!data || data.length != (NSUInteger)info.st_size) return nil;
+    id plist = [NSPropertyListSerialization propertyListWithData:data
+        options:NSPropertyListImmutable format:NULL error:NULL];
+    return [plist isKindOfClass:NSDictionary.class] ? plist : nil;
+}
+
+// Host discovery and hostd must agree on the executable declared by an app.
+// Info.plist is external data. Never treat its value as a relative path, or
+// send NSString selectors to an arbitrary property-list object.
+static inline NSString *MacWSBundleExecutableName(NSDictionary *info) {
+    if (![info isKindOfClass:NSDictionary.class]) return nil;
+    NSString *name = info[@"CFBundleExecutable"];
+    if (![name isKindOfClass:NSString.class] || !name.length ||
+        [name isEqualToString:@"."] || [name isEqualToString:@".."] ||
+        [name rangeOfString:@"/"].location != NSNotFound ||
+        [name rangeOfString:@"\0"].location != NSNotFound)
+        return nil;
+    return name;
+}

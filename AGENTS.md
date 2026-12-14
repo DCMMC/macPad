@@ -326,6 +326,23 @@ Power, heat and memory:
 
 Application-specific memory:
 
+- The local app library uses the Host catalog and installer in
+  `MacWSHost/Launch/`, the unprivileged helper in
+  `layout/usr/macOS/bin/macws_apps/`, and hostd's canonical bundle resolver.
+  Preserve explicit confirmation, no-overwrite publication and the separate
+  Open action. The new library is `/Users/mobile/Applications` (UID 501).
+  Never retry failed downloads as root. Existing provisioned paths retain
+  their own launch profiles. Keep Steam IPC dispatch outside the GUI queue.
+- On iPad13,6 / 20D67, the prepared Sublime Text 4200 copy displayed its
+  editor and both plugin hosts from the user library. The unmodified vendor
+  build with the same version string was denied before a window. Hex Fiend
+  2.18.1 also failed exec policy. Archive extraction, code-page consistency,
+  OS admission and usable UI require separate evidence. A panel-only launch
+  may enter the full workspace only from the exact AppKit metrics generation.
+  Do not count zero IDs or transient windows. On stop, check the owner PID
+  and guest executable before terminating a user session. See
+  `docs/evidence/macpad-app-install-20261215.md`.
+
 - The optional M2 CS2 runtime has separate game-side and native Host GPU
   failure modes. After `MTLCommandBufferErrorAccessRevoked` / raw
   `SubmissionsIgnored`, a live Host may receive game drawables while every

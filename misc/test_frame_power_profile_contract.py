@@ -50,7 +50,9 @@ class FramePowerProfileContract(unittest.TestCase):
             reset_start)
         reset = source[reset_start:snapshot_start]
         self.assertIn("MacWSPerformanceControllerForTargetPID", reset)
-        snapshot = source[snapshot_start:source.index("if ([@[", snapshot_start)]
+        shortcut_start = source.index("if (MacWSIsAppShortcutURL(host)", snapshot_start)
+        snapshot = source[snapshot_start:shortcut_start]
+        self.assertIn("break;", snapshot)
         self.assertIn("MacWSPerformanceControllerForTargetPID", snapshot)
         self.assertIn('[host hasPrefix:@"screenshot-"]', snapshot)
         self.assertIn('[host hasPrefix:@"performance-gesture-"]', snapshot)

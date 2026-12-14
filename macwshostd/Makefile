@@ -6,7 +6,7 @@ include $(THEOS)/makefiles/common.mk
 
 TOOL_NAME = macwshostd
 
-macwshostd_FILES = main.m
+macwshostd_FILES = main.m MacWSSteamIPC.m MacWSApplicationPath.m
 macwshostd_FRAMEWORKS = Foundation
 macwshostd_CODESIGN_FLAGS = -S../entitlements.plist
 macwshostd_CFLAGS = -fobjc-arc -Wall -Wextra \

@@ -21,6 +21,7 @@ after-stage::
 	@mkdir -p $(THEOS_STAGING_DIR)/usr/macOS/share/certificates
 	@mkdir -p $(THEOS_STAGING_DIR)/usr/macOS/libexec/MacWSInteropService.app/Contents/MacOS
 	@rm -rf $(THEOS_STAGING_DIR)/usr/macOS/bin/__pycache__
+	@rm -rf $(THEOS_STAGING_DIR)/usr/macOS/bin/macws_apps/__pycache__
 	@rm -f $(THEOS_STAGING_DIR)/usr/macOS/bin/.ldid.entitlements.plist
 	@mkdir -p $(THEOS_STAGING_DIR)/usr/macOS/share/vscode/macwsguide.macws-aquarium-runner-0.0.2
 	@install -m 0644 misc/com.macwsguide.vscode.plist \
@@ -93,6 +94,20 @@ after-stage::
 			exit 1; \
 		fi
 	@echo '==> Staged thin arm64e + arm64 libmachook package payloads'
+
+# Optional APFS/HFS reader built by misc/build_app_archive_reader.sh. The
+# upstream source and notices are mandatory whenever the binary is packaged.
+APP_ARCHIVE_READER ?= $(THEOS_PROJECT_DIR)/tmp/macws-archive-reader
+ifneq ($(wildcard $(APP_ARCHIVE_READER)),)
+after-stage::
+	@mkdir -p "$(THEOS_STAGING_DIR)/usr/macOS/share/7zip"
+	@cd "$(APP_ARCHIVE_READER)/share/7zip" && install -m 0644 \
+		License.txt copying.txt unRarLicense.txt README.txt \
+		7zip-26.06.tar.gz build_app_archive_reader.sh \
+		"$(THEOS_STAGING_DIR)/usr/macOS/share/7zip/"
+	@install -m 0755 "$(APP_ARCHIVE_READER)/bin/macpad-7zz" \
+		"$(THEOS_STAGING_DIR)/usr/macOS/bin/macpad-7zz"
+endif
 
 # SpringBoard is arm64e and requires authenticated data fixups for Objective-C
 # and CF constant objects. The iPad's lld does not encode those fixups correctly

@@ -132,6 +132,16 @@ sudo bash /var/jb/var/mobile/macPad/misc/cleanup_all.sh
 
 Do not repeatedly restart WindowServer while it is looping.
 
+## Install a Mac application
+
+In Control Center, choose **Install App…** and select a trusted Apple silicon
+or Universal Mac application in Files. Confirm the import and choose **Open App**.
+Use **Installed Apps** to find the bundle by name or ID. The importer supports
+.app, ZIP, compatible HFS+/APFS DMG and app-only flat PKG files. Execution
+still depends on iPadOS policy and the macOS services the app requires.
+
+[安装说明 / Installation guide](docs/app-installation.md) · [Tested versions and limitations](docs/evidence/macpad-app-install-20261215.md)
+
 ## Develop and deploy changes
 
 Use the content-verified device pipeline rather than overwriting a live signed

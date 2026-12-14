@@ -26,7 +26,7 @@ Usage: bash misc/device_pipeline.sh [options]
 
   --sync-only                  Sync source and prove no content drift (default)
   --verify-only                Do not copy; fail if local/device source differs
-  --component NAME             runtime | display | input | workspace | host | hostd | compiler | libmachook | metal | full
+  --component NAME             runtime | display | input | workspace | host | hostd | apps | compiler | libmachook | metal | full
   --no-sync                    Build current device tree without synchronizing
   --restart-workspace          Rebuild the live GUI session after deployment and verify it
   --repair-desktop             Run the in-place desktop repair after deployment
@@ -69,7 +69,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$COMPONENT" in
-    sync|verify|runtime|display|input|workspace|host|hostd|compiler|libmachook|metal|full) ;;
+    sync|verify|runtime|display|input|workspace|host|hostd|apps|compiler|libmachook|metal|full) ;;
     *) echo "Unsupported component: $COMPONENT" >&2; exit 2 ;;
 esac
 
@@ -77,6 +77,9 @@ SSH_ARGS=(-p "$DEVICE_PORT" -o ConnectTimeout=8)
 RSYNC_SHELL="ssh -p $DEVICE_PORT -o ConnectTimeout=8"
 RSYNC_EXCLUDES=(
     --exclude=.git/
+    --exclude=/tmp/
+    --exclude=/macws-preview-*
+    --exclude=/.ldid.entitlements.plist
     --exclude=.theos/
     --exclude='*/.theos/'
     --exclude=packages/
@@ -337,8 +340,10 @@ done
 grep -Fqa 'repair-desktop' "\$BUILT"
 grep -Fqa 'performance-visible-target route=final-composite-catalog' "\$BUILT"
 grep -Fqa 'host_unique_frames_presented' "\$BUILT"
-sudo install -o root -g wheel -m 0755 "\$BUILT" \
-    /var/jb/Applications/MacWSHost.app/MacWSHost
+HOST=/var/jb/Applications/MacWSHost.app/MacWSHost
+sudo install -o root -g wheel -m 0755 "\$BUILT" "\$HOST.new"
+sudo mv -f "\$HOST.new" "\$HOST"
+cmp -s "\$BUILT" "\$HOST"
 hash=\$(ldid -arch arm64 -h /var/jb/Applications/MacWSHost.app/MacWSHost \
     2>/dev/null | grep CDHash= | cut -c8-)
 [ -n "\$hash" ] && sudo /var/jb/usr/bin/jbctl trustcache add "\$hash" >/dev/null
@@ -477,6 +482,7 @@ PROBE=.theos/obj/arm64/macws_control_probe
 [ -n "\$PROBE" ] && [ -x "\$PROBE" ]
 grep -Fqa 'metal-retarget source=' "\$PROBE"
 grep -Fqa 'steam-sem-timed-wait protocol=' "\$PROBE"
+if [ '$COMPONENT' != apps ]; then
 sudo install -o root -g wheel -m 0644 \
     "\$PROJECT/misc/repack_metallib_macabi.py" \
     /var/jb/usr/macOS/bin/repack_metallib_macabi.py
@@ -488,6 +494,7 @@ sudo install -o root -g wheel -m 0644 \
     /var/jb/usr/macOS/bin/macws_cs2_video_profile.py
 cmp -s "\$PROJECT/layout/usr/macOS/bin/macws_cs2_video_profile.py" \
     /var/jb/usr/macOS/bin/macws_cs2_video_profile.py
+fi
 sudo launchctl unload \
     /var/jb/Library/LaunchDaemons/com.macwsguide.hostd.plist \
     2>/dev/null || true
@@ -508,10 +515,58 @@ sleep 1
 cmp -s "\$BUILT" /var/jb/usr/macOS/bin/macwshostd
 grep -Fqa 'retarget-metal-library' /var/jb/usr/macOS/bin/macwshostd
 grep -Fqa 'auto-lower-known-air' /var/jb/usr/macOS/bin/macwshostd
-tail -n 20 /var/mobile/Library/Logs/MacWSHostd.log | \
-    grep -F 'protocol=9' | tail -1
+version=\$(awk '/^#define MACWS_CONTROL_VERSION /{print \$3}' include/macws_control_protocol.h | tr -d u)
+[ -n "\$version" ]
+/var/jb/usr/macOS/bin/macws_control_probe status | grep -F "protocol=\$version "
 /var/jb/usr/macOS/bin/macws_control_probe steam-sem-timed-wait-selftest | \
     grep -F 'valid=yes'
+REMOTE
+}
+
+sync_app_reader() {
+    local reader="$PROJECT_DIR/tmp/macws-archive-reader"
+    APP_READER_PATH=
+    if [ -f "$reader/bin/macpad-7zz" ]; then
+        APP_READER_PATH="$REMOTE_PROJECT/.app-reader"
+        rsync -rlpc -e "$RSYNC_SHELL" "$reader/" "$DEVICE:$APP_READER_PATH/"
+    fi
+}
+
+deploy_app_installer() {
+    sync_app_reader
+    if [ -n "$APP_READER_PATH" ]; then
+        # An overlay never removes files. Only deploy what was supplied locally.
+        run_privileged_device_script <<REMOTE
+set -euo pipefail
+cd '$APP_READER_PATH'
+dest=/var/jb/usr/macOS
+test -s share/7zip/License.txt
+test -s share/7zip/copying.txt
+test -s share/7zip/7zip-26.06.tar.gz
+sudo install -d -o root -g wheel -m 0755 "\$dest/share/7zip"
+sudo install -o root -g wheel -m 0644 share/7zip/{7zip-26.06.tar.gz,License.txt,copying.txt,unRarLicense.txt,README.txt,build_app_archive_reader.sh} "\$dest/share/7zip/"
+sudo install -o root -g wheel -m 0755 bin/macpad-7zz "\$dest/bin/macpad-7zz.new"
+sudo mv -f "\$dest/bin/macpad-7zz.new" "\$dest/bin/macpad-7zz"
+cmp -s bin/macpad-7zz "\$dest/bin/macpad-7zz"
+hash=\$(ldid -arch arm64 -h "\$dest/bin/macpad-7zz" | grep CDHash= | cut -c8-)
+[ -n "\$hash" ]
+sudo /var/jb/usr/bin/jbctl trustcache add "\$hash" >/dev/null
+"\$dest/bin/macpad-7zz" i | grep -F 'APFS'
+REMOTE
+    fi
+    run_privileged_device_script <<REMOTE
+set -euo pipefail
+cd '$REMOTE_PROJECT/layout/usr/macOS/bin'
+dest=/var/jb/usr/macOS/bin
+sudo install -d -o root -g wheel -m 0755 "\$dest/macws_apps"
+for f in macws_apps/{__init__,archive,bundle,install,pkg,tree}.py macws_verify_code_signature.py macws_install_app.py; do
+    sudo install -o root -g wheel -m 0644 "\$f" "\$dest/\$f"
+    cmp -s "\$f" "\$dest/\$f"
+done
+/var/jb/usr/bin/python3 -I -B "\$dest/macws_install_app.py" --help >/dev/null
+if ! [ -x "\$dest/macpad-7zz" ]; then
+    echo 'DMG support depends on the system reader. Run misc/build_app_archive_reader.sh locally for APFS.'
+fi
 REMOTE
 }
 
@@ -589,6 +644,7 @@ REMOTE
 }
 
 build_full() {
+    sync_app_reader
     echo "==> Incremental full package build/install (changed synced files have fresh mtimes)"
     run_privileged_device_script <<REMOTE
 set -euo pipefail
@@ -601,7 +657,7 @@ cd '$REMOTE_PROJECT'
 if find .theos ! -user "\$(id -u)" -print -quit 2>/dev/null | grep -q .; then
     sudo chown -R "\$(id -u):\$(id -g)" .theos
 fi
-THEOS='$THEOS_PATH' bash misc/build_on_ios.sh --resume
+APP_ARCHIVE_READER='$APP_READER_PATH' THEOS='$THEOS_PATH' bash misc/build_on_ios.sh --resume
 REMOTE
 }
 
@@ -670,11 +726,12 @@ fi
 
 case "$COMPONENT" in
     sync|verify) ;;
-    runtime) deploy_runtime_assets ;;
+    runtime) deploy_runtime_assets; deploy_app_installer ;;
     display) build_display ;;
     input) build_input ;;
     workspace) deploy_runtime_assets; build_workspace ;;
     host) build_host ;;
+    apps) deploy_app_installer; build_hostd; build_host ;;
     hostd) deploy_runtime_assets; build_hostd ;;
     compiler) build_compiler ;;
     libmachook) build_libmachook ;;
@@ -682,7 +739,7 @@ case "$COMPONENT" in
     full) build_full ;;
 esac
 
-if [ "$COMPONENT" != sync ] && [ "$COMPONENT" != verify ]; then
+if [ "$COMPONENT" != apps ] && [ "$COMPONENT" != sync ] && [ "$COMPONENT" != verify ]; then
     verify_runtime_artifacts
 fi
 if [ "$RESTART_WORKSPACE" -eq 1 ]; then
