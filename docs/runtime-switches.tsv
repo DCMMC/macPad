@@ -448,3 +448,15 @@ artifact	/tmp/macws_submit_type1_%u_%u.bin	off	diagnostic	Raw type-1 command dum
 artifact	/tmp/macws_stray_rt_c%02u_%02lu_pf%u_a%u.raw	off	Stray diagnostic	One-shot bounded intermediate texture readback created only by /tmp/macws_stray_rt_capture_now; commercial captures stay out of Git.
 artifact	/tmp/macws_stray_buf_c%02u_%02lu_r%u_i%u.raw	off	Stray diagnostic	One-shot bounded intermediate buffer readback created only by /tmp/macws_stray_rt_capture_now; commercial captures stay out of Git.
 artifact	/tmp/macws_vnc_rejected.bgra	off	diagnostic	Rejected VNC frame dump.
+env	MACPAD_ACCOUNT15_CTK	auto	Optional macPad account jobs	Selects the CryptoTokenKit namespace for the configured job.
+env	MACPAD_ACCOUNT15_FRONTDOOR	auto	Optional macPad account jobs	Identifies the account proxy entry point version.
+env	MACPAD_ACCOUNT15_LA	auto	Optional macPad account jobs	Selects the LocalAuthentication service namespace for the job.
+env	MACPAD_ACCOUNT15_REQUIRE_SANDBOX	auto	Optional macPad account jobs	Specifies the required sandbox role for the selected account process.
+env	MACPAD_ACCOUNT15_USER_SESSION	auto	Optional macPad account jobs	Specifies the account process login session.
+env	MACPAD_PRIVATE_APPLE_ACCOUNT	auto	Optional macPad account jobs	Identifies the private account environment.
+env	MACPAD_TARGET_MACOS_VERSION	auto	Optional macPad account jobs	Identifies the macOS userspace version selected by the job.
+env	MACWS_PRIVATE_CACHE_DIR	auto	Optional macPad account jobs	Directory for the private dyld cache.
+env	MACWS_PRIVATE_CACHE_LIFECYCLE	auto	Optional macPad account jobs	Enables the per-job cache lifecycle.
+env	MACWS_SESSION_CACHE_DIR	auto	Optional macPad account jobs	User session cache directory.
+env	MACWS_SESSION_TEMP_DIR	auto	Optional macPad account jobs	User session temporary directory.
+env	MACWS_SESSION_USER_DIR	auto	Optional macPad account jobs	User session working directory.
