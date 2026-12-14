@@ -343,6 +343,47 @@ Application-specific memory:
   and guest executable before terminating a user session. See
   `docs/evidence/macpad-app-install-20261215.md`.
 
+- The 2026-12-15 compatibility passes cover shared service and input routes,
+  explicit document delivery, installed-app inspection and a limited matrix.
+  Keep macOS platform minima separate from Mac Catalyst deployment targets.
+  The latter are inspection-only. Direct imports and a readable main image
+  cannot predict platform admission. The M1 rejected IINA 1.5.2 and Sublime
+  Text 4215 even though neither report identified a missing direct import.
+  See `docs/evidence/macpad-compatibility-20261215.md`.
+- A document can create the first window. Resolve the exact executable and
+  recheck the process and AppInput endpoint owner before dispatch. Publish
+  the private sidecar for that UID and require the matching private ACK.
+  Never substitute a prior foreground PID. A failed default handler may
+  already have received the event, so only the user's explicit Open With
+  choice can request a second delivery. Do not import a second copy.
+- Preserve the provider UUID directory when offering Open With. Rank declared
+  types without dropping other apps. Shutdown also owns standalone top-level
+  custom-path sessions. Exclude nested helpers and managed jobs and recheck
+  executable identity before signaling, including after a TERM grace period.
+  Failure to confirm ownership must preserve the process.
+- The four phases cover capabilities. See `docs/macpad-compatibility.md`.
+  On the M1, a 12-app read-only pass inspected 28 components. All results
+  remained untested. Safari showed its shell while WebKit XPC lookups were
+  denied. LaunchServices exposed 49 Settings records including the nested
+  General extension, yet its exec failed. AppleID and Headphone extensions
+  appeared while Appearance was selected. Keep catalog, observed process,
+  service response, content and interaction separate. Never retire a visible
+  shell as windowless on an extension timeout. Use the bounded offline
+  `misc/macws_app_runtime.py` only within one process lifetime.
+- Direct fullscreen finger taps can borrow the cursor for a system-surface
+  click. Restore the real prior position only for a confirmed different owner.
+  Preserve actual pointer hover, drag, exact-window and legacy behavior.
+  The protocol replay cleared Dock magnification. Hardware timing is pending.
+- Control Center pages share the same Scene and targets. Repeated workspace
+  START waits for fresh job state on the serialized queue. Reuse requires
+  the live service set, sockets, root and ready state. Leave incomplete live
+  sessions intact. Preserve explicit repair. SQLite resource read batches
+  never replace a fresh stat or a final image recheck.
+- AudioUnit forwarding must never call its own replacement. Check the
+  resolved function and the bound framework import. On the original Weather
+  capture a Swift task consumed 0.681 of 0.682 CPU seconds. A later populated
+  weather view had a different workload. Do not use this as a power A/B.
+
 - The optional M2 CS2 runtime has separate game-side and native Host GPU
   failure modes. After `MTLCommandBufferErrorAccessRevoked` / raw
   `SubmissionsIgnored`, a live Host may receive game drawables while every

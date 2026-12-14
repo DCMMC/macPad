@@ -95,7 +95,7 @@ static NSDictionary<NSString *, id> *MacWSDictionaryFromReply(xpc_object_t reply
     const char *stringKeys[] = {
         "message", "phase", "last_error", "hostd_log",
         "safety_trip", "active_app_id", "windowserver_log", "input_log",
-        "postinst_log", "startup_log",
+        "postinst_log", "startup_log", MACWS_CONTROL_KEY_APP_PATH,
     };
     for (NSUInteger i = 0; i < sizeof(stringKeys) / sizeof(stringKeys[0]); i++) {
         xpc_object_t value = xpc_dictionary_get_value(reply, stringKeys[i]);

@@ -42,7 +42,8 @@
 #import "macws_stream_protocol.h"
 #import "macws_text_input.h"
 #import "macws_window_configuration.h"
-#import "MacWSCatalystInputPolicy.h"
+#import "Compatibility/MacWSScrollInputPolicy.h"
+#include "Compatibility/MacWSProcessEnvironment.h"
 #import "MacWSInputLatency.h"
 
 // The Theos target uses an iPhoneOS SDK, which omits these macOS declarations
@@ -1507,6 +1508,7 @@ static uint32_t MacWSAppInputGestureBaseWindowNumber;
 // corresponding AppKit session balanced across the finger -> momentum split.
 // Main-thread only.
 static CFTypeRef MacWSAppInputScrollSessionWindow;
+static MacWSChromiumScrollSession MacWSAppInputChromiumScroll;
 static uint64_t MacWSAppInputScrollSessionGeneration;
 // Main-thread-only diagnostic witness for whether the real hit NSControl
 // changed state after AppKit dispatch. It is observational: no setter/action
@@ -3154,6 +3156,7 @@ static void MacWSEndAppInputScrollSession(void) {
     }
     CFTypeRef previous = MacWSAppInputScrollSessionWindow;
     MacWSAppInputScrollSessionWindow = NULL;
+    MacWSAppInputChromiumScroll = (MacWSChromiumScrollSession){0};
     if (previous) CFRelease(previous);
 }
 
@@ -5851,25 +5854,6 @@ static BOOL MacWSWindowPointRequiresSystemScroll(id window,
     return hasNativeAppKitTarget;
 }
 
-static BOOL MacWSWindowPointUsesProcessLocalPreciseScroll(
-        id window, CGPoint windowPoint) {
-    if (MacWSCatalystWindowUsesProcessLocalInputAtPoint(
-            window, windowPoint)) return YES;
-    Class electronWindowClass = objc_getClass("ElectronNSWindow");
-    return window && electronWindowClass &&
-        ((MacWSMsgBoolID)objc_msgSend)(
-            window, sel_registerName("isKindOfClass:"),
-            (id)electronWindowClass);
-}
-
-static BOOL MacWSWindowUsesElectronPreciseScroll(id window) {
-    Class electronWindowClass = objc_getClass("ElectronNSWindow");
-    return window && electronWindowClass &&
-        ((MacWSMsgBoolID)objc_msgSend)(
-            window, sel_registerName("isKindOfClass:"),
-            (id)electronWindowClass);
-}
-
 // CGEventPost of a pixel-unit event is the ideal route and is exactly what the
 // installed OSXvnc binary uses. Runtime on VSCode PID 64433 nevertheless
 // proved that Electron's target process can construct/post that event while
@@ -5909,8 +5893,7 @@ static BOOL MacWSPostSystemScrollEvent(
     // VSCode. The existing generic Catalyst policy identifies only the client
     // area, so title bars and every native AppKit window retain the proven
     // WindowServer route while Catalyst receives the precise pixel NSEvent.
-    if (MacWSWindowPointUsesProcessLocalPreciseScroll(
-            window, windowPoint)) return NO;
+    // The caller has already excluded process-local routes.
     if (!window) return NO;
     static MacWSPostLegacyScrollEvent postScroll;
     static dispatch_once_t onceToken;
@@ -10779,8 +10762,21 @@ static void MacWSPostInputOnMainThread(MacWSInputRecord record) {
     BOOL exactPointerStart = record.kind == MacWSInputKindTouchDown ||
         record.kind == MacWSInputKindTap ||
         record.kind == MacWSInputKindSecondaryTap;
-    BOOL processLocalPreciseScroll = record.kind == MacWSInputKindScroll &&
-        MacWSWindowPointUsesProcessLocalPreciseScroll(window, windowPoint);
+    MacWSScrollRoute scrollRoute = MacWSScrollNative;
+    if (record.kind == MacWSInputKindScroll) {
+        scrollRoute = MacWSResolveScrollRoute(
+            &record, window, windowNumber, windowPoint,
+            (__bridge id)MacWSAppInputScrollSessionWindow,
+            MacWSAppInputChromiumScroll);
+        // A new native gesture in the same mixed window must never inherit a
+        // renderer latch, even if the previous stream lost its final packet.
+        if (MacWSAppInputChromiumScroll.windowNumber &&
+            (record.flags & MacWSInputFlagScrollBegan) &&
+            (!(record.flags & MacWSInputFlagScrollMomentum) ||
+             scrollRoute != MacWSScrollChromiumRenderer))
+            MacWSEndAppInputScrollSession();
+    }
+    BOOL processLocalPreciseScroll = scrollRoute != MacWSScrollNative;
     BOOL beginsSystemScroll = record.kind == MacWSInputKindScroll &&
         (record.flags & MacWSInputFlagScrollBegan) != 0 &&
         !processLocalPreciseScroll &&
@@ -10819,10 +10815,10 @@ static void MacWSPostInputOnMainThread(MacWSInputRecord record) {
         MacWSClearDeferredRFBMoveEvents();
         return;
     }
-    BOOL catalystContentInput =
+    BOOL catalystContentInput = exactPointerStart &&
         MacWSCatalystWindowUsesProcessLocalInputAtPoint(window, windowPoint);
-    id exactContentView = ((MacWSMsgID)objc_msgSend)(
-        window, sel_registerName("contentView"));
+    id exactContentView = record.kind == MacWSInputKindTouchDown
+        ? ((MacWSMsgID)objc_msgSend)(window, sel_registerName("contentView")) : nil;
     CGPoint exactContentPoint = exactContentView
         ? ((MacWSMsgPointPointID)objc_msgSend)(
             exactContentView, sel_registerName("convertPoint:fromView:"),
@@ -10963,7 +10959,7 @@ static void MacWSPostInputOnMainThread(MacWSInputRecord record) {
         MacWSClearDeferredRFBMoveEvents();
         return;
     }
-    if (record.kind == MacWSInputKindScroll &&
+    if (record.kind == MacWSInputKindScroll && !processLocalPreciseScroll &&
         MacWSPostSystemScrollEvent(
             record, screenPoint, screenFrame, window, windowPoint, windowNumber,
             globalWindowNumber)) {
@@ -10974,7 +10970,7 @@ static void MacWSPostInputOnMainThread(MacWSInputRecord record) {
     }
     if (record.kind == MacWSInputKindScroll) {
         if (record.source == MacWSInputSourceFinger &&
-            MacWSWindowUsesElectronPreciseScroll(window) &&
+            scrollRoute == MacWSScrollElectron &&
             (record.flags & MacWSInputFlagScrollChanged)) {
             // The process-local Electron route is pixel-precise (runtime CDP
             // evidence above), but Chromium applies less content travel than
@@ -11025,8 +11021,16 @@ static void MacWSPostInputOnMainThread(MacWSInputRecord record) {
             // view/action is named here.
             SEL latchScrollTarget = sel_registerName(
                 "_latchViewForScrollEvent:");
-            if (record.flags & MacWSInputFlagScrollBegan)
+            if (record.flags & MacWSInputFlagScrollBegan) {
                 MacWSBeginAppInputScrollSession(window);
+                if (scrollRoute == MacWSScrollChromiumRenderer) {
+                    MacWSAppInputChromiumScroll = (MacWSChromiumScrollSession){
+                        .windowNumber = (uint32_t)windowNumber,
+                        .source = record.source,
+                        .momentum = (record.flags & MacWSInputFlagScrollMomentum) != 0,
+                    };
+                }
+            }
             if (((MacWSMsgBoolSEL)objc_msgSend)(
                     window, sel_registerName("respondsToSelector:"),
                     latchScrollTarget)) {
@@ -11053,6 +11057,8 @@ static void MacWSPostInputOnMainThread(MacWSInputRecord record) {
                 // A producer failure must not leak AppKit's view-scrolling
                 // state forever. A real momentum Began advances the generation
                 // within one display interval and cancels this bounded guard.
+                if (scrollRoute == MacWSScrollChromiumRenderer)
+                    MacWSAppInputChromiumScroll.awaitingMomentum = YES;
                 MacWSScheduleAppInputScrollSessionTimeout(window);
             } else {
                 MacWSEndAppInputScrollSession();
@@ -11072,9 +11078,11 @@ static void MacWSPostInputOnMainThread(MacWSInputRecord record) {
                     scrollEvent, sel_registerName("scrollingDeltaX")),
                 ((double (*)(id, SEL))objc_msgSend)(
                     scrollEvent, sel_registerName("scrollingDeltaY")),
-                processLocalPreciseScroll
-                    ? "NSWindow.sendEvent-precise"
-                    : "NSWindow.sendEvent-discrete-fallback");
+                scrollRoute == MacWSScrollChromiumRenderer
+                    ? "NSWindow.sendEvent-precise-chromium-renderer"
+                    : processLocalPreciseScroll
+                        ? "NSWindow.sendEvent-precise"
+                        : "NSWindow.sendEvent-discrete-fallback");
             fflush(stderr);
         }
         return;
@@ -13543,10 +13551,8 @@ static void MacWSScheduleAppInputBridgeInstall(unsigned attempt) {
 }
 
 __attribute__((constructor)) static void MacWSInstallAppInputBridge(void) {
-    const char *utility_process = getenv("MACWS_UTILITY_PROCESS");
-    if (utility_process && strcmp(utility_process, "1") == 0) return;
-    const char *shell_env = getenv("VSCODE_RESOLVING_ENVIRONMENT");
-    if (shell_env && strcmp(shell_env, "1") == 0) return;
+    if (MacWSIsUtilityProcess()) return;
+    if (MacWSIsResolvingShellEnvironment()) return;
     MacWSInstallAppInputBridgeNow();
     if (atomic_load_explicit(&MacWSAppInputInstallState,
                              memory_order_acquire) != 2) {

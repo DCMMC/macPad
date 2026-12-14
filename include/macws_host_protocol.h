@@ -429,6 +429,8 @@ enum {
     // endpoint keeps its native per-window scroll target latched across that
     // boundary; without this explicit contract it must end the session now.
     MacWSInputFlagScrollWillMomentum = 1u << 7,
+    // Kind-specific alias for a primary tap, never a held or indirect click.
+    MacWSInputFlagDirectTouchTap = 1u << 7,
     MacWSInputFlagScrollBegan = 1u << 8,
     MacWSInputFlagScrollChanged = 1u << 9,
     MacWSInputFlagScrollEnded = 1u << 10,

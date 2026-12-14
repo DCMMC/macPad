@@ -31,7 +31,11 @@
 #import "MacWSAppCatalog.h"
 #import "MacWSAppCatalogPicker.h"
 #import "MacWSAppInstaller.h"
+#import "MacWSAppInspection.h"
+#import "ControlCenter/MacWSControlCenter.h"
+#import "ControlCenter/MacWSControlStyle.h"
 #import "MacWSInteropClient.h"
+#import "MacWSImportPath.h"
 #import "MacWSMenuClient.h"
 #import "MacWSPerformanceMonitor.h"
 #import "MacWSPerformanceGestureScenario.h"
@@ -305,43 +309,9 @@ static NSDictionary *MacWSPublishInitialSceneSizeRequest(
     };
 }
 
-static NSString *MacWSLocalizedPhase(NSString *phase) {
-    if (!MacWSControlCenterUsesEnglish() || phase.length == 0) return phase;
-    static NSDictionary<NSString *, NSString *> *translations;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        translations = @{
-            @"就绪": @"Ready",
-            @"操作失败": @"Operation Failed",
-            @"检查并修复启动环境…": @"Checking and repairing the environment…",
-            @"等待 WindowServer、触控与窗口流…": @"Waiting for WindowServer, touch, and window streaming…",
-            @"停止 macOS GUI…": @"Stopping the macOS GUI…",
-            @"停止工作区并修复启动环境…": @"Stopping and repairing the workspace…",
-            @"重新签名并恢复信任缓存…": @"Re-signing and restoring the trust cache…",
-            @"执行安全恢复…": @"Running safe recovery…",
-            @"启动 macOS 应用…": @"Launching a macOS app…",
-            @"启动 macOS 路径…": @"Launching a macOS path…",
-            @"正在验证系统设置扩展运行时…": @"Verifying System Settings extensions…",
-            @"正在增量更新系统设置依赖…": @"Updating System Settings dependencies…",
-            @"正在完整修复系统设置扩展…": @"Fully repairing System Settings extensions…",
-            @"请求刷新共享帧…": @"Requesting a display refresh…",
-            @"安全保护已触发": @"Safety protection triggered",
-            @"正在生成启动配置…": @"Generating startup configuration…",
-            @"正在清理旧的服务状态…": @"Cleaning previous service state…",
-            @"正在准备应用运行环境…": @"Preparing the application runtime…",
-            @"正在验证图形启动条件…": @"Validating graphics startup requirements…",
-            @"正在启动安全保护…": @"Starting safety protection…",
-            @"正在启动 macOS 系统服务…": @"Starting macOS system services…",
-            @"正在等待第一帧画面…": @"Waiting for the first frame…",
-            @"macOS 工作区已就绪": @"macOS workspace is ready",
-        };
-    });
-    return translations[phase] ?: phase;
-}
-
 @interface MacWSViewController : UIViewController
     <MacWSMetalViewStatusDelegate, MacWSInteropClientDelegate,
-     UIDragInteractionDelegate, UITextFieldDelegate,
+     UIDragInteractionDelegate, MacWSControlCenterActions,
      UIDropInteractionDelegate, UIGestureRecognizerDelegate>
 - (instancetype)initWithSceneIdentifier:(NSString *)identifier
                               streamMode:(MacWSStreamMode)streamMode
@@ -1594,41 +1564,11 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     UIStackView *_semanticMenuTitles;
     UIViewController *_semanticMenuPanel;
     UIControl *_semanticMenuDismissLayer;
-    UIVisualEffectView *_controlPanel;
     UIControl *_controlDismissLayer;
-    UIVisualEffectView *_showControlsMaterial;
-    UIButton *_showControlsButton;
-    UILabel *_serviceLabel;
-    UILabel *_phaseLabel;
-    UILabel *_rootfsLabel;
-    UILabel *_windowServerLabel;
-    UILabel *_bridgeLabel;
-    UILabel *_frameLabel;
-    UILabel *_statusLabel;
-    UILabel *_inputLabel;
-    UILabel *_interopLabel;
-    UILabel *_noticeLabel;
-    UILabel *_controlTitleLabel;
-    UILabel *_controlSubtitleLabel;
-    UILabel *_touchSectionLabel;
-    UILabel *_displaySectionLabel;
-    UILabel *_performanceSectionLabel;
-    UILabel *_applicationsSectionLabel;
-    UILabel *_zoomSectionLabel;
-    UILabel *_languageSectionLabel;
-    UILabel *_startupLogSectionLabel;
-    UILabel *_systemHUDTitleLabel;
-    UILabel *_systemHUDDetailLabel;
-    UIButton *_primaryButton;
-    UIButton *_repairDesktopButton;
-    UIButton *_repairButton;
-    UIButton *_recoverButton;
-    UIButton *_captureButton;
-    UIButton *_logsButton;
-    UIButton *_exportButton;
-    UIButton *_windowPickerButton;
-    UIButton *_closeWindowButton;
-    UIButton *_menuBarButton;
+    MacWSControlCenter *_controlCenter;
+    BOOL _statusPending;
+    uint64_t _statusRevision;
+    uint64_t _operationRevision;
     UIButton *_crossAppDragButton;
     UIButton *_crossAppDragSurface;
     UIButton *_crossAppDragHandle;
@@ -1650,37 +1590,21 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     uint64_t _crossAppDragPrepareSerial;
     BOOL _crossAppDragArmed;
     BOOL _crossAppDragTransferPending;
-    UIButton *_keyboardButton;
-    UIButton *_retryStartupButton;
     UITextField *_keyboardProxy;
     BOOL _keyboardProxyResetting;
     UIView *_softwareKeyBar;
     NSLayoutConstraint *_softwareKeyBarHeightConstraint;
     NSLayoutConstraint *_softwareKeyBarTrailingConstraint;
-    UITextField *_appSearchField;
     NSArray<UIButton *> *_softModifierButtons;
     uint32_t _softModifiers;
-    UITextView *_logsView;
-    UISegmentedControl *_inputModeControl;
-    UISegmentedControl *_densityControl;
-    UISegmentedControl *_presentationResolutionControl;
-    UISegmentedControl *_zoomScaleControl;
     UISegmentedControl *_performanceHUDControl;
-    UISegmentedControl *_languageControl;
     UISwitch *_systemPerformanceHUDSwitch;
-    UIButton *_performanceResetButton;
-    UIButton *_performanceExportButton;
     UIButton *_performanceRunButton;
-    UIButton *_resetZoomButton;
-    NSDictionary<NSString *, UIButton *> *_applicationButtons;
-    UIButton *_installedAppsButton;
-    UIButton *_installAppButton;
     MacWSMetalView *_metalView;
     NSTimer *_statusTimer;
     NSDictionary<NSString *, id> *_latestStatus;
     uint64_t _inputLogSequence;
     NSString *_lastLoggedControlSummary;
-    NSString *_lastStartupLog;
     NSArray<MacWSStreamWindow *> *_streamWindows;
     int32_t _pendingFinderWindowPID;
     NSUInteger _pendingFinderMenuAttempts;
@@ -1689,6 +1613,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     NSString *_pendingApplicationIdentifier;
     NSUInteger _pendingApplicationWindowAttempts;
     BOOL _pendingApplicationWindowRetryScheduled;
+    uint64_t _pendingApplicationRequest;
     uint32_t _pendingApplicationCandidateWindowID;
     CFTimeInterval _pendingApplicationCandidateSince;
     uint64_t _constrainedSceneResizeSerial;
@@ -1774,17 +1699,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     _semanticMenuHeightConstraint.constant = fullscreen ? 0.0 :
         MacWSNativeMenuBarHeight + safeTop;
     _semanticMenuContentTopConstraint.constant = fullscreen ? 0.0 : safeTop;
-    if (_menuBarButton) {
-        [self setButton:_menuBarButton
-                  title:fullscreen
-                      ? MacWSLocalized(@"进入窗口模式", @"Enter Window Mode")
-                      : MacWSLocalized(@"打开全屏 macOS 工作区",
-                                       @"Open Full-Screen macOS Workspace")
-                  image:fullscreen
-                      ? @"arrow.down.right.and.arrow.up.left"
-                      : @"arrow.up.left.and.arrow.down.right"];
-    }
-    _closeWindowButton.hidden = fullscreen || _windowID == 0;
+    [_controlCenter setFullscreen:fullscreen hasWindow:_windowID != 0];
     [self.view setNeedsLayout];
 }
 
@@ -1909,77 +1824,6 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         [defaults removeObjectForKey:@"MacWSLegacyFramebufferFallback"];
     }
     return self;
-}
-
-static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
-    UILabel *label = [UILabel new];
-    label.text = text;
-    label.font = font;
-    label.textColor = color;
-    label.numberOfLines = 0;
-    return label;
-}
-
-- (UIButton *)buttonWithTitle:(NSString *)title image:(NSString *)imageName
-                        action:(SEL)action prominent:(BOOL)prominent {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIButtonConfiguration *configuration = prominent
-        ? [UIButtonConfiguration filledButtonConfiguration]
-        : [UIButtonConfiguration grayButtonConfiguration];
-    // Neutral, adaptive surfaces retain contrast over dark games and bright
-    // documents. Reserve the accent for the primary action and selection.
-    configuration.baseForegroundColor = prominent ? UIColor.whiteColor
-                                                   : UIColor.labelColor;
-    configuration.baseBackgroundColor = prominent ? UIColor.systemBlueColor
-                                                   : UIColor.secondarySystemFillColor;
-    configuration.title = title;
-    configuration.image = [UIImage systemImageNamed:imageName];
-    configuration.imagePadding = 8;
-    configuration.cornerStyle = UIButtonConfigurationCornerStyleMedium;
-    button.configuration = configuration;
-    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    return button;
-}
-
-- (void)setButton:(UIButton *)button title:(NSString *)title image:(NSString *)imageName {
-    UIButtonConfiguration *configuration = [button.configuration copy];
-    configuration.title = title;
-    configuration.image = [UIImage systemImageNamed:imageName];
-    button.configuration = configuration;
-}
-
-- (UIStackView *)statusRowWithTitle:(NSString *)title
-                              value:(UILabel * __strong *)valueOut {
-    UILabel *name = MacWSMakeLabel(title,
-        [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline],
-        UIColor.secondaryLabelColor);
-    UILabel *value = MacWSMakeLabel(@"检查中…",
-        [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightSemibold],
-        UIColor.tertiaryLabelColor);
-    value.textAlignment = NSTextAlignmentRight;
-    [value setContentCompressionResistancePriority:UILayoutPriorityRequired
-                                           forAxis:UILayoutConstraintAxisHorizontal];
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[name, value]];
-    row.axis = UILayoutConstraintAxisHorizontal;
-    row.alignment = UIStackViewAlignmentCenter;
-    row.distribution = UIStackViewDistributionFill;
-    if (valueOut) *valueOut = value;
-    return row;
-}
-
-- (UIView *)divider {
-    UIView *line = [UIView new];
-    line.backgroundColor = [UIColor.separatorColor colorWithAlphaComponent:0.45];
-    [line.heightAnchor constraintEqualToConstant:0.5].active = YES;
-    return line;
-}
-
-- (UILabel *)sectionTitle:(NSString *)title {
-    UILabel *label = MacWSMakeLabel(title.uppercaseString,
-        [UIFont systemFontOfSize:11 weight:UIFontWeightBold],
-        UIColor.secondaryLabelColor);
-    label.accessibilityTraits = UIAccessibilityTraitHeader;
-    return label;
 }
 
 - (UIButton *)keyboardAccessoryButton:(NSString *)title
@@ -2165,11 +2009,11 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     else if (appearance == MacWSMenuAppearanceLight)
         style = UIUserInterfaceStyleLight;
     _semanticMenuBar.overrideUserInterfaceStyle = style;
-    _showControlsMaterial.overrideUserInterfaceStyle = style;
-    _controlPanel.overrideUserInterfaceStyle = style;
+    _controlCenter.toggle.overrideUserInterfaceStyle = style;
+    _controlCenter.overrideUserInterfaceStyle = style;
     [_semanticMenuBar setNeedsLayout];
-    [_showControlsMaterial setNeedsLayout];
-    [_controlPanel setNeedsLayout];
+    [_controlCenter.toggle setNeedsLayout];
+    [_controlCenter setNeedsLayout];
 }
 
 - (void)refreshSemanticMenuWithCompletion:(void (^ _Nullable)(
@@ -2947,171 +2791,24 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
                    forControlEvents:UIControlEventTouchUpInside];
     [root addSubview:_controlDismissLayer];
 
-    // Regular material attenuates saturated game/content backdrops more than
-    // thin material while retaining native live blur in light and dark modes.
-    _controlPanel = [[UIVisualEffectView alloc] initWithEffect:
-        [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
-    _controlPanel.translatesAutoresizingMaskIntoConstraints = NO;
-    _controlPanel.layer.cornerRadius = 22;
-    _controlPanel.layer.cornerCurve = kCACornerCurveContinuous;
-    _controlPanel.clipsToBounds = YES;
-    _controlPanel.contentView.backgroundColor = UIColor.clearColor;
-    _controlPanel.layer.borderWidth = 0.5;
-    _controlPanel.layer.borderColor = [UIColor.separatorColor
-        colorWithAlphaComponent:0.35].CGColor;
-    [root addSubview:_controlPanel];
+    _controlCenter = [[MacWSControlCenter alloc] initWithTarget:self];
+    [_controlCenter installInView:root topAnchor:_semanticMenuBar
+        ? _semanticMenuBar.bottomAnchor : root.safeAreaLayoutGuide.topAnchor];
+    MacWSHostInputMode savedInputMode = (MacWSHostInputMode)
+        [NSUserDefaults.standardUserDefaults integerForKey:@"MacWSInputMode"];
+    if (savedInputMode != MacWSHostInputModeTrackpad &&
+        savedInputMode != MacWSHostInputModeGame)
+        savedInputMode = MacWSHostInputModeDirect;
+    _controlCenter.inputModeControl.selectedSegmentIndex = savedInputMode ==
+        MacWSHostInputModeGame ? 2 :
+        (savedInputMode == MacWSHostInputModeTrackpad ? 1 : 0);
+    _metalView.inputMode = savedInputMode;
+    _controlCenter.densityControl.selectedSegmentIndex =
+        _metalView.displayDensity == MacWSHostDisplayDensityRetinaLarger
+            ? 1 : 0;
+    _controlCenter.zoomScaleControl.selectedSegmentIndex =
+        _metalView.fixedZoomScale >= 1.75 ? 1 : 0;
 
-    UIScrollView *scroll = [UIScrollView new];
-    scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    scroll.alwaysBounceVertical = YES;
-    scroll.showsVerticalScrollIndicator = YES;
-    [_controlPanel.contentView addSubview:scroll];
-
-    _controlTitleLabel = MacWSMakeLabel(@"macPad 控制中心",
-        [UIFont systemFontOfSize:23 weight:UIFontWeightBold], UIColor.labelColor);
-    _controlSubtitleLabel = MacWSMakeLabel(@"iPadOS 原生窗口 · macOS AGX 工作区",
-        [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote],
-        UIColor.secondaryLabelColor);
-    UIStackView *titleLabels = [[UIStackView alloc]
-        initWithArrangedSubviews:@[_controlTitleLabel, _controlSubtitleLabel]];
-    titleLabels.axis = UILayoutConstraintAxisVertical;
-    titleLabels.spacing = 1;
-
-    UIButton *hide = [self buttonWithTitle:@"" image:@"sidebar.left"
-                                    action:@selector(hideControls) prominent:NO];
-    UIButtonConfiguration *hideConfiguration = [hide.configuration copy];
-    hideConfiguration.contentInsets = NSDirectionalEdgeInsetsMake(8, 10, 8, 10);
-    hide.configuration = hideConfiguration;
-    [hide.widthAnchor constraintEqualToConstant:52].active = YES;
-    [hide setContentHuggingPriority:UILayoutPriorityRequired
-                           forAxis:UILayoutConstraintAxisHorizontal];
-    [hide setContentCompressionResistancePriority:UILayoutPriorityRequired
-                                           forAxis:UILayoutConstraintAxisHorizontal];
-    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[titleLabels, hide]];
-    header.axis = UILayoutConstraintAxisHorizontal;
-    header.alignment = UIStackViewAlignmentCenter;
-    header.spacing = 12;
-
-    _serviceLabel = MacWSMakeLabel(@"正在连接 root 控制服务…",
-        [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightSemibold],
-        UIColor.systemOrangeColor);
-    _phaseLabel = MacWSMakeLabel(@"打开 App 后会自动检查重启恢复状态",
-        [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote],
-        UIColor.secondaryLabelColor);
-
-    UIStackView *serviceCard = [[UIStackView alloc]
-        initWithArrangedSubviews:@[_serviceLabel, _phaseLabel]];
-    serviceCard.axis = UILayoutConstraintAxisVertical;
-    serviceCard.spacing = 5;
-    serviceCard.layoutMargins = UIEdgeInsetsMake(12, 13, 12, 13);
-    serviceCard.layoutMarginsRelativeArrangement = YES;
-    serviceCard.backgroundColor = [UIColor.secondarySystemFillColor colorWithAlphaComponent:0.48];
-    serviceCard.layer.cornerRadius = 12;
-
-    UIStackView *statusRows = [[UIStackView alloc] initWithArrangedSubviews:@[
-        [self statusRowWithTitle:@"macOS RootFS" value:&_rootfsLabel],
-        [self divider],
-        [self statusRowWithTitle:@"WindowServer" value:&_windowServerLabel],
-        [self divider],
-        [self statusRowWithTitle:@"触控桥" value:&_bridgeLabel],
-        [self divider],
-        [self statusRowWithTitle:@"共享帧" value:&_frameLabel],
-    ]];
-    statusRows.axis = UILayoutConstraintAxisVertical;
-    statusRows.spacing = 8;
-    statusRows.layoutMargins = UIEdgeInsetsMake(12, 13, 12, 13);
-    statusRows.layoutMarginsRelativeArrangement = YES;
-    statusRows.backgroundColor = [UIColor.tertiarySystemFillColor colorWithAlphaComponent:0.42];
-    statusRows.layer.cornerRadius = 12;
-
-    _primaryButton = [self buttonWithTitle:@"初始化并启动" image:@"play.fill"
-                                    action:@selector(primaryAction) prominent:YES];
-    [_primaryButton.heightAnchor constraintGreaterThanOrEqualToConstant:48].active = YES;
-
-    _installedAppsButton = [self buttonWithTitle:@"" image:@"square.grid.2x2"
-        action:@selector(showInstalledApps) prominent:NO];
-    _installedAppsButton.accessibilityIdentifier = @"installed-apps";
-    _installAppButton = [self buttonWithTitle:@"" image:@"arrow.down.app"
-        action:@selector(chooseAppInstaller) prominent:NO];
-    _installAppButton.accessibilityIdentifier = @"install-app";
-    for (UIButton *button in @[_installedAppsButton, _installAppButton])
-        [button.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
-
-    UIStackView *shortcuts = [UIStackView new];
-    shortcuts.axis = UILayoutConstraintAxisVertical;
-    shortcuts.spacing = 10;
-    NSMutableDictionary *buttons = [NSMutableDictionary dictionary];
-    UIStackView *row = nil;
-    for (MacWSAppShortcut *shortcut in MacWSAppShortcuts()) {
-        SEL action = shortcut.requiresConfirmation
-            ? @selector(confirmCS2OnlineLaunch) : @selector(launchApplication:);
-        UIButton *button = [self buttonWithTitle:@"" image:shortcut.symbol
-                                          action:action prominent:NO];
-        button.accessibilityIdentifier = shortcut.identifier;
-        button.enabled = NO;
-        buttons[shortcut.identifier] = button;
-        if (shortcut.hiddenWhenUnavailable) {
-            button.hidden = YES;
-            [shortcuts addArrangedSubview:button];
-            row = nil;
-            continue;
-        }
-        if (!row || row.arrangedSubviews.count == 2) {
-            row = [UIStackView new];
-            row.distribution = UIStackViewDistributionFillEqually;
-            row.spacing = 8;
-            [shortcuts addArrangedSubview:row];
-        }
-        [row addArrangedSubview:button];
-    }
-    _applicationButtons = [buttons copy];
-
-    _appSearchField = [UITextField new];
-    _appSearchField.delegate = self;
-    _appSearchField.returnKeyType = UIReturnKeyGo;
-    _appSearchField.clearButtonMode = UITextFieldViewModeWhileEditing;
-    _appSearchField.autocorrectionType = UITextAutocorrectionTypeNo;
-    _appSearchField.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    _appSearchField.backgroundColor = [UIColor.secondarySystemFillColor
-        colorWithAlphaComponent:0.52];
-    _appSearchField.layer.cornerRadius = 11;
-    _appSearchField.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 1)];
-    _appSearchField.leftViewMode = UITextFieldViewModeAlways;
-    [_appSearchField.heightAnchor constraintEqualToConstant:44].active = YES;
-
-    _keyboardButton = [self buttonWithTitle:@"打开虚拟键盘"
-                                     image:@"keyboard"
-                                    action:@selector(keyboardAction)
-                                 prominent:NO];
-
-    _captureButton = [self buttonWithTitle:@"刷新画面" image:@"camera.viewfinder"
-                                    action:@selector(captureAction) prominent:NO];
-    _repairDesktopButton = [self buttonWithTitle:@"修复桌面"
-                                           image:@"arrow.clockwise.circle"
-                                          action:@selector(repairDesktopAction)
-                                       prominent:NO];
-    _repairDesktopButton.accessibilityIdentifier = @"repair-desktop";
-    _repairButton = [self buttonWithTitle:@"修复环境" image:@"wrench.and.screwdriver"
-                                   action:@selector(repairAction) prominent:NO];
-    _recoverButton = [self buttonWithTitle:@"安全恢复" image:@"lifepreserver"
-                                    action:@selector(recoverAction) prominent:NO];
-    _logsButton = [self buttonWithTitle:@"查看日志" image:@"doc.text.magnifyingglass"
-                                 action:@selector(logsAction) prominent:NO];
-    _exportButton = [self buttonWithTitle:@"导出诊断" image:@"square.and.arrow.up"
-                                   action:@selector(exportDiagnostics) prominent:NO];
-    _windowPickerButton = [self buttonWithTitle:@"打开 macOS 窗口"
-                                          image:@"macwindow.on.rectangle"
-                                         action:@selector(openWindowPicker)
-                                      prominent:NO];
-    _closeWindowButton = [self buttonWithTitle:@"关闭此 macOS 窗口"
-                                         image:@"xmark.square"
-                                        action:@selector(closeCurrentWindow)
-                                     prominent:NO];
-    _closeWindowButton.hidden = _windowID == 0;
-    _menuBarButton = [self buttonWithTitle:@"打开全屏 macOS 工作区"
-                                     image:@"arrow.up.left.and.arrow.down.right"
-                                    action:@selector(openFullscreenWorkspace)
-                                 prominent:NO];
     // Interoperability no longer needs manual Control Center entry points.
     // Clipboard exchange is automatic, rendered content remains a native drop
     // target, and a stationary two-finger hold prepares the Finder selection
@@ -3128,178 +2825,9 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     }
     [_metalView addInteraction:[[UIDropInteraction alloc]
         initWithDelegate:self]];
-    UIStackView *toolRow1 = [[UIStackView alloc]
-        initWithArrangedSubviews:@[_captureButton, _repairButton]];
-    UIStackView *toolRow2 = [[UIStackView alloc]
-        initWithArrangedSubviews:@[_recoverButton, _logsButton]];
-    for (UIStackView *row in @[toolRow1, toolRow2]) {
-        row.axis = UILayoutConstraintAxisHorizontal;
-        row.distribution = UIStackViewDistributionFillEqually;
-        row.spacing = 8;
-    }
 
-    _statusLabel = [UILabel new];
-    _statusLabel.text = @"画面：正在连接 WindowServer 共享帧…";
-    _statusLabel.textColor = UIColor.secondaryLabelColor;
-    _statusLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
-    _statusLabel.numberOfLines = 0;
-
-    _inputLabel = [UILabel new];
-    _inputLabel.text = @"触控：等待桥接服务";
-    _inputLabel.textColor = UIColor.systemCyanColor;
-    _inputLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
-    _inputLabel.numberOfLines = 0;
-
-    _interopLabel = [UILabel new];
-    _interopLabel.text = @"互操作：等待 macOS 剪贴板与文件桥";
-    _interopLabel.textColor = UIColor.systemIndigoColor;
-    _interopLabel.font = [UIFont monospacedSystemFontOfSize:11
-                                                     weight:UIFontWeightRegular];
-    _interopLabel.numberOfLines = 0;
-
-    _inputModeControl = [[UISegmentedControl alloc]
-        initWithItems:@[@"直接触控", @"精确触控板", @"游戏视角"]];
-    MacWSHostInputMode savedInputMode = (MacWSHostInputMode)
-        [NSUserDefaults.standardUserDefaults integerForKey:@"MacWSInputMode"];
-    if (savedInputMode != MacWSHostInputModeTrackpad &&
-        savedInputMode != MacWSHostInputModeGame)
-        savedInputMode = MacWSHostInputModeDirect;
-    _inputModeControl.selectedSegmentIndex = savedInputMode ==
-        MacWSHostInputModeGame ? 2 :
-        (savedInputMode == MacWSHostInputModeTrackpad ? 1 : 0);
-    _metalView.inputMode = savedInputMode;
-    [_inputModeControl addTarget:self action:@selector(inputModeChanged:)
-                forControlEvents:UIControlEventValueChanged];
-
-    _densityControl = [[UISegmentedControl alloc]
-        initWithItems:@[@"Retina 标准", @"Retina 放大"]];
-    _densityControl.selectedSegmentIndex =
-        _metalView.displayDensity == MacWSHostDisplayDensityRetinaLarger
-            ? 1 : 0;
-    [_densityControl addTarget:self action:@selector(densityChanged:)
-               forControlEvents:UIControlEventValueChanged];
-
-    _zoomScaleControl = [[UISegmentedControl alloc]
-        initWithItems:@[@"双指双击 1.5×", @"双指双击 2.0×"]];
-    _zoomScaleControl.selectedSegmentIndex =
-        _metalView.fixedZoomScale >= 1.75 ? 1 : 0;
-    [_zoomScaleControl addTarget:self action:@selector(zoomScaleChanged:)
-                 forControlEvents:UIControlEventValueChanged];
-    _resetZoomButton = [self buttonWithTitle:@"退出放大视角"
-        image:@"arrow.counterclockwise"
-        action:@selector(resetZoomAction) prominent:NO];
-
-    _noticeLabel = MacWSMakeLabel(@"",
-        [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote],
-        UIColor.systemCyanColor);
-    _noticeLabel.hidden = YES;
-
-    _logsView = [UITextView new];
-    _logsView.editable = NO;
-    _logsView.selectable = YES;
-    _logsView.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.35];
-    _logsView.textColor = UIColor.systemGreenColor;
-    _logsView.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
-    _logsView.layer.cornerRadius = 10;
-    _logsView.textContainerInset = UIEdgeInsetsMake(10, 10, 10, 10);
-    _logsView.hidden = YES;
-    _logsView.accessibilityLabel = @"macPad 启动日志";
-    [_logsView.heightAnchor constraintEqualToConstant:220].active = YES;
-
-    // Interaction choices are the first controls a user needs. Detailed
-    // subsystem rows and recovery/debug tools stay out of the production UI;
-    // a compact readiness summary remains at the bottom.
-    _languageSectionLabel = [self sectionTitle:@"语言"];
-    _touchSectionLabel = [self sectionTitle:@"触摸方式"];
-    _displaySectionLabel = [self sectionTitle:@"显示密度"];
-    _applicationsSectionLabel = [self sectionTitle:@"macOS 应用"];
-    _zoomSectionLabel = [self sectionTitle:@"放大视角"];
-    _startupLogSectionLabel = [self sectionTitle:@"启动日志（实时）"];
-    _startupLogSectionLabel.hidden = YES;
-    _retryStartupButton = [self buttonWithTitle:@"重新尝试启动"
-        image:@"arrow.clockwise" action:@selector(retryStartupAction)
-        prominent:YES];
-    _retryStartupButton.hidden = YES;
-    _languageControl = [[UISegmentedControl alloc]
-        initWithItems:@[@"中文", @"English"]];
-    _languageControl.selectedSegmentIndex =
-        MacWSControlCenterUsesEnglish() ? 1 : 0;
-    [_languageControl addTarget:self action:@selector(languageChanged:)
-               forControlEvents:UIControlEventValueChanged];
-
-    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[
-        header,
-        _languageSectionLabel,
-        _languageControl,
-        _touchSectionLabel,
-        _inputModeControl,
-        _displaySectionLabel,
-        _densityControl,
-        _keyboardButton,
-        _primaryButton,
-        _repairDesktopButton,
-        _applicationsSectionLabel,
-        _appSearchField,
-        _installedAppsButton,
-        _installAppButton,
-        shortcuts,
-        _windowPickerButton,
-        _menuBarButton,
-        _closeWindowButton,
-        _zoomSectionLabel,
-        _zoomScaleControl,
-        _resetZoomButton,
-        _noticeLabel,
-        [self divider],
-        serviceCard,
-        _statusLabel,
-        _inputLabel,
-        _interopLabel,
-        _retryStartupButton,
-        _startupLogSectionLabel,
-        _logsView,
-    ]];
-    content.axis = UILayoutConstraintAxisVertical;
-    content.spacing = 10;
-    content.translatesAutoresizingMaskIntoConstraints = NO;
-    content.layoutMargins = UIEdgeInsetsMake(18, 18, 18, 18);
-    content.layoutMarginsRelativeArrangement = YES;
-    [scroll addSubview:content];
-
-    _showControlsMaterial = [[UIVisualEffectView alloc] initWithEffect:
-        [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]];
-    _showControlsMaterial.translatesAutoresizingMaskIntoConstraints = NO;
-    _showControlsMaterial.layer.cornerRadius = 7;
-    _showControlsMaterial.layer.cornerCurve = kCACornerCurveContinuous;
-    _showControlsMaterial.layer.borderWidth = 0.5;
-    _showControlsMaterial.layer.borderColor =
-        [UIColor.separatorColor colorWithAlphaComponent:0.28].CGColor;
-    _showControlsMaterial.clipsToBounds = YES;
-    [root addSubview:_showControlsMaterial];
-
-    _showControlsButton = [self buttonWithTitle:@"控制中心" image:@"sidebar.left"
-                                         action:@selector(showControls) prominent:NO];
-    _showControlsButton.translatesAutoresizingMaskIntoConstraints = NO;
-    UIButtonConfiguration *configuration =
-        [UIButtonConfiguration plainButtonConfiguration];
-    configuration.image = [UIImage systemImageNamed:@"switch.2"];
-    configuration.preferredSymbolConfigurationForImage =
-        [UIImageSymbolConfiguration configurationWithPointSize:14
-            weight:UIImageSymbolWeightMedium];
-    configuration.baseForegroundColor = UIColor.labelColor;
-    configuration.contentInsets = NSDirectionalEdgeInsetsMake(2, 6, 2, 6);
-    _showControlsButton.configuration = configuration;
-    _showControlsButton.accessibilityLabel = @"MacWS 控制中心";
-    [_showControlsMaterial.contentView addSubview:_showControlsButton];
-
-    UILayoutGuide *safe = root.safeAreaLayoutGuide;
-    NSLayoutConstraint *responsiveWidth = [_controlPanel.widthAnchor
-        constraintEqualToAnchor:safe.widthAnchor multiplier:0.92];
-    responsiveWidth.priority = 999;
     NSLayoutYAxisAnchor *metalTop = _semanticMenuBar
         ? _semanticMenuBar.bottomAnchor : root.topAnchor;
-    NSLayoutYAxisAnchor *controlTop = _semanticMenuBar
-        ? _semanticMenuBar.bottomAnchor : safe.topAnchor;
     [NSLayoutConstraint activateConstraints:@[
         [_metalView.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
         [_metalView.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
@@ -3325,34 +2853,6 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         // equals root.bottom and the original dismissal area is preserved.
         [_controlDismissLayer.bottomAnchor constraintEqualToAnchor:
             _softwareKeyBar.topAnchor],
-        [_controlPanel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
-        [_controlPanel.topAnchor constraintEqualToAnchor:controlTop constant:12],
-        [_controlPanel.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
-        [_controlPanel.widthAnchor constraintLessThanOrEqualToConstant:420],
-        responsiveWidth,
-        [scroll.leadingAnchor constraintEqualToAnchor:_controlPanel.contentView.leadingAnchor],
-        [scroll.trailingAnchor constraintEqualToAnchor:_controlPanel.contentView.trailingAnchor],
-        [scroll.topAnchor constraintEqualToAnchor:_controlPanel.contentView.topAnchor],
-        [scroll.bottomAnchor constraintEqualToAnchor:_controlPanel.contentView.bottomAnchor],
-        [content.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
-        [content.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
-        [content.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
-        [content.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
-        [content.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
-        [_showControlsMaterial.trailingAnchor constraintEqualToAnchor:
-            safe.trailingAnchor constant:-6],
-        [_showControlsMaterial.topAnchor constraintEqualToAnchor:
-            safe.topAnchor constant:1],
-        [_showControlsMaterial.widthAnchor constraintEqualToConstant:38],
-        [_showControlsMaterial.heightAnchor constraintEqualToConstant:22],
-        [_showControlsButton.leadingAnchor constraintEqualToAnchor:
-            _showControlsMaterial.contentView.leadingAnchor],
-        [_showControlsButton.trailingAnchor constraintEqualToAnchor:
-            _showControlsMaterial.contentView.trailingAnchor],
-        [_showControlsButton.topAnchor constraintEqualToAnchor:
-            _showControlsMaterial.contentView.topAnchor],
-        [_showControlsButton.bottomAnchor constraintEqualToAnchor:
-            _showControlsMaterial.contentView.bottomAnchor],
     ]];
     if (_semanticMenuBar) {
         _semanticMenuHeightConstraint = [_semanticMenuBar.heightAnchor
@@ -3373,8 +2873,8 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         // macOS window; a workspace/bootstrap Scene must remain an operable
         // launcher while its display service is offline.
         if (_streamMode == MacWSStreamModeWindow && _windowID != 0) {
-            _controlPanel.hidden = YES;
-            _showControlsMaterial.hidden = NO;
+            _controlCenter.hidden = YES;
+            _controlCenter.toggle.hidden = NO;
         }
     }
     [self applyControlCenterLanguage];
@@ -3392,99 +2892,8 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 
 - (void)applyControlCenterLanguage {
     BOOL english = MacWSControlCenterUsesEnglish();
-    _controlTitleLabel.text = english ? @"macPad Control Center" : @"macPad 控制中心";
-    _controlSubtitleLabel.text = english
-        ? @"Native iPadOS windows · macOS AGX workspace"
-        : @"iPadOS 原生窗口 · macOS AGX 工作区";
-    _languageSectionLabel.text = (english ? @"LANGUAGE" : @"语言");
-    _touchSectionLabel.text = (english ? @"TOUCH MODE" : @"触摸方式");
-    _displaySectionLabel.text = (english ? @"DISPLAY DENSITY" : @"显示密度");
-    _performanceSectionLabel.text = (english ? @"PERFORMANCE" : @"性能测量");
-    _applicationsSectionLabel.text = (english ? @"MACOS APPS" : @"MACOS 应用");
-    _zoomSectionLabel.text = (english ? @"ZOOM VIEW" : @"放大视角");
-    _startupLogSectionLabel.text = english
-        ? @"STARTUP LOG (LIVE)" : @"启动日志（实时）";
-    _systemHUDTitleLabel.text = english ? @"Apple System Rendering HUD" : @"Apple 系统渲染 HUD";
-    _systemHUDDetailLabel.text = english
-        ? @"QuartzCore RenderServer system FPS / GPU / hitch view"
-        : @"QuartzCore RenderServer 全系统 FPS / GPU / 卡顿视图";
-
-    [_inputModeControl setTitle:(english ? @"Direct Touch" : @"直接触控")
-              forSegmentAtIndex:0];
-    [_inputModeControl setTitle:(english ? @"Precision Trackpad" : @"精确触控板")
-              forSegmentAtIndex:1];
-    [_inputModeControl setTitle:(english ? @"Game Camera" : @"游戏视角")
-              forSegmentAtIndex:2];
-    NSArray *density = english
-        ? @[@"Retina Standard", @"Retina Larger"]
-        : @[@"Retina 标准", @"Retina 放大"];
-    NSArray *presentationResolution = english
-        ? @[@"Auto Sharp", @"Always Sharp", @"Performance"]
-        : @[@"自动清晰", @"始终清晰", @"性能优先"];
-    NSArray *hud = english ? @[@"Off", @"Compact", @"Full"]
-                           : @[@"关闭", @"简洁", @"完整"];
-    NSArray *zoom = english ? @[@"Two-Finger Double-Tap 1.5×",
-                                @"Two-Finger Double-Tap 2.0×"]
-                            : @[@"双指双击 1.5×", @"双指双击 2.0×"];
-    for (NSInteger index = 0; index < 2; index++)
-        [_densityControl setTitle:density[(NSUInteger)index]
-                forSegmentAtIndex:index];
-    for (NSInteger index = 0; index < 3; index++) {
-        [_performanceHUDControl setTitle:hud[(NSUInteger)index]
-                forSegmentAtIndex:index];
-        [_presentationResolutionControl
-            setTitle:presentationResolution[(NSUInteger)index]
-            forSegmentAtIndex:index];
-    }
-    for (NSInteger index = 0; index < 2; index++)
-        [_zoomScaleControl setTitle:zoom[(NSUInteger)index]
-                  forSegmentAtIndex:index];
-
-    for (MacWSAppShortcut *shortcut in MacWSAppShortcuts()) {
-        [self setButton:_applicationButtons[shortcut.identifier]
-                  title:[shortcut titleForEnglish:english] image:shortcut.symbol];
-    }
-    [self setButton:_installedAppsButton title:english ? @"Installed Apps" : @"已安装应用"
-              image:@"square.grid.2x2"];
-    [self setButton:_installAppButton title:english ? @"Install App…" : @"安装应用…"
-              image:@"arrow.down.app"];
-    _appSearchField.placeholder = english
-        ? @"Search apps or enter an absolute macOS path"
-        : @"搜索应用或输入 macOS 绝对路径";
-    [self setButton:_keyboardButton
-              title:english ? @"Open Software Keyboard" : @"打开虚拟键盘"
-              image:@"keyboard"];
-    [self setButton:_captureButton title:english ? @"Refresh Display" : @"刷新画面"
-              image:@"camera.viewfinder"];
-    [self setButton:_repairDesktopButton
-              title:english ? @"Repair Desktop" : @"修复桌面"
-              image:@"arrow.clockwise.circle"];
-    [self setButton:_repairButton title:english ? @"Repair Environment" : @"修复环境"
-              image:@"wrench.and.screwdriver"];
-    [self setButton:_recoverButton title:english ? @"Safe Recovery" : @"安全恢复"
-              image:@"lifepreserver"];
-    [self setButton:_logsButton title:english ? @"View Logs" : @"查看日志"
-              image:@"doc.text.magnifyingglass"];
-    [self setButton:_exportButton title:english ? @"Export Diagnostics" : @"导出诊断"
-              image:@"square.and.arrow.up"];
-    [self setButton:_windowPickerButton title:english ? @"Open macOS Window" : @"打开 macOS 窗口"
-              image:@"macwindow.on.rectangle"];
-    [self setButton:_closeWindowButton title:english ? @"Close This macOS Window" : @"关闭此 macOS 窗口"
-              image:@"xmark.square"];
+    [_controlCenter setEnglish:english];
     [self updateCrossAppDragButton];
-    [self setButton:_performanceResetButton title:english ? @"Reset Timing" : @"重新计时"
-              image:@"stopwatch"];
-    [self setButton:_performanceExportButton title:english ? @"Export JSON" : @"导出 JSON"
-              image:@"square.and.arrow.up"];
-    [self setButton:_performanceRunButton title:english ? @"Run Touch / Gesture Regression" : @"运行标准触摸 / 手势回归"
-              image:@"hand.draw"];
-    [self setButton:_resetZoomButton title:english ? @"Exit Zoom View" : @"退出放大视角"
-              image:@"arrow.counterclockwise"];
-    [self setButton:_retryStartupButton
-              title:english ? @"Try Starting Again" : @"重新尝试启动"
-              image:@"arrow.clockwise"];
-    _showControlsButton.accessibilityLabel = english
-        ? @"macPad Control Center" : @"macPad 控制中心";
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -3981,9 +3390,9 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 }
 
 - (void)hideControls {
-    _controlPanel.hidden = YES;
+    _controlCenter.hidden = YES;
     _controlDismissLayer.hidden = YES;
-    _showControlsMaterial.hidden = NO;
+    _controlCenter.toggle.hidden = NO;
     // The tapped control remains UIKit's responder until this event returns.
     // Reclaim the workspace's physical-keyboard focus on the next main turn.
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -3994,8 +3403,8 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 
 - (void)showControls {
     _controlDismissLayer.hidden = NO;
-    _controlPanel.hidden = NO;
-    _showControlsMaterial.hidden = YES;
+    _controlCenter.hidden = NO;
+    _controlCenter.toggle.hidden = YES;
     [self updateGamePointerLockPreferenceWithReason:@"controls-shown"];
 }
 
@@ -4004,7 +3413,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         _connectedWindowScene;
     return _gamePointerLockViewVisible &&
         _metalView.inputMode == MacWSHostInputModeGame &&
-        _controlPanel.hidden && _metalView.isMacWSInputEnabled &&
+        _controlCenter.hidden && _metalView.isMacWSInputEnabled &&
         _metalView.targetPID > 1 &&
         scene.activationState == UISceneActivationStateForegroundActive;
 }
@@ -4043,7 +3452,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     // Ownership, not overlay visibility, decides where a physical key goes.
     // Runtime-confirmed via MacWSHost.log 1788452170.166: the current
     // fullscreen workspace (mode=1) can restore hardware focus while this
-    // source keeps its control panel visible. The former `_controlPanel.hidden`
+    // source keeps its control panel visible. The former `_controlCenter.hidden`
     // predicate rejected that route before the already-healthy broker could
     // see it. UIKit owns text in the proxy, app search and modal pickers.
     if (_keyboardProxy.isFirstResponder || [self appPickerOwnsKeyboard])
@@ -4058,7 +3467,8 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     UIViewController *presented = self.presentedViewController;
     if ([presented isKindOfClass:UINavigationController.class])
         presented = ((UINavigationController *)presented).topViewController;
-    return _appSearchField.isFirstResponder ||
+    return _controlCenter.appSearchField.isFirstResponder ||
+        [presented isKindOfClass:UIAlertController.class] ||
         [presented isKindOfClass:MacWSAppCatalogPicker.class] ||
         [presented isKindOfClass:MacWSAppInstaller.class] ||
         [presented isKindOfClass:UIDocumentPickerViewController.class];
@@ -4121,37 +3531,15 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 }
 
 - (void)setNotice:(NSString *)notice success:(BOOL)success {
-    _noticeLabel.hidden = notice.length == 0;
-    _noticeLabel.text = notice;
-    _noticeLabel.textColor = success ? UIColor.systemGreenColor : UIColor.systemOrangeColor;
+    [_controlCenter setNotice:notice success:success];
 }
 
 - (void)setControlsEnabled:(BOOL)enabled {
-    _primaryButton.enabled = enabled;
-    _repairDesktopButton.enabled = enabled;
-    _repairButton.enabled = enabled;
-    _recoverButton.enabled = enabled;
-    _captureButton.enabled = enabled;
-    _exportButton.enabled = enabled;
-    _windowPickerButton.enabled = enabled;
-    _closeWindowButton.enabled = enabled && _windowID != 0;
-    _menuBarButton.enabled = enabled;
+    [_controlCenter setControlsEnabled:enabled];
     _crossAppDragButton.enabled = enabled && _windowID != 0 &&
         !_crossAppDragTransferPending;
-    _inputModeControl.enabled = enabled;
     _performanceHUDControl.enabled = YES;
-    _performanceResetButton.enabled = YES;
-    _performanceExportButton.enabled = YES;
     _performanceRunButton.enabled = enabled;
-    _densityControl.enabled = enabled;
-    _presentationResolutionControl.enabled = enabled;
-    _zoomScaleControl.enabled = enabled;
-    _resetZoomButton.enabled = enabled;
-    _retryStartupButton.enabled = enabled;
-    _installedAppsButton.enabled = enabled;
-    _installAppButton.enabled = enabled;
-    _appSearchField.enabled = enabled;
-    for (UIButton *button in _applicationButtons.objectEnumerator) button.enabled = enabled;
 }
 
 - (void)closeCurrentWindow {
@@ -4247,15 +3635,13 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
             resigned ? @"YES" : @"NO",
             _keyboardProxy.isFirstResponder ? @"YES" : @"NO");
         if (!_keyboardProxy.isFirstResponder) {
-            [self setButton:_keyboardButton title:@"打开虚拟键盘"
-                       image:@"keyboard"];
+            [_controlCenter setKeyboardActive:NO];
         }
     } else {
         [self resetKeyboardProxyBuffer];
         if ([_keyboardProxy becomeFirstResponder]) {
             _metalView.softwareKeyboardActive = YES;
-            [self setButton:_keyboardButton title:@"收起虚拟键盘"
-                       image:@"keyboard.chevron.compact.down"];
+            [_controlCenter setKeyboardActive:YES];
         }
     }
 }
@@ -4283,8 +3669,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     [UIView animateWithDuration:0.20 animations:^{
         [self.view layoutIfNeeded];
     }];
-    [self setButton:_keyboardButton title:@"收起虚拟键盘"
-               image:@"keyboard.chevron.compact.down"];
+    [_controlCenter setKeyboardActive:YES];
 }
 
 - (void)textFieldDidEndEditing:(UITextField *)textField {
@@ -4298,8 +3683,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     } completion:^(__unused BOOL finished) {
         self->_softwareKeyBar.hidden = YES;
     }];
-    [self setButton:_keyboardButton title:@"打开虚拟键盘"
-               image:@"keyboard"];
+    [_controlCenter setKeyboardActive:NO];
     [_metalView becomeFirstResponder];
 }
 
@@ -4367,7 +3751,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         [_metalView emitSoftwareKeySym:0xff0d modifiers:_softModifiers];
         return NO;
     }
-    if (textField != _appSearchField) return YES;
+    if (textField != _controlCenter.appSearchField) return YES;
     NSString *query = [textField.text stringByTrimmingCharactersInSet:
         NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!query.length) return NO;
@@ -4385,14 +3769,14 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 - (void)applyInputMode:(MacWSHostInputMode)mode
              automatic:(BOOL)automatic
                 persist:(BOOL)persist {
-    _inputModeControl.selectedSegmentIndex = mode == MacWSHostInputModeGame
+    _controlCenter.inputModeControl.selectedSegmentIndex = mode == MacWSHostInputModeGame
         ? 2 : (mode == MacWSHostInputModeTrackpad ? 1 : 0);
     _metalView.inputMode = mode;
     if (persist)
         [NSUserDefaults.standardUserDefaults setInteger:mode
                                                   forKey:@"MacWSInputMode"];
     if (mode == MacWSHostInputModeGame) {
-        _inputLabel.text = automatic ? MacWSLocalized(
+        _controlCenter.inputLabel.text = automatic ? MacWSLocalized(
             @"输入：已按游戏的相对鼠标请求自动进入游戏视角 · 妙控键盘与屏幕触摸均可无限转动",
             @"Input: Game Camera entered from the game's relative-mouse request · Magic Keyboard and screen touch both rotate without an edge")
             : MacWSLocalized(
@@ -4400,7 +3784,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
             @"Input: Game Camera · hide Control Center to lock the Magic Keyboard pointer; screen touch also emits unlimited relative motion");
         [self hideControls];
     } else {
-        _inputLabel.text = mode == MacWSHostInputModeTrackpad
+        _controlCenter.inputLabel.text = mode == MacWSHostInputModeTrackpad
             ? MacWSLocalized(@"输入：单指移动圆形指针，轻点单击，长按拖动，双指滚动/右击",
                              @"Input: move the circular pointer with one finger; tap, hold-drag, two-finger scroll/right-click")
             : MacWSLocalized(@"输入：轻点单击、单指滑动滚动；长按后滑动拖动，长按释放右击",
@@ -4521,11 +3905,11 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     [NSUserDefaults.standardUserDefaults setInteger:density
                                               forKey:@"MacWSDisplayDensity"];
     if (density == MacWSHostDisplayDensityRetinaLarger) {
-        _inputLabel.text = MacWSLocalized(
+        _controlCenter.inputLabel.text = MacWSLocalized(
             @"显示：Retina 放大 · 原生 2× iPad drawable，由 Metal 高质量放大 macOS Retina 源",
             @"Display: Retina Larger · native 2x iPad drawable with quality Metal scaling of the macOS Retina source");
     } else {
-        _inputLabel.text = MacWSLocalized(
+        _controlCenter.inputLabel.text = MacWSLocalized(
             @"显示：Retina 标准 · macOS backing 像素与 iPad drawable 逐像素匹配",
             @"Display: Retina Standard · macOS backing pixels match the iPad drawable one for one");
     }
@@ -4995,7 +4379,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         title = english ? @"Prepare Drag Manually" : @"手动准备拖出";
         image = @"hand.draw";
     }
-    [self setButton:_crossAppDragButton title:title image:image];
+    MacWSSetButton(_crossAppDragButton, title, image);
     if (_crossAppDragTransferPending) _crossAppDragButton.enabled = NO;
 }
 
@@ -5226,9 +4610,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     (void)client;
     MacWSDiagnosticLog(@"interop-status connected=%@ message=%@",
              connected ? @"YES" : @"NO", status ?: @"");
-    _interopLabel.text = [@"互操作：" stringByAppendingString:status];
-    _interopLabel.textColor = connected ? UIColor.systemGreenColor
-                                        : UIColor.systemOrangeColor;
+    [_controlCenter setInteropStatus:status connected:connected];
 }
 
 - (void)interopClient:(MacWSInteropClient *)client
@@ -5485,8 +4867,8 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     }
     [picker addAction:[UIAlertAction actionWithTitle:@"取消"
         style:UIAlertActionStyleCancel handler:nil]];
-    picker.popoverPresentationController.sourceView = _windowPickerButton;
-    picker.popoverPresentationController.sourceRect = _windowPickerButton.bounds;
+    picker.popoverPresentationController.sourceView = _controlCenter.windowPickerButton;
+    picker.popoverPresentationController.sourceRect = _controlCenter.windowPickerButton.bounds;
     [self presentViewController:picker animated:YES completion:nil];
 }
 
@@ -5924,24 +5306,30 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 }
 
 - (void)refreshStatus {
+    if (_statusPending) return;
+    _statusPending = YES;
+    uint64_t revision = _statusRevision;
     [_controlClient fetchStatus:^(NSDictionary<NSString *,id> *reply) {
-        [self applyStatus:reply];
+        self->_statusPending = NO;
+        // A completed operation may have installed a newer snapshot.
+        if (revision == self->_statusRevision) [self applyStatus:reply];
     }];
 }
 
 - (void)applyStatus:(NSDictionary<NSString *, id> *)status {
+    if (status != _latestStatus) _statusRevision++;
     _latestStatus = status;
-    BOOL connected = ![status[@"connection_error"] boolValue];
-    BOOL busy = [status[@"busy"] boolValue];
-    BOOL rootfs = [status[@"rootfs_ready"] boolValue];
-    BOOL ws = [status[@"windowserver_running"] boolValue];
+    MacWSControlState state = MacWSControlStateFromReply(status);
+    BOOL connected = state.connected;
+    BOOL busy = state.busy;
+    BOOL rootfs = state.rootReady;
+    BOOL ws = state.running;
     BOOL input = [status[@"input_running"] boolValue];
     BOOL systemInputReady =
         [status[@MACWS_CONTROL_KEY_SYSTEM_INPUT_READY] boolValue];
     int32_t systemInputPID = systemInputReady
         ? [status[@MACWS_CONTROL_KEY_SYSTEM_INPUT_PID] intValue] : 0;
     BOOL frame = [status[@"frame_ready"] boolValue];
-    BOOL startupRetry = [status[@"startup_retry_available"] boolValue];
     BOOL legacyFramebuffer = MacWSLegacyFramebufferFallbackEnabled();
     BOOL renderableFrame = _metalView.hasDirectSurfaceFrame ||
         (legacyFramebuffer && frame);
@@ -5977,53 +5365,10 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     // the Control Center as soon as the authoritative WindowServer state is
     // known. This also repairs already-persisted sessions created by older
     // builds rather than relying only on the initializer above.
-    if (!ws && _controlPanel.hidden) {
+    if (!ws && _controlCenter.hidden) {
         [self showControls];
         MacWSLog(@"workspace-offline controls-shown=YES mode=%u window=%u",
                  _streamMode, _windowID);
-    }
-    _serviceLabel.text = connected
-        ? MacWSLocalized(@"● root 控制服务已连接", @"● Root control service connected")
-        : MacWSLocalized(@"● root 控制服务离线", @"● Root control service offline");
-    _serviceLabel.textColor = connected ? UIColor.systemGreenColor : UIColor.systemRedColor;
-    NSString *rawPhase = status[@"phase"] ?: status[@"message"];
-    _phaseLabel.text = MacWSLocalizedPhase(rawPhase) ?:
-        MacWSLocalized(@"等待状态", @"Waiting for status");
-    _rootfsLabel.text = rootfs ? MacWSLocalized(@"就绪", @"Ready")
-                               : MacWSLocalized(@"缺失/未挂载", @"Missing / Unmounted");
-    _rootfsLabel.textColor = rootfs ? UIColor.systemGreenColor : UIColor.systemRedColor;
-    NSInteger wsPID = [status[@"windowserver_pid"] integerValue];
-    _windowServerLabel.text = ws
-        ? [NSString stringWithFormat:MacWSLocalized(@"运行中 · %ld", @"Running · %ld"),
-                                     (long)wsPID]
-        : MacWSLocalized(@"已停止", @"Stopped");
-    _windowServerLabel.textColor = ws ? UIColor.systemGreenColor : UIColor.secondaryLabelColor;
-    _bridgeLabel.text = input
-        ? (targetPID > 1 && appInput
-            ? [NSString stringWithFormat:MacWSLocalized(@"在线 · 目标 PID %d", @"Online · Target PID %d"), targetPID]
-            : (fullscreenSystemRoute
-                ? MacWSLocalized(@"在线 · 全桌面逐点命中", @"Online · Desktop hit testing")
-                : (targetPID > 1
-                    ? MacWSLocalized(@"在线 · 等待应用输入端点", @"Online · Waiting for app input endpoint")
-                    : MacWSLocalized(@"在线 · 等待应用", @"Online · Waiting for app"))))
-        : MacWSLocalized(@"离线", @"Offline");
-    _bridgeLabel.textColor = input ? UIColor.systemGreenColor : UIColor.systemOrangeColor;
-    if (_metalView.hasDirectSurfaceFrame) {
-        _frameLabel.text = _metalView.hasFinalCompositeFrame
-            ? MacWSLocalized(@"最终合成 · IOSurface", @"Final Composite · IOSurface")
-            : MacWSLocalized(@"窗口层合成 · IOSurface", @"Window-Layer Composite · IOSurface");
-        _frameLabel.textColor =
-            (_streamMode == MacWSStreamModeFullscreen &&
-             !_metalView.hasFinalCompositeFrame)
-                ? UIColor.systemOrangeColor : UIColor.systemGreenColor;
-    } else if (legacyFramebuffer && frame) {
-        _frameLabel.text = [NSString stringWithFormat:@"%@×%@",
-                            status[@"frame_width"], status[@"frame_height"]];
-        _frameLabel.textColor = UIColor.systemGreenColor;
-    } else {
-        _frameLabel.text = MacWSLocalized(@"等待 DisplayStream IOSurface 首帧",
-                                          @"Waiting for first DisplayStream IOSurface frame");
-        _frameLabel.textColor = UIColor.systemOrangeColor;
     }
     NSString *lastError = status[@"last_error"];
     if (lastError.length) [self setNotice:lastError success:NO];
@@ -6066,53 +5411,17 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
             [self restoreHardwareKeyboardFocusWithReason:@"input-ready"];
         });
     }
-    _inputLabel.text = inputReady
+    _controlCenter.inputLabel.text = inputReady
         ? MacWSLocalized(@"触控：已就绪 · 直接点击或拖动 macOS 画面",
                          @"Touch: Ready · Tap or drag the macOS display")
         : [NSString stringWithFormat:MacWSLocalized(@"触控：不可用 · %@",
                                                      @"Touch: Unavailable · %@"),
            inputReason ?: MacWSLocalized(@"工作区未就绪", @"Workspace not ready")];
-    _inputLabel.textColor = inputReady
+    _controlCenter.inputLabel.textColor = inputReady
         ? UIColor.systemGreenColor : UIColor.systemOrangeColor;
 
     [self setControlsEnabled:connected && !busy];
-    if (busy) {
-        [self setButton:_primaryButton title:MacWSControlCenterUsesEnglish()
-            ? @"Working…" : (status[@"phase"] ?: @"处理中…")
-                   image:@"hourglass"];
-    } else if (ws) {
-        [self setButton:_primaryButton title:MacWSLocalized(@"停止 macOS", @"Stop macOS") image:@"stop.fill"];
-    } else if (startupRetry) {
-        [self setButton:_primaryButton
-                  title:MacWSLocalized(@"重新尝试启动", @"Try Starting Again")
-                  image:@"arrow.clockwise"];
-    } else {
-        [self setButton:_primaryButton
-                  title:rootfs ? MacWSLocalized(@"启动 macOS 工作区", @"Start macOS Workspace")
-                               : MacWSLocalized(@"初始化并启动", @"Initialize and Start")
-                  image:@"play.fill"];
-    }
-
-    NSString *startupLog = status[@"startup_log"] ?: @"";
-    BOOL showStartupLog = startupLog.length > 0 || startupRetry;
-    _startupLogSectionLabel.hidden = !showStartupLog;
-    _logsView.hidden = !showStartupLog;
-    _retryStartupButton.hidden = !startupRetry;
-    if (showStartupLog && startupLog.length &&
-        ![_lastStartupLog isEqualToString:startupLog]) {
-        _lastStartupLog = [startupLog copy];
-        _logsView.text = startupLog;
-        [_logsView scrollRangeToVisible:NSMakeRange(startupLog.length - 1, 1)];
-    }
-
-    for (MacWSAppShortcut *shortcut in MacWSAppShortcuts()) {
-        UIButton *button = _applicationButtons[shortcut.identifier];
-        BOOL available = [status[shortcut.availabilityKey] boolValue];
-        if (shortcut.hiddenWhenUnavailable) button.hidden = !available;
-        button.enabled = connected && !busy && ws && available;
-    }
-    _installedAppsButton.enabled = connected && !busy && rootfs;
-    _installAppButton.enabled = connected && !busy && rootfs;
+    [_controlCenter applyState:state reply:status];
 
     // A new Host Scene is a launcher for one concrete macOS window, not a
     // full-display workspace. Start production macOS if needed, then launch
@@ -6152,7 +5461,41 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     }
 }
 
+// Reuse the coordinated copy from Files. An app may have received the
+// original request even when its reply was lost. Never replay on its behalf.
+- (void)offerDocumentHandler:(NSDictionary *)arguments failure:(NSString *)failure {
+    NSArray *paths = arguments[@MACWS_CONTROL_KEY_DOCUMENT_PATHS];
+    if (paths.count != 1 || arguments[@MACWS_CONTROL_KEY_APP_PATH] ||
+        self.presentedViewController || !self.viewIfLoaded.window ||
+        self.view.window.windowScene.activationState != UISceneActivationStateForegroundActive)
+        return;
+    NSString *document = paths.firstObject;
+    if (!MacWSIsImportedDocument(document)) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:document.lastPathComponent
+        message:failure preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"取消", @"Cancel")
+        style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"选择其他应用…", @"Open With…")
+        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            typeof(self) owner = weakSelf;
+            if (!owner) return;
+            [owner->_metalView releaseHardwareKeyboardState];
+            [MacWSAppCatalogPicker presentFrom:owner query:@"" english:MacWSControlCenterUsesEnglish()
+                document:document.lastPathComponent open:^(NSString *guestPath) {
+                    [weakSelf ensureWorkspaceForOpen:^(BOOL ready) {
+                        if (!ready) return;
+                        [weakSelf runOperation:@MACWS_CONTROL_OP_OPEN_DOCUMENTS
+                            arguments:@{@MACWS_CONTROL_KEY_APP_PATH: guestPath,
+                                        @MACWS_CONTROL_KEY_DOCUMENT_PATHS: @[document]}];
+                    }];
+                }];
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)runOperation:(NSString *)operation arguments:(NSDictionary *)arguments {
+    uint64_t operationRevision = ++_operationRevision;
     [self setControlsEnabled:NO];
     NSString *submitted = [operation isEqualToString:
         @MACWS_CONTROL_OP_REPAIR_DESKTOP]
@@ -6167,6 +5510,34 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
             [self setNotice:reply[@"message"] ?: @"操作完成" success:ok];
             [self applyStatus:reply];
             BOOL pathLaunch = [operation isEqualToString:@MACWS_CONTROL_OP_LAUNCH_PATH];
+            if (!ok && operationRevision == self->_operationRevision &&
+                [operation isEqualToString:@MACWS_CONTROL_OP_OPEN_DOCUMENTS])
+                [self offerDocumentHandler:arguments failure:reply[@"message"]];
+            if (!ok && (pathLaunch || [operation isEqualToString:@MACWS_CONTROL_OP_LAUNCH_APP])) {
+                NSString *path = reply[@MACWS_CONTROL_KEY_APP_PATH] ?: arguments[@MACWS_CONTROL_KEY_APP_PATH];
+                if ([path.pathExtension.lowercaseString isEqualToString:@"app"]) {
+                    NSString *failure = reply[@"message"] ?: MacWSLocalized(@"启动失败", @"Launch failed");
+                    __weak typeof(self) weakSelf = self;
+                    MacWSInspectApp(path, YES, ^(NSString *summary) {
+                        typeof(self) owner = weakSelf;
+                        if (!owner || owner->_operationRevision != operationRevision ||
+                            owner.presentedViewController || !owner.viewIfLoaded.window ||
+                            owner.view.window.windowScene.activationState != UISceneActivationStateForegroundActive)
+                            return;
+                        UIAlertController *alert = [UIAlertController alertControllerWithTitle:path.lastPathComponent
+                            message:[NSString stringWithFormat:@"%@\n\n%@", failure, summary]
+                            preferredStyle:UIAlertControllerStyleAlert];
+                        [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"好", @"OK")
+                            style:UIAlertActionStyleCancel handler:nil]];
+                        [alert addAction:[UIAlertAction actionWithTitle:
+                            MacWSLocalized(@"已安装应用", @"Installed Apps")
+                            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                                [weakSelf presentInstalledAppsMatching:@""];
+                            }]];
+                        [owner presentViewController:alert animated:YES completion:nil];
+                    });
+                }
+            }
             if (ok && (pathLaunch || [operation isEqualToString:@MACWS_CONTROL_OP_LAUNCH_APP] ||
                        [operation isEqualToString:@MACWS_CONTROL_OP_OPEN_DOCUMENTS])) {
                 NSString *identifier = arguments[@MACWS_CONTROL_KEY_APP_ID] ?: @"document";
@@ -6178,6 +5549,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
                 }
                 int32_t launchedPID =
                     (int32_t)[reply[@"launched_app_pid"] intValue];
+                self->_pendingApplicationRequest++;
                 if (launchedPID > 1 && pathLaunch && [reply[@MACWS_CONTROL_KEY_WORKSPACE_PANEL] boolValue]) {
                     self->_pendingApplicationWindowPID = 0;
                     self->_pendingApplicationIdentifier = nil;
@@ -6213,21 +5585,29 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
                 if (self->_windowID != 0)
                     [self refreshSemanticMenuWithCompletion:nil];
             }
-            [self refreshStatus];
+            if (!reply[@"windowserver_running"]) [self refreshStatus];
         }];
 }
 
 - (void)primaryAction {
     if ([_latestStatus[@"windowserver_running"] boolValue]) {
-        [self runOperation:@MACWS_CONTROL_OP_STOP arguments:nil];
+        UIAlertController *confirm = [UIAlertController alertControllerWithTitle:
+            MacWSLocalized(@"停止 macOS 工作区？", @"Stop the macOS workspace?")
+            message:MacWSLocalized(@"所有 macOS 应用都会退出，请先保存文稿。",
+                                   @"All macOS apps will close. Save your documents first.")
+            preferredStyle:UIAlertControllerStyleAlert];
+        [confirm addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"取消", @"Cancel")
+            style:UIAlertActionStyleCancel handler:nil]];
+        [confirm addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"停止", @"Stop")
+            style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+                [self runOperation:@MACWS_CONTROL_OP_STOP arguments:nil];
+            }]];
+        [self presentViewController:confirm animated:YES completion:nil];
     } else {
+        _operationRevision++;
         [self setControlsEnabled:NO];
-        _retryStartupButton.hidden = YES;
-        _startupLogSectionLabel.hidden = NO;
-        _logsView.hidden = NO;
-        _lastStartupLog = MacWSLocalized(@"正在请求启动…", @"Requesting startup…");
-        _logsView.text = _lastStartupLog;
-        [self setNotice:@"正在检查环境；重启后丢失的信任缓存会自动恢复。" success:YES];
+        [_controlCenter showStartupRequest];
+        [self setNotice:MacWSLocalized(@"正在检查环境并启动工作区…", @"Checking the workspace and starting macOS…") success:YES];
         [_controlClient startWithExperimentalMode:NO
             completion:^(NSDictionary<NSString *,id> *reply) {
                 BOOL ok = [reply[@"ok"] boolValue];
@@ -6287,10 +5667,11 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 
 - (void)presentInstalledAppsMatching:(NSString *)query {
     if (self.presentedViewController) return;
-    [_appSearchField resignFirstResponder];
+    [_controlCenter.appSearchField resignFirstResponder];
     [_metalView releaseHardwareKeyboardState];
     __weak typeof(self) weakSelf = self;
     [MacWSAppCatalogPicker presentFrom:self query:query english:MacWSControlCenterUsesEnglish()
+        document:nil
         open:^(NSString *guestPath) { [weakSelf openGuestAppPath:guestPath]; }];
 }
 
@@ -6300,7 +5681,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 
 - (void)presentAppInstaller:(NSURL *)url {
     [self cancelBootstrapTerminal];
-    [_appSearchField resignFirstResponder];
+    [_controlCenter.appSearchField resignFirstResponder];
     [_metalView releaseHardwareKeyboardState];
     __weak typeof(self) weakSelf = self;
     [MacWSAppInstaller presentFrom:self sourceURL:url
@@ -6363,8 +5744,10 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     // two Maps generations during the 200 ms hostd round trip and left both
     // competing for one UIKitSystem scene.  Keep one transaction and one
     // process generation for Control Center, Dock and URL launches alike.
-    [self runOperation:@MACWS_CONTROL_OP_LAUNCH_APP
-             arguments:@{@MACWS_CONTROL_KEY_APP_ID: identifier ?: @""}];
+    [self ensureWorkspaceForOpen:^(BOOL ready) {
+        if (ready) [self runOperation:@MACWS_CONTROL_OP_LAUNCH_APP
+            arguments:@{@MACWS_CONTROL_KEY_APP_ID: identifier ?: @""}];
+    }];
 }
 
 - (void)confirmCS2OnlineLaunch {
@@ -6405,20 +5788,13 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 }
 
 - (void)logsAction {
-    if (!_logsView.hidden) {
-        _logsView.hidden = YES;
-        [self setButton:_logsButton title:@"查看日志" image:@"doc.text.magnifyingglass"];
-        return;
-    }
-    [self setButton:_logsButton title:@"收起日志" image:@"doc.text.magnifyingglass"];
+    if ([_controlCenter hideVisibleLog]) return;
     [_controlClient fetchLogs:^(NSDictionary<NSString *,id> *reply) {
         NSString *text = [NSString stringWithFormat:
             @"=== macwshostd ===\n%@\n\n=== WindowServer ===\n%@\n\n=== input ===\n%@\n\n=== postinst ===\n%@",
             reply[@"hostd_log"] ?: @"", reply[@"windowserver_log"] ?: @"",
             reply[@"input_log"] ?: @"", reply[@"postinst_log"] ?: @""];
-        self->_logsView.text = text;
-        self->_logsView.hidden = NO;
-        if (text.length) [self->_logsView scrollRangeToVisible:NSMakeRange(text.length - 1, 1)];
+        [self->_controlCenter showLog:text];
     }];
 }
 
@@ -6507,8 +5883,9 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         if (snapshot) [items addObject:snapshot];
         UIActivityViewController *activity = [[UIActivityViewController alloc]
             initWithActivityItems:items applicationActivities:nil];
-        activity.popoverPresentationController.sourceView = self->_exportButton;
-        activity.popoverPresentationController.sourceRect = self->_exportButton.bounds;
+        UIView *anchor = self->_controlCenter.hidden ? self->_controlCenter.toggle : self->_controlCenter;
+        activity.popoverPresentationController.sourceView = anchor;
+        activity.popoverPresentationController.sourceRect = anchor.bounds;
         [self presentViewController:activity animated:YES completion:nil];
     }];
 }
@@ -6542,9 +5919,9 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         [self captureAction];
     } else if ([action isEqualToString:@"retina-standard"] ||
                [action isEqualToString:@"retina-larger"]) {
-        _densityControl.selectedSegmentIndex =
+        _controlCenter.densityControl.selectedSegmentIndex =
             [action isEqualToString:@"retina-larger"] ? 1 : 0;
-        [self densityChanged:_densityControl];
+        [self densityChanged:_controlCenter.densityControl];
         [self setNotice:[action isEqualToString:@"retina-larger"]
             ? MacWSLocalized(@"已切换 Retina 放大", @"Retina Larger enabled")
             : MacWSLocalized(@"已切换 Retina 标准", @"Retina Standard enabled")
@@ -6751,10 +6128,10 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         // capture succeeded: inputModeChanged: requests pointer lock and the
         // relative route remains fail-closed until UIWindowScene reports a
         // real locked state and GCMouse publishes a raw-motion endpoint.
-        _inputModeControl.selectedSegmentIndex =
+        _controlCenter.inputModeControl.selectedSegmentIndex =
             [action isEqualToString:@"input-game"] ? 2 :
             ([action isEqualToString:@"input-trackpad"] ? 1 : 0);
-        [self inputModeChanged:_inputModeControl];
+        [self inputModeChanged:_controlCenter.inputModeControl];
     } else if ([action isEqualToString:@"hide-controls"]) {
         [self hideControls];
     } else if ([action isEqualToString:@"show-controls"]) {
@@ -6792,7 +6169,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 }
 
 - (void)metalView:(MacWSMetalView *)view statusChanged:(NSString *)status {
-    _statusLabel.text = [@"画面：" stringByAppendingString:status];
+    [_controlCenter setDisplayStatus:status];
     if (view.hasDirectSurfaceFrame && !view.isMacWSInputEnabled) {
         MacWSLog(@"display-stream first-frame revalidate-input mode=%lu target=%d status=%@",
                  (unsigned long)_streamMode, view.targetPID, status);
@@ -6896,6 +6273,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
                 completion:^(MacWSMenuStatus status, NSError *actionError) {
                     if (status == MacWSMenuStatusOK) {
                         self->_pendingFinderWindowPID = 0;
+                        self->_pendingApplicationRequest++;
                         self->_pendingApplicationWindowPID = ownerPID;
                         self->_pendingApplicationIdentifier = @"finder";
                         self->_pendingApplicationWindowAttempts = 0;
@@ -6944,12 +6322,14 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         }
         return;
     }
+    uint64_t request = _pendingApplicationRequest;
     _pendingApplicationWindowRetryScheduled = YES;
     _pendingApplicationWindowAttempts++;
     int64_t delay = waitingForCS2 && _pendingApplicationCandidateWindowID == 0
         ? 3 * NSEC_PER_SEC : 500 * NSEC_PER_MSEC;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay),
                    dispatch_get_main_queue(), ^{
+        if (request != self->_pendingApplicationRequest) return;
         self->_pendingApplicationWindowRetryScheduled = NO;
         if (self->_pendingApplicationWindowPID <= 1) return;
         [self->_metalView requestStreamWindowList];
@@ -6969,6 +6349,9 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         // Sheets and app-modal panels are transported as overlays of their
         // presenting logical window. They must never own an iPadOS Scene.
         if (flags & MacWSStreamWindowTransient) continue;
+        if (!window.descriptor.windowID || !(flags & MacWSStreamWindowVisible) ||
+            !(window.descriptor.logicalWidth > 0 && window.descriptor.logicalHeight > 0))
+            continue;
         NSUInteger score = ((flags & MacWSStreamWindowFocused) ? 8 : 0) |
             ((flags & MacWSStreamWindowOnScreen) ? 4 : 0) |
             ((flags & MacWSStreamWindowVisible) ? 2 : 0) |
@@ -6984,6 +6367,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
         }
     }
     if (!target) {
+        _pendingApplicationCandidateWindowID = 0;
         [self schedulePendingApplicationWindowRetry];
         return;
     }
@@ -8148,13 +7532,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
     // exact focused window. Run this after fullscreen/window identity repair
     // above so an old catalog owner cannot acquire iPadOS pointer lock.
     [self updateAutomaticGameInputForWindows:windows];
-    NSUInteger logicalWindowCount = [self logicalWindowRepresentatives].count;
-    [self setButton:_windowPickerButton
-              title:logicalWindowCount
-                ? [NSString stringWithFormat:@"打开 macOS 窗口 · %lu",
-                   (unsigned long)logicalWindowCount]
-                : @"打开 macOS 窗口"
-              image:@"macwindow.on.rectangle"];
+    [_controlCenter setWindowCount:[self logicalWindowRepresentatives].count];
 }
 
 - (NSUserActivity *)streamRestorationActivity {
@@ -8377,7 +7755,7 @@ static UILabel *MacWSMakeLabel(NSString *text, UIFont *font, UIColor *color) {
                  (unsigned long long)_inputLogSequence);
     }
     if (!sent) {
-        _inputLabel.text = [NSString stringWithFormat:
+        _controlCenter.inputLabel.text = [NSString stringWithFormat:
             @"触控桥离线 · %@ · errno=%d", phase, sendError];
         [_metalView setMacWSInputEnabled:NO reason:@"触控桥连接已中断"];
         [self refreshStatus];

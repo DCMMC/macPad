@@ -8,6 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)presentFrom:(UIViewController *)presenter
               query:(NSString *)query
             english:(BOOL)english
+           document:(nullable NSString *)documentName
                open:(void (^)(NSString *guestPath))open;
 @end
 

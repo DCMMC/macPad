@@ -7,6 +7,13 @@
 
 #define MACWS_USER_APP_ROOT "/Users/mobile/Applications/"
 
+// Relative to the guest root. The catalog and lifecycle boundary agree on
+// exactly which top-level applications may be represented by the Host.
+static inline NSArray<NSString *> *MacWSAppLibraryDirectories(void) {
+    return @[@"Applications", @"Users/mobile/Applications", @"Users/root/Applications",
+             @"System/Applications", @"System/Applications/Utilities"];
+}
+
 static inline NSDictionary *MacWSReadAppManifest(int contents) {
     int fd = openat(contents, "Info.plist", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return nil;

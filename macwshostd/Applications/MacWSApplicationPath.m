@@ -1,6 +1,6 @@
 #import "MacWSApplicationPath.h"
-#import "MacWSHostLog.h"
-#import "../include/macws_app_bundle.h"
+#import "../MacWSHostLog.h"
+#import "../../include/macws_app_bundle.h"
 
 #include <errno.h>
 #include <limits.h>

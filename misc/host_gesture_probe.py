@@ -63,6 +63,8 @@ def main():
         "--global-system-surface", action="store_true",
         help=("send a fullscreen hardware-style record to a CGS-connected "
               "system endpoint; --pid must name that live endpoint"))
+    parser.add_argument("--direct-touch", action="store_true",
+                        help="simulate fullscreen direct primary tap with a borrowed cursor")
     parser.add_argument("--diagnostic", action="store_true",
                         help="use the bounded DIAG contact marker")
     parser.add_argument(
@@ -82,6 +84,9 @@ def main():
     if (args.changes < 1 or args.hz <= 0 or args.width < 1 or
             args.height < 1 or args.activation_delay < 0 or args.hold < 0):
         parser.error("changes, hz, and geometry must be positive")
+    if args.direct_touch and (not args.global_system_surface or args.window or
+                              args.gesture != "tap" or args.hold or args.diagnostic):
+        parser.error("--direct-touch requires an atomic fullscreen --global-system-surface tap")
     if args.hold and args.gesture != "tap":
         parser.error("--hold is valid only for a primary tap")
     if args.momentum and args.gesture != "scroll":
@@ -132,6 +137,8 @@ def main():
         sequence += 1
         if args.global_system_surface:
             phase |= GLOBAL_SYSTEM_SURFACE
+        if args.direct_touch:
+            phase |= 1 << 7  # MacWSInputFlagDirectTouchTap, tap records only
         if args.diagnostic:
             phase |= LATENCY_DIAGNOSTIC
         if args.momentum:
@@ -153,7 +160,9 @@ def main():
         sock.sendto(record(
             HOVER, sequence, args.pid, args.window,
             args.width, args.height, args.x, args.y,
-            contact=contact, source=SOURCE_INDIRECT_POINTER), args.socket)
+            contact=contact, source=SOURCE_INDIRECT_POINTER,
+            flags=(GLOBAL_SYSTEM_SURFACE if args.global_system_surface else 0) |
+                  (LATENCY_DIAGNOSTIC if args.diagnostic else 0)), args.socket)
         record_count = 1
     elif args.gesture in ("tap", "double-tap", "right-tap"):
         # UIKit classifies a stationary touch as one atomic tap record.  The

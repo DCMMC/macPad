@@ -24,18 +24,20 @@ class HostAppCatalog(unittest.TestCase):
         cls.probe = Path(build.name) / "catalog"
         program = r"""
 #import "MacWSAppCatalog.h"
-#import "MacWSApplicationPath.h"
+#import "Applications/MacWSApplicationPath.h"
 #import "MacWSHostLog.h"
 #import "macws_control_protocol.h"
 #include <stdio.h>
 
 void HostLog(NSString *format, ...) { (void)format; }
 int main(int argc, const char **argv) { @autoreleasepool {
-    if (argc != 3) return 2;
+    if (argc != 3 && argc != 4) return 2;
     NSString *query = @(argv[2]);
     NSMutableArray *apps = [NSMutableArray array];
     NSMutableDictionary *resolved = [NSMutableDictionary dictionary];
-    for (MacWSInstalledApp *app in MacWSReadInstalledApps(@(argv[1]))) {
+    NSArray *catalog = argc == 4 ? MacWSReadInstalledAppsForDocument(@(argv[1]), @(argv[3]))
+                                 : MacWSReadInstalledApps(@(argv[1]));
+    for (MacWSInstalledApp *app in catalog) {
         if (![app matchesQuery:query]) continue;
         [apps addObject:app.guestPath];
         resolved[app.guestPath] = ResolveExecutableRootPath(argv[1], app.guestPath.UTF8String, NULL)
@@ -60,7 +62,8 @@ int main(int argc, const char **argv) { @autoreleasepool {
         subprocess.run(["clang", "-x", "objective-c", "-", "-fobjc-arc", "-Wall", "-Wextra",
                         "-Werror", "-I", str(LAUNCH), "-I", str(ROOT / "include"),
                         "-I", str(HOSTD), "-framework", "Foundation",
-                        str(LAUNCH / "MacWSAppCatalog.m"), str(HOSTD / "MacWSApplicationPath.m"),
+                        "-framework", "UniformTypeIdentifiers",
+                        str(LAUNCH / "MacWSAppCatalog.m"), str(HOSTD / "Applications/MacWSApplicationPath.m"),
                         "-o", str(cls.probe)], input=program, text=True, check=True)
 
     def setUp(self):
@@ -68,8 +71,11 @@ int main(int argc, const char **argv) { @autoreleasepool {
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / "guest"
 
-    def catalog(self, query=""):
-        return json.loads(subprocess.check_output([self.probe, self.root, query], timeout=5))
+    def catalog(self, query="", document=None):
+        args = [self.probe, self.root, query]
+        if document is not None:
+            args.append(document)
+        return json.loads(subprocess.check_output(args, timeout=5))
 
     def bundle(self, path, **metadata):
         contents = self.root / path / "Contents"
@@ -79,6 +85,50 @@ int main(int argc, const char **argv) { @autoreleasepool {
         info = {"CFBundleExecutable": binary.name, **metadata}
         (contents / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
         return contents
+
+    def test_system_and_user_apps_with_the_same_name_stay_distinct(self):
+        roots = ["System/Applications", "System/Applications/Utilities", "Users/mobile/Applications"]
+        paths = [root + "/Reader.app" for root in roots]
+        for path in paths:
+            self.bundle(path)
+        self.bundle("System/Applications/Utilities/More/Reader.app")
+        results = self.catalog("reader")
+        self.assertEqual(results["apps"], sorted("/" + p for p in paths))
+        for path in results["apps"]:
+            self.assertEqual(results["resolved"][path], path + "/Contents/MacOS/App Binary")
+
+    def test_open_with_exact_before_family_preserves_search_and_duplicate_paths(self):
+        self.bundle("Applications/A.app", CFBundleDocumentTypes=[{"LSItemContentTypes": ["public.data"]}])
+        self.bundle("Applications/B.app", CFBundleDocumentTypes=[{"LSItemContentTypes": ["public.image"]}])
+        self.bundle("Applications/Reader.app", CFBundleDocumentTypes=[{"CFBundleTypeExtensions": ["PNG"]}])
+        self.bundle("Users/mobile/Applications/Reader.app", CFBundleDocumentTypes=[
+            {"CFBundleTypeRole": "Viewer", "LSItemContentTypes": ["public.png"]}])
+        paths = self.catalog()["apps"]
+        for name in ["README", "photo.png.zip", "archive.unrelated"]:
+            self.assertEqual(self.catalog(document=name)["apps"], paths)
+        self.assertEqual(self.catalog(document="photo.PnG")["apps"], paths[2:] + paths[1::-1])
+        self.assertEqual(self.catalog("reader", "photo.png")["apps"], paths[2:])
+
+    def test_open_with_requires_matching_local_type_and_valid_handler(self):
+        uti = "org.example.custom"
+        handler = {"LSItemContentTypes": [uti]}
+        declaration = {"UTTypeIdentifier": uti,
+                       "UTTypeTagSpecification": {"public.filename-extension": "custom"}}
+        for i, bad in enumerate([False, [7], [{}], [dict(handler, CFBundleTypeRole="None")],
+                                 [dict(handler, LSHandlerRank="None")], [{"CFBundleTypeExtensions": ["*"]}],
+                                 [{"LSItemContentTypes": uti, "CFBundleTypeExtensions": ["custom"]}],
+                                 [{"LSItemContentTypes": [False, {}, []]}]]):
+            self.bundle(f"Applications/A{i}.app", CFBundleDocumentTypes=bad,
+                        UTExportedTypeDeclarations=[declaration])
+        self.bundle("Applications/B.app", CFBundleDocumentTypes=[handler],
+                    UTImportedTypeDeclarations=[0, {"UTTypeIdentifier": uti, "UTTypeTagSpecification": []}])
+        self.bundle("Applications/C.app", CFBundleDocumentTypes=[handler],
+                    UTImportedTypeDeclarations=[declaration])
+        declaration["UTTypeTagSpecification"]["public.filename-extension"] = [0, "CUSTOM"]
+        self.bundle("Applications/D.app", CFBundleDocumentTypes=[handler],
+                    UTExportedTypeDeclarations=[declaration])
+        paths = self.catalog()["apps"]
+        self.assertEqual(self.catalog(document="sample.custom")["apps"], paths[-2:] + paths[:-2])
 
     def test_pinned_shortcuts_and_online_confirmation(self):
         shortcuts = self.catalog()["shortcuts"]
@@ -190,6 +240,7 @@ class HostAppCatalogWiring(unittest.TestCase):
         scan = code.index("MacWSReadInstalledApps(")
         finish = code.index("dispatch_async(dispatch_get_main_queue()")
         self.assertLess(begin, scan)
+        self.assertTrue(begin < code.index("MacWSReadInstalledAppsForDocument(") < finish)
         self.assertLess(scan, finish)
         self.assertNotIn("MacWSReadInstalledApps(", (HOST / "main.m").read_text())
         self.assertIn("open(path)", code.split("didSelectRowAtIndexPath:", 1)[1])

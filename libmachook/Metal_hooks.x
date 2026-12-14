@@ -34,6 +34,8 @@
 #import <ptrauth.h>
 #import "interpose.h"
 #import "utils.h"
+#include "Compatibility/MacWSProcessEnvironment.h"
+#include "Compatibility/MacWSDesktopServices.h"
 
 #import <IOSurface/IOSurfaceRef.h>
 #import <sys/file.h>
@@ -24079,51 +24081,6 @@ static void install_agx_init_redirect(Class agx) {
 
 const char *metalSimService = "com.apple.metal.simulator";
 
-static const char *macws_settings_extension_endpoint_name(
-    const char *name) {
-    if (!name) return name;
-    const char *program = getprogname();
-    const char *appExtension = getenv("MACWS_APP_EXTENSION");
-    BOOL isSettingsHost = program && !strcmp(program, "System Settings");
-    BOOL isSettingsExtension = appExtension && !strcmp(appExtension, "1");
-    if (!isSettingsHost && !isSettingsExtension) return name;
-
-    static const char extensionKitSuffix[] = ".extensionkit.internal";
-    static const char viewBridgeSuffix[] = ".viewbridge";
-    const char *suffix = NULL;
-    size_t nameLength = strlen(name);
-    size_t suffixLength = sizeof(extensionKitSuffix) - 1;
-    if (nameLength > suffixLength &&
-        !strcmp(name + nameLength - suffixLength, extensionKitSuffix)) {
-        suffix = extensionKitSuffix;
-    } else {
-        suffixLength = sizeof(viewBridgeSuffix) - 1;
-        if (nameLength > suffixLength &&
-            !strcmp(name + nameLength - suffixLength, viewBridgeSuffix))
-            suffix = viewBridgeSuffix;
-    }
-    if (!suffix) return name;
-
-    size_t identifierLength = nameLength - suffixLength;
-    if (identifierLength <= strlen("com.apple.") ||
-        strncmp(name, "com.apple.", strlen("com.apple.")) != 0)
-        return name;
-    for (size_t index = 0; index < identifierLength; index++) {
-        char character = name[index];
-        if (!((character >= 'a' && character <= 'z') ||
-              (character >= 'A' && character <= 'Z') ||
-              (character >= '0' && character <= '9') ||
-              character == '.' || character == '-')) return name;
-    }
-    static __thread char rewritten[512];
-    int length = snprintf(
-        rewritten, sizeof(rewritten),
-        "com.macwsguide.settings-extension-carrier.%.*s%s",
-        (int)identifierLength, name, suffix);
-    return length > 0 && (size_t)length < sizeof(rewritten)
-        ? rewritten : name;
-}
-
 // macOS and iOS publish several identically named bootstrap services with
 // different protocol/data contracts. Runtime-confirmed on iPadOS 16.3:
 // SystemStatus's three original names remain active in user/501, and
@@ -24173,14 +24130,10 @@ static const char *macws_private_chroot_service_name(const char *name) {
     // bootstrap domain. Translate both peers at the service boundary; the
     // launchd-managed ports and stock ExtensionKit protocols stay untouched.
     const char *settingsEndpoint =
-        macws_settings_extension_endpoint_name(name);
+        MacWSSettingsExtensionEndpoint(name, getprogname());
     if (settingsEndpoint != name) return settingsEndpoint;
-    if (!strcmp(name, "com.apple.systemstatus"))
-        return "com.apple.macosbooter.systemstatus";
-    if (!strcmp(name, "com.apple.systemstatus.publisher"))
-        return "com.apple.macosbooter.systemstatus.publisher";
-    if (!strcmp(name, "com.apple.systemstatus.activityattribution"))
-        return "com.apple.macosbooter.systemstatus.activityattribution";
+    const char *statusEndpoint = MacWSSystemStatusService(name);
+    if (statusEndpoint != name) return statusEndpoint;
     if (!strcmp(name, "com.apple.coreservices.launchservicesd"))
         return "com.apple.macosbooter.coreservices.launchservicesd";
     if (!strcmp(name, "com.apple.cfprefsd.daemon")) {
@@ -24201,10 +24154,8 @@ static const char *macws_private_chroot_service_name(const char *name) {
     }
     if (!strcmp(name, "com.apple.audio.AudioComponentRegistrar"))
         return "com.apple.macosbooter.audio.AudioComponentRegistrar";
-    if (!strcmp(name, "com.apple.iconservices"))
-        return "com.apple.macosbooter.iconservices";
-    if (!strcmp(name, "com.apple.iconservices.store"))
-        return "com.apple.macosbooter.iconservices.store";
+    const char *iconEndpoint = MacWSIconService(name);
+    if (iconEndpoint != name) return iconEndpoint;
     if (!strcmp(name, "com.apple.pluginkit.pkd"))
         return "com.apple.macosbooter.pluginkit.pkd";
     if (!strcmp(name, "com.apple.quicklook.ThumbnailsAgent"))
@@ -24723,8 +24674,7 @@ __attribute__((constructor)) static void InitMetalHooks() {
     // `defaults write` probe blocked here in
     // macws_install_cgsession_login_handoff_compatibility -> MSHookFunction ->
     // ellekit.stopAllThreads, before defaults entered CFPreferences at all.
-    const char *utility_process = getenv("MACWS_UTILITY_PROCESS");
-    if (utility_process && strcmp(utility_process, "1") == 0) return;
+    if (MacWSIsUtilityProcess()) return;
     macws_record_xpc_service_context_if_requested();
     const char *initialProgram = getprogname();
     if (initialProgram && strcmp(initialProgram, "coreaudiod") == 0) {
@@ -24791,11 +24741,8 @@ __attribute__((constructor)) static void InitMetalHooks() {
     macws_install_catalyst_launch_compatibility();
     macws_install_catalyst_launch_diagnostics();
     macws_install_catalyst_drawable_publisher();
-    const char *shell_env = getenv("VSCODE_RESOLVING_ENVIRONMENT");
-    if (shell_env && strcmp(shell_env, "1") == 0) return;
-    const char *appExtension = getenv("MACWS_APP_EXTENSION");
-    const BOOL isHostedAppExtension =
-        appExtension && strcmp(appExtension, "1") == 0;
+    if (MacWSIsResolvingShellEnvironment()) return;
+    const BOOL isHostedAppExtension = MacWSIsHostedAppExtension();
     MacWSInstallExtensionRuntimeCompatibility();
     if (isHostedAppExtension) {
         // LaunchServices is not a direct dependency of libmachook.  In the

@@ -21,7 +21,7 @@ class ApplicationPathTests(unittest.TestCase):
         cls.addClassCleanup(build.cleanup)
         cls.probe = Path(build.name) / "resolve"
         program = r"""
-#import "MacWSApplicationPath.h"
+#import "Applications/MacWSApplicationPath.h"
 #import "MacWSHostLog.h"
 #include <stdio.h>
 #include <string.h>
@@ -37,7 +37,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
 """
         subprocess.run(["clang", "-x", "objective-c", "-", "-I", str(HOSTD), "-fobjc-arc",
                         "-Wall", "-Wextra", "-Werror", "-framework", "Foundation",
-                        str(HOSTD / "MacWSApplicationPath.m"), "-o", str(cls.probe)],
+                        str(HOSTD / "Applications/MacWSApplicationPath.m"), "-o", str(cls.probe)],
                        input=program, text=True, check=True)
 
     def setUp(self):

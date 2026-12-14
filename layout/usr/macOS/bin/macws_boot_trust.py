@@ -168,9 +168,14 @@ class ResourceIndex:
     becoming code are parsed normally. SQLite caches 2 MiB of pages. The
     separate positive manifest remains small and readable for trust auditing.
     """
+    READ_BATCH_SIZE = 128
+    READ_BATCH_SECONDS = 0.025
+
     def __init__(self, path, readonly=False):
         self.connection = None
         self.pending = 0
+        self.reads_left = 0
+        self.read_deadline = 0.0
         self.readonly = readonly
         if not path or (readonly and not os.path.exists(path)):
             return
@@ -192,15 +197,39 @@ class ResourceIndex:
             self.connection.execute('CREATE TABLE IF NOT EXISTS resource ('
                 'path TEXT PRIMARY KEY, identity BLOB NOT NULL) WITHOUT ROWID')
 
-    def unchanged(self, path, key):
+    def finish_reads(self):
+        if self.reads_left:
+            self.connection.rollback()  # Only the explicit read transaction.
+            self.reads_left = 0
+
+    def unchanged(self, path, key, *, batch=False):
         if not self.connection:
             return False
+        # Warm scans would otherwise reacquire SQLite's file locks for every
+        # resource. Bound reuse by both lookups and elapsed time between them.
+        # A pending write batch already has its own transaction on this same
+        # connection. Never start or roll back a read batch inside it.
+        if batch and not self.pending:
+            now = time.monotonic()
+            if self.reads_left and now >= self.read_deadline:
+                self.finish_reads()
+            if not self.reads_left:
+                self.connection.execute('BEGIN')
+                self.reads_left = self.READ_BATCH_SIZE
+                self.read_deadline = now + self.READ_BATCH_SECONDS
         row = self.connection.execute('SELECT identity FROM resource WHERE path=?', (path,)).fetchone()
-        return row is not None and row[0] == struct.pack('>QQQqq', *key)
+        hit = row is not None and row[0] == struct.pack('>QQQqq', *key)
+        if self.reads_left:
+            if not hit or self.reads_left == 1:
+                self.finish_reads()
+            else:
+                self.reads_left -= 1
+        return hit
 
     def remember(self, path, key):
         if not self.connection or self.readonly:
             return
+        self.finish_reads()
         self.connection.execute('INSERT OR REPLACE INTO resource VALUES (?,?)',
                                 (path, struct.pack('>QQQqq', *key)))
         self.pending += 1
@@ -210,6 +239,7 @@ class ResourceIndex:
 
     def close(self):
         if self.connection:
+            self.finish_reads()
             if not self.readonly:
                 self.connection.commit()
             self.connection.close()
@@ -285,6 +315,14 @@ def files_in(paths):
 
 
 def scan(paths, cache, verify_ldid=False, resources=None, progress=None):
+    try:
+        return _scan(paths, cache, verify_ldid, resources, progress)
+    finally:
+        if resources:
+            resources.finish_reads()
+
+
+def _scan(paths, cache, verify_ldid, resources, progress):
     records, hashes, seen = {}, set(), set()
     scanned = cached = images = resource_hits = 0
     checkpoint = time.monotonic()
@@ -293,6 +331,8 @@ def scan(paths, cache, verify_ldid=False, resources=None, progress=None):
             continue
         scanned += 1
         if progress and scanned % 512 == 0 and time.monotonic() - checkpoint >= 10:
+            if resources:
+                resources.finish_reads()
             progress(scanned, images)
             checkpoint = time.monotonic()
         key = identity(info)
@@ -309,7 +349,7 @@ def scan(paths, cache, verify_ldid=False, resources=None, progress=None):
         else:
             codes = None
         if codes is None:
-            if resources and resources.unchanged(path, key):
+            if resources and resources.unchanged(path, key, batch=True):
                 resource_hits += 1
                 continue
             with open(path, 'rb') as stream:
@@ -326,6 +366,8 @@ def scan(paths, cache, verify_ldid=False, resources=None, progress=None):
             continue
         seen.add(path)
         images += 1
+        if resources:
+            resources.finish_reads()
         if verify_ldid:
             for code in codes:
                 result = subprocess.run([LDID, '-arch', code['arch'], '-h', path],

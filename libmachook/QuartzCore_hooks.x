@@ -2,6 +2,7 @@
 @import Darwin;
 @import QuartzCore;
 #import "interpose.h"
+#include "Compatibility/MacWSProcessEnvironment.h"
 
 // Fix hangs
 extern double NXClickTime();
@@ -23,10 +24,8 @@ DYLD_INTERPOSE(NXGetClickSpace_new, NXGetClickSpace)
 // "Patch Discipline".)
 
 __attribute__((constructor)) static void InitQuartzCoreHooks() {
-    const char *utility_process = getenv("MACWS_UTILITY_PROCESS");
-    if (utility_process && strcmp(utility_process, "1") == 0) return;
-    const char *shell_env = getenv("VSCODE_RESOLVING_ENVIRONMENT");
-    if (shell_env && strcmp(shell_env, "1") == 0) return;
+    if (MacWSIsUtilityProcess()) return;
+    if (MacWSIsResolvingShellEnvironment()) return;
 
     const char *quartzCorePath = "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore";
     void *handle = dlopen(quartzCorePath, RTLD_GLOBAL);

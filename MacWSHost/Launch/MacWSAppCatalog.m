@@ -1,6 +1,7 @@
 #import "MacWSAppCatalog.h"
 #import "macws_app_bundle.h"
 #import "macws_control_protocol.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -161,11 +162,94 @@ static NSDictionary *ReadAppInfo(int directory, NSString *bundle) {
     return regular ? info : nil;
 }
 
+// Guest declarations are untrusted hints. Never register them in iPadOS or
+// resolve arbitrary guest-supplied identifiers through the Host's type registry.
+static NSArray *DeclarationList(id value) {
+    return [value isKindOfClass:NSArray.class] && [value count] <= 4096 ? value : nil;
+}
+
+static NSString *DeclarationString(id value) {
+    return [value isKindOfClass:NSString.class] && [value length] && [value length] <= 255
+        ? [value lowercaseString] : nil;
+}
+
+static BOOL IncludesExtension(id extensions, NSString *suffix) {
+    for (id entry in DeclarationList(extensions)) {
+        if ([DeclarationString(entry) isEqualToString:suffix]) return YES;
+    }
+    return NO;
+}
+
+typedef NS_ENUM(NSUInteger, DocumentMatch) {
+    DocumentExact, DocumentFamily, DocumentOther
+};
+
+static DocumentMatch MatchDocument(NSDictionary *info, NSString *suffix,
+                                   NSString *identifier, NSSet<NSString *> *families) {
+    NSMutableSet *claimed = [NSMutableSet set];
+    // A binary plist may share one large nested list across many entries.
+    // Bound per-app work even when the serialized manifest is small.
+    NSUInteger budget = 16384;
+    for (id entry in DeclarationList(info[@"CFBundleDocumentTypes"])) {
+        if (![entry isKindOfClass:NSDictionary.class]) continue;
+        id role = entry[@"CFBundleTypeRole"], rank = entry[@"LSHandlerRank"];
+        if (role && ![@[@"Editor", @"Viewer"] containsObject:role]) continue;
+        if (rank && ![@[@"Owner", @"Default", @"Alternate"] containsObject:rank]) continue;
+        // LSItemContentTypes supersedes legacy filename extensions.
+        if (!entry[@"LSItemContentTypes"]) {
+            NSUInteger count = DeclarationList(entry[@"CFBundleTypeExtensions"]).count;
+            if (count > budget) return DocumentOther;
+            budget -= count;
+            if (IncludesExtension(entry[@"CFBundleTypeExtensions"], suffix)) return DocumentExact;
+            continue;
+        }
+        NSArray *types = DeclarationList(entry[@"LSItemContentTypes"]);
+        if (types.count > budget) return DocumentOther;
+        budget -= types.count;
+        for (id value in types) {
+            NSString *type = DeclarationString(value);
+            if (!type || [@[@"public.item", @"public.data", @"public.content", @"*"]
+                          containsObject:type]) continue;
+            if ([type isEqualToString:identifier]) return DocumentExact;
+            [claimed addObject:type];
+        }
+    }
+    if (!claimed.count) return DocumentOther;
+    // A type declaration alone does not mean the app accepts that document.
+    for (NSString *key in @[@"UTExportedTypeDeclarations", @"UTImportedTypeDeclarations"]) {
+        for (id entry in DeclarationList(info[key])) {
+            if (![entry isKindOfClass:NSDictionary.class]) continue;
+            NSString *type = DeclarationString(entry[@"UTTypeIdentifier"]);
+            if (!type || ![claimed containsObject:type]) continue;
+            id tags = entry[@"UTTypeTagSpecification"];
+            if (![tags isKindOfClass:NSDictionary.class]) continue;
+            id extensions = tags[@"public.filename-extension"];
+            NSUInteger count = DeclarationList(extensions).count;
+            if (count > budget) return DocumentOther;
+            budget -= count;
+            if ([DeclarationString(extensions) isEqualToString:suffix] ||
+                IncludesExtension(extensions, suffix)) return DocumentExact;
+        }
+    }
+    return [claimed intersectsSet:families] ? DocumentFamily : DocumentOther;
+}
+
 NSArray<MacWSInstalledApp *> *MacWSReadInstalledApps(NSString *rootFS) {
+    return MacWSReadInstalledAppsForDocument(rootFS, @"");
+}
+
+NSArray<MacWSInstalledApp *> *MacWSReadInstalledAppsForDocument(
+        NSString *rootFS, NSString *documentName) {
     int root = open(rootFS.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (root < 0) return @[];
-    NSMutableArray<MacWSInstalledApp *> *items = [NSMutableArray array];
-    for (NSString *directory in @[@"Applications", @"Users/mobile/Applications", @"Users/root/Applications"]) {
+    NSString *suffix = DeclarationString(documentName.pathExtension);
+    if ([suffix isEqualToString:@"*"]) suffix = nil;
+    UTType *type = suffix ? [UTType typeWithFilenameExtension:suffix] : nil;
+    NSMutableSet *families = [NSMutableSet set];
+    for (UTType *parent in type.supertypes) [families addObject:parent.identifier.lowercaseString];
+    NSArray<NSMutableArray<MacWSInstalledApp *> *> *groups =
+        @[[NSMutableArray array], [NSMutableArray array], [NSMutableArray array]];
+    for (NSString *directory in MacWSAppLibraryDirectories()) {
         int fd = openat(root, directory.fileSystemRepresentation, kAppDirectory);
         if (fd < 0) continue;
         DIR *dir = fdopendir(fd);
@@ -182,15 +266,22 @@ NSArray<MacWSInstalledApp *> *MacWSReadInstalledApps(NSString *rootFS) {
                 NSDictionary *info = ReadAppInfo(dirfd(dir), name);
                 if (!info) continue;
                 NSString *path = [NSString stringWithFormat:@"/%@/%@", directory, name];
-                [items addObject:[MacWSInstalledApp appAtPath:path info:info]];
+                DocumentMatch match = suffix
+                    ? MatchDocument(info, suffix, type.identifier.lowercaseString, families)
+                    : DocumentOther;
+                [groups[match] addObject:[MacWSInstalledApp appAtPath:path info:info]];
             }
         }
         closedir(dir);
     }
     close(root);
-    [items sortUsingComparator:^NSComparisonResult(MacWSInstalledApp *a, MacWSInstalledApp *b) {
-        NSComparisonResult order = [a.name localizedStandardCompare:b.name];
-        return order == NSOrderedSame ? [a.guestPath compare:b.guestPath] : order;
-    }];
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSMutableArray *group in groups) {
+        [group sortUsingComparator:^NSComparisonResult(MacWSInstalledApp *a, MacWSInstalledApp *b) {
+            NSComparisonResult order = [a.name localizedStandardCompare:b.name];
+            return order == NSOrderedSame ? [a.guestPath compare:b.guestPath] : order;
+        }];
+        [items addObjectsFromArray:group];
+    }
     return [items copy];
 }

@@ -22,7 +22,8 @@ MacWSHost_FILES = main.m MacWSControlClient.m MacWSStreamClient.m \
 	Transport/MacWSCatalystDrawableReceiver.m \
 	Rendering/MacWSCatalystDrawableCompositor.m \
 	Launch/MacWSAppCatalog.m Launch/MacWSAppCatalogPicker.m \
-	Launch/MacWSAppInstaller.m \
+	Launch/MacWSAppInstaller.m Launch/MacWSAppInspection.m \
+	ControlCenter/MacWSControlCenter.m ControlCenter/MacWSControlStyle.m \
 	Launch/MacWSCatalystLaunchCoordinator.m \
 	Compatibility/MacWSMappedFrame.m \
 	MacWSMenuClient.m \
@@ -32,8 +33,8 @@ MacWSHost_FRAMEWORKS = UIKit Metal MetalKit QuartzCore CoreGraphics Foundation \
 MacWSHost_LIBRARIES = bsm
 MacWSHost_CFLAGS = -fobjc-arc -Wall -Wextra -I$(CURDIR)/../include \
 	-I$(CURDIR) -I$(CURDIR)/Support -I$(CURDIR)/Testing -I$(CURDIR)/Transport \
-	-I$(CURDIR)/Input -I$(CURDIR)/Rendering -I$(CURDIR)/Launch \
-	-I$(CURDIR)/Compatibility \
+	-I$(CURDIR)/Input -I$(CURDIR)/Rendering -I$(CURDIR)/ControlCenter \
+	-I$(CURDIR)/Launch -I$(CURDIR)/Compatibility \
 	-isystem $(CURDIR)/../vendor/ios-xpc -DIOSCLEAR_LIBRARY_MODE=1
 MacWSHost_CODESIGN_FLAGS = -Sentitlements.plist
 MacWSHost_RESOURCE_FILES = Resources/AppIcon.png

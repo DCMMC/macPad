@@ -14,6 +14,8 @@
 #import <sys/un.h>
 
 #import "../include/macws_host_protocol.h"
+#import "../include/macws_extension_catalog.h"
+#import "../include/macws_settings_paths.h"
 
 extern char **environ;
 
@@ -601,18 +603,17 @@ static int CreateNavigationSpace(void) {
 }
 
 static int RegisterSettingsExtensions(BOOL registerRecords) {
-    static NSString *const directoryPath =
-        @"/System/Library/ExtensionKit/Extensions";
-    static NSString *const settingsExtensionPoint =
-        @"com.apple.Settings.extension.ui";
-    BOOL directory = NO;
-    if (![[NSFileManager defaultManager] fileExistsAtPath:directoryPath
-                                               isDirectory:&directory] ||
-        !directory) {
-        fprintf(stderr,
-                "macwsworkspacectl: settings extension directory is "
-                "missing: %s\n", directoryPath.fileSystemRepresentation);
-        return 66;
+    NSArray *roots = @[
+        [NSURL fileURLWithPath:@MACWS_SETTINGS_SYSTEM_ROOT isDirectory:YES],
+        [NSURL fileURLWithPath:@MACWS_SETTINGS_EMBEDDED_ROOT isDirectory:YES],
+    ];
+    NSError *error = nil;
+    NSArray<NSDictionary *> *candidates = MacWSExtensionCandidates(
+        roots, @MACWS_SETTINGS_POINT, &error);
+    if (!candidates.count) {
+        fprintf(stderr, "macwsworkspacectl: incomplete Settings catalog: %s\n",
+                error.description.UTF8String ?: "no matching extensions");
+        return 1;
     }
 
     void *launchServices = dlopen(
@@ -632,26 +633,6 @@ static int RegisterSettingsExtensions(BOOL registerRecords) {
         return 69;
     }
 
-    NSError *contentsError = nil;
-    NSArray<NSURL *> *contents = [[NSFileManager defaultManager]
-        contentsOfDirectoryAtURL:[NSURL fileURLWithPath:directoryPath
-                                            isDirectory:YES]
-      includingPropertiesForKeys:@[NSURLIsDirectoryKey]
-                         options:NSDirectoryEnumerationSkipsHiddenFiles
-                           error:&contentsError];
-    if (!contents) {
-        fprintf(stderr,
-                "macwsworkspacectl: cannot enumerate settings extensions: "
-                "%s\n", contentsError.description.UTF8String ?: "unknown");
-        dlclose(launchServices);
-        return 1;
-    }
-    contents = [contents sortedArrayUsingComparator:
-        ^NSComparisonResult(NSURL *left, NSURL *right) {
-            return [left.lastPathComponent localizedStandardCompare:
-                    right.lastPathComponent];
-        }];
-
     Class recordClass = NSClassFromString(@"LSApplicationExtensionRecord");
     if (!recordClass) {
         fprintf(stderr,
@@ -661,54 +642,17 @@ static int RegisterSettingsExtensions(BOOL registerRecords) {
         return 69;
     }
 
-    NSMutableArray<NSDictionary<NSString *, id> *> *candidates =
-        [NSMutableArray array];
-    for (NSURL *url in contents) {
-        @autoreleasepool {
-            NSNumber *isDirectory = nil;
-            [url getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey
-                            error:nil];
-            if (!isDirectory.boolValue ||
-                ![url.pathExtension isEqualToString:@"appex"]) continue;
-
-            NSBundle *bundle = [NSBundle bundleWithURL:url];
-            NSDictionary *extensionAttributes =
-                bundle.infoDictionary[@"EXAppExtensionAttributes"];
-            NSString *extensionPoint =
-                [extensionAttributes isKindOfClass:NSDictionary.class]
-                    ? extensionAttributes[@"EXExtensionPointIdentifier"]
-                    : nil;
-            if (![extensionPoint isEqualToString:settingsExtensionPoint])
-                continue;
-
-            NSString *expectedIdentifier = bundle.bundleIdentifier;
-            if (expectedIdentifier.length == 0) {
-                fprintf(stderr,
-                        "macwsworkspacectl: settings extension has no "
-                        "bundle identifier path=%s\n",
-                        url.path.fileSystemRepresentation);
+    if (registerRecords) {
+        for (NSDictionary *candidate in candidates) {
+            NSURL *url = candidate[@"url"];
+            int32_t status = registerPluginURL((__bridge CFURLRef)url);
+            if (status != 0) {
+                fprintf(stderr, "macwsworkspacectl: stock LaunchServices registration "
+                        "failed status=%d identifier=%s path=%s\n", status,
+                        [candidate[@"identifier"] UTF8String], url.path.fileSystemRepresentation);
                 dlclose(launchServices);
                 return 1;
             }
-
-            if (registerRecords) {
-                int32_t status = registerPluginURL((__bridge CFURLRef)url);
-                if (status != 0) {
-                    fprintf(stderr,
-                            "macwsworkspacectl: stock LaunchServices "
-                            "registration failed status=%d identifier=%s "
-                            "path=%s\n", status,
-                            expectedIdentifier.UTF8String,
-                            url.path.fileSystemRepresentation);
-                    dlclose(launchServices);
-                    return 1;
-                }
-            }
-
-            [candidates addObject:@{
-                @"url": url,
-                @"identifier": expectedIdentifier,
-            }];
         }
     }
 

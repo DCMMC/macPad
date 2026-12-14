@@ -18,7 +18,7 @@ class GamePointerLockContractTests(unittest.TestCase):
         self.assertIn("scene.pointerLockState.isLocked", main)
         self.assertIn("MacWSHostInputModeGame", main)
         self.assertIn('@"input-game"', main)
-        self.assertIn("[self inputModeChanged:_inputModeControl]", main)
+        self.assertIn("[self inputModeChanged:_controlCenter.inputModeControl]", main)
         self.assertIn("GameController", makefile)
         self.assertIn("mouse.mouseInput.mouseMovedHandler", view)
         self.assertIn("[self gamePointerCaptureReady]", view)

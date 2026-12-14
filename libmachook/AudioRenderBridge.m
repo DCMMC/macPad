@@ -56,6 +56,22 @@ static pthread_mutex_t gMacWSAudioContextsLock = PTHREAD_MUTEX_INITIALIZER;
 static MacWSAudioRenderContext *gMacWSAudioContexts;
 static _Atomic(int) gMacWSSoftwareCadenceMode = -1;
 
+static OSStatus MacWSAudioUnitSetProperty(AudioUnit, AudioUnitPropertyID, AudioUnitScope,
+                                             AudioUnitElement, const void *, UInt32);
+static OSStatus MacWSAudioOutputUnitStart(AudioUnit);
+static OSStatus MacWSAudioOutputUnitStop(AudioUnit);
+static OSStatus MacWSAudioComponentInstanceDispose(AudioComponentInstance);
+
+// The ordinary lookup may itself be interposed. dyld binds the replacement
+// image's own two-level import to the underlying framework implementation.
+// Never install a forwarding edge that points back at the replacement.
+#define MACWS_AUDIO_ORIGINAL(resolved, original) do {                         \
+    if (!(resolved) || (resolved) == MacWS##original) {                        \
+        __typeof__(resolved) bound = (original);                              \
+        (resolved) = bound != MacWS##original ? bound : NULL;                 \
+    }                                                                         \
+} while (0)
+
 static void MacWSResolveAudioSymbols(void) {
     // These entry points live in the Ventura shared cache. Inline-hooking
     // them with MSHookFunction asks Substrate to discover a function's length
@@ -77,7 +93,13 @@ static void MacWSResolveAudioSymbols(void) {
     gMacWSOriginalAudioComponentInstanceDispose =
         (MacWSAudioComponentInstanceDisposeFn)
             dlsym(RTLD_NEXT, "AudioComponentInstanceDispose");
+    MACWS_AUDIO_ORIGINAL(gMacWSOriginalAudioUnitSetProperty, AudioUnitSetProperty);
+    MACWS_AUDIO_ORIGINAL(gMacWSOriginalAudioOutputUnitStart, AudioOutputUnitStart);
+    MACWS_AUDIO_ORIGINAL(gMacWSOriginalAudioOutputUnitStop, AudioOutputUnitStop);
+    MACWS_AUDIO_ORIGINAL(gMacWSOriginalAudioComponentInstanceDispose, AudioComponentInstanceDispose);
 }
+
+#undef MACWS_AUDIO_ORIGINAL
 
 static void MacWSEnsureAudioSymbols(void) {
     pthread_once(&gMacWSAudioSymbolsOnce, MacWSResolveAudioSymbols);

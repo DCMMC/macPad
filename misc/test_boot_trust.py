@@ -1,7 +1,9 @@
 """Executable tests of bounded CodeDirectory parsing and cache invalidation."""
+from contextlib import closing
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -184,6 +186,92 @@ class BootTrustTests(unittest.TestCase):
             index.remember('some-path', [0, 0, 0, 0, 0])
             index.close()
             self.assertFalse(path.exists())
+
+    def test_resource_hits_use_short_read_transactions_without_skipping_stats(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / 'resource')
+            Path(path).write_bytes(b'ordinary resource')
+            database = str(Path(folder) / 'index.sqlite')
+            seed = trust.ResourceIndex(database)
+            seed.remember(path, trust.identity(os.stat(path)))
+            seed.close()
+            for readonly in (False, True):
+                index = trust.ResourceIndex(database, readonly=readonly)
+                self.addCleanup(index.close)
+                index.READ_BATCH_SIZE = 3
+                sql = []
+                index.connection.set_trace_callback(sql.append)
+                with patch.object(trust.time, 'monotonic', return_value=0), \
+                        patch.object(trust.os, 'stat', wraps=os.stat) as stats:
+                    _, _, counts = trust.scan([path] * 7, {}, resources=index)
+                    self.assertGreaterEqual(stats.call_count, 7)
+                self.assertEqual(counts['resource_hits'], 7)
+                self.assertEqual(sum(query.startswith('SELECT ') for query in sql), 7)
+                self.assertEqual(sql.count('BEGIN'), 3)
+                self.assertEqual(sql.count('ROLLBACK'), 3)
+                self.assertFalse(index.connection.in_transaction)
+
+    def test_resource_expiration_miss_and_write_cannot_share_read_snapshot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = str(Path(folder) / 'index.sqlite')
+            key = [1, 2, 3, 4, 5]
+            changed = [1, 2, 3, 4, 6]
+            seed = trust.ResourceIndex(database)
+            seed.remember('a', key)
+            seed.close()
+            index = trust.ResourceIndex(database)
+            sql = []
+            index.connection.set_trace_callback(sql.append)
+            try:
+                with patch.object(trust.time, 'monotonic', side_effect=[0, 1, 1]):
+                    self.assertTrue(index.unchanged('a', key, batch=True))
+                    self.assertTrue(index.unchanged('a', key, batch=True))
+                    self.assertEqual(sql.count('BEGIN'), 2)
+                    self.assertFalse(index.unchanged('a', changed, batch=True))
+                self.assertFalse(index.connection.in_transaction)
+                index.remember('a', changed)
+                self.assertTrue(index.unchanged('a', changed, batch=True))
+                index.finish_reads()
+                self.assertEqual(index.pending, 1)
+                self.assertTrue(index.connection.in_transaction)
+            finally:
+                index.close()
+            reader = trust.ResourceIndex(database, readonly=True)
+            self.addCleanup(reader.close)
+            self.assertTrue(reader.unchanged('a', changed))
+            self.assertFalse(reader.connection.in_transaction)
+
+    def test_resource_scan_releases_read_locks_before_progress_and_on_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = str(Path(folder) / 'index.sqlite')
+            path = str(Path(folder) / 'resource')
+            Path(path).write_bytes(b'ordinary resource')
+            key = trust.identity(os.stat(path))
+            seed = trust.ResourceIndex(database)
+            seed.remember(path, key)
+            seed.close()
+            index = trust.ResourceIndex(database, readonly=True)
+            self.addCleanup(index.close)
+
+            def progress(files, images):
+                self.assertEqual((files, images), (512, 0))
+                self.assertFalse(index.connection.in_transaction)
+                with closing(trust.ResourceIndex(database)) as writer:
+                    writer.connection.execute('PRAGMA busy_timeout=0')
+                    writer.remember('another', key)
+
+            def failed_walk(paths):
+                yield path, os.stat(path)
+                raise OSError('walk interrupted')
+
+            ticks = itertools.chain([0], itertools.repeat(11))
+            with patch.object(trust.time, 'monotonic', side_effect=ticks):
+                trust.scan([path] * 512, {}, resources=index, progress=progress)
+            self.assertTrue(index.unchanged('another', key))
+            with patch.object(trust, 'files_in', failed_walk), \
+                    self.assertRaisesRegex(OSError, 'walk interrupted'):
+                trust.scan([path], {}, resources=index)
+            self.assertFalse(index.connection.in_transaction)
 
     def test_boot_closure_is_not_deferred_or_narrowed(self):
         script = (ROOT / 'layout/usr/macOS/bin/macos_gui.sh').read_text()

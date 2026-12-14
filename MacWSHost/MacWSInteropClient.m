@@ -1,4 +1,5 @@
 #import "MacWSInteropClient.h"
+#import "MacWSImportPath.h"
 
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -19,9 +20,6 @@
 #include "macws_interop_protocol.h"
 #include "macws_file_copy.h"
 
-static NSString *const MacWSImportsHostRoot =
-    @"/var/mnt/rootfs/Users/Shared/MacWS Imports";
-static NSString *const MacWSRootFSHostPrefix = @"/var/mnt/rootfs";
 static NSString *const MacWSArchiveVersionKey = @"version";
 static NSString *const MacWSArchiveItemsKey = @"items";
 static NSString *const MacWSArchiveRepresentationsKey = @"representations";
@@ -63,7 +61,7 @@ static BOOL MacWSAbsoluteArchivePath(NSString *path) {
 static BOOL MacWSSharedTransferPath(NSString *path) {
     if (!MacWSAbsoluteArchivePath(path)) return NO;
     NSString *standard = path.stringByStandardizingPath;
-    for (NSString *root in @[@"/Users/Shared/MacWS Imports",
+    for (NSString *root in @[MacWSImportsGuestRoot,
                               @"/Users/Shared/MacWS Exports"]) {
         if ([standard isEqualToString:root] ||
             [standard hasPrefix:[root stringByAppendingString:@"/"]])
@@ -79,7 +77,7 @@ static void MacWSRemoveUnpublishedProviderFiles(NSArray<NSArray *> *slots) {
         for (NSDictionary *representation in slot) {
             NSString *path = representation[MacWSArchiveFilePathKey];
             NSString *standard = path.stringByStandardizingPath;
-            if (![standard hasPrefix:@"/Users/Shared/MacWS Imports/"])
+            if (![standard hasPrefix:[MacWSImportsGuestRoot stringByAppendingString:@"/"]])
                 continue;
             NSString *hostPath = [MacWSRootFSHostPrefix
                 stringByAppendingString:standard];
@@ -403,7 +401,7 @@ static BOOL MacWSProviderPOSIXCopyRegularFile(NSURL *sourceURL,
     NSString *destinationPath =
         destinationURL.path.stringByStandardizingPath;
     NSString *destinationRoot =
-        [MacWSImportsHostRoot.stringByStandardizingPath
+        [[MacWSRootFSHostPrefix stringByAppendingString:MacWSImportsGuestRoot]
             stringByAppendingString:@"/"];
     if (!sourceURL.isFileURL ||
         ![destinationPath hasPrefix:destinationRoot]) {
@@ -520,8 +518,7 @@ static BOOL MacWSStageProviderURL(NSURL *url, NSString *suggestedName,
         if (error) *error = MacWSError(19, @"项目没有可读取的文件表示");
         return NO;
     }
-    NSString *batch = [MacWSImportsHostRoot stringByAppendingPathComponent:
-        NSUUID.UUID.UUIDString];
+    NSString *batch = MacWSNewImportBatch();
     if (![NSFileManager.defaultManager createDirectoryAtPath:batch
                                   withIntermediateDirectories:YES
                                                    attributes:nil error:error])
@@ -579,8 +576,7 @@ static BOOL MacWSStageProviderData(NSData *data, NSString *suggestedName,
                                    NSString **chrootPath, NSError **error) {
     if (![data isKindOfClass:NSData.class] || !data.length ||
         data.length > MACWS_INTEROP_MAX_INLINE_BYTES) return NO;
-    NSString *batch = [MacWSImportsHostRoot stringByAppendingPathComponent:
-        NSUUID.UUID.UUIDString];
+    NSString *batch = MacWSNewImportBatch();
     if (![NSFileManager.defaultManager createDirectoryAtPath:batch
                                   withIntermediateDirectories:YES
                                                    attributes:nil error:error])
@@ -635,8 +631,7 @@ static BOOL MacWSStageURLs(NSArray<NSURL *> *urls,
                            NSArray<NSURL *> **stagedURLs,
                            NSArray<NSString *> **chrootPaths,
                            NSError **error) {
-    NSString *batch = [MacWSImportsHostRoot stringByAppendingPathComponent:
-        NSUUID.UUID.UUIDString];
+    NSString *batch = MacWSNewImportBatch();
     if (![NSFileManager.defaultManager createDirectoryAtPath:batch
                                   withIntermediateDirectories:YES
                                                    attributes:nil error:error])

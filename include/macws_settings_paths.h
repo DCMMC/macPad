@@ -1,14 +1,16 @@
 #ifndef MACWS_SETTINGS_PATHS_H
 #define MACWS_SETTINGS_PATHS_H
 
-// Shared by the RunningBoard bridge, raw-syscall launch proxy and macOS
-// identity provider. GeneralSettings ships inside System Settings.app, not
-// the system ExtensionKit directory. Keep all three launch boundaries aligned.
+// Use the same roots for discovery, registration, launch and observation.
+#define MACWS_SETTINGS_SYSTEM_ROOT "/System/Library/ExtensionKit/Extensions"
+#define MACWS_SETTINGS_EMBEDDED_ROOT "/System/Applications/System Settings.app/Contents/PlugIns"
+#define MACWS_SETTINGS_POINT "com.apple.Settings.extension.ui"
+
 // Freestanding: no libc imports may consume the proxy's one-shot XPC context.
 static inline const char *MacWSSettingsPathSuffix(const char *path) {
     static const char *const roots[] = {
-        "/System/Library/ExtensionKit/Extensions/",
-        "/System/Applications/System Settings.app/Contents/PlugIns/",
+        MACWS_SETTINGS_SYSTEM_ROOT "/",
+        MACWS_SETTINGS_EMBEDDED_ROOT "/",
     };
     if (!path) return (const char *)0;
     for (unsigned i = 0; i < sizeof(roots) / sizeof(roots[0]); ++i) {

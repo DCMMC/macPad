@@ -134,13 +134,18 @@ Do not repeatedly restart WindowServer while it is looping.
 
 ## Install a Mac application
 
-In Control Center, choose **Install App…** and select a trusted Apple silicon
+In **Control Center → Apps**, choose **Install App…** and select a trusted Apple silicon
 or Universal Mac application in Files. Confirm the import and choose **Open App**.
 Use **Installed Apps** to find the bundle by name or ID. The importer supports
 .app, ZIP, compatible HFS+/APFS DMG and app-only flat PKG files. Execution
 still depends on iPadOS policy and the macOS services the app requires.
 
-[安装说明 / Installation guide](docs/app-installation.md) · [Tested versions and limitations](docs/evidence/macpad-app-install-20261215.md)
+Tap **ⓘ** in **Installed Apps** to check a specific copy without launching it.
+If a document from Files has no working default handler, choose **Open With…**
+to pick another app for that copy. **Controls** contains touch, keyboard,
+display and language settings. **System** contains workspace status and repair.
+
+[安装说明 / Installation guide](docs/app-installation.md) · [四阶段与验收 / Compatibility roadmap](docs/macpad-compatibility.md) · [Device tests and limitations](docs/evidence/macpad-compatibility-20261215.md)
 
 ## Develop and deploy changes
 

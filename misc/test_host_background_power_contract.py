@@ -162,7 +162,7 @@ def test_only_owned_app_roots_and_descendants_are_suspended() -> None:
         "static void PersistSuspendedWorkspaceProcesses",
     )
     assert "applicationLabels" in collect
-    assert "gApplicationSessions.allValues" in collect
+    assert "gApplicationSessions.snapshot" in collect
     assert "AddWorkspaceProcessAndDescendants" in collect
     transition = body(
         HOSTD,

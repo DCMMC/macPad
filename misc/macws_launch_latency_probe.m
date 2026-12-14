@@ -17,12 +17,12 @@ int main(int argc, const char *argv[]) {
         setenv("CA_DISABLE_SWAP_ICC", "1", 1);
         setenv("CA_VSYNC_OFF", "1", 1);
         gLogQueue = dispatch_queue_create("com.macwsguide.launch-probe.log", DISPATCH_QUEUE_SERIAL);
-        gApplicationSessions = [NSMutableDictionary dictionary];
+        gApplicationSessions = [MacWSApplicationSessions new];
         NSString *message = nil;
         CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
         BOOL ready = argv[1][0] == '/'
-            ? LaunchRequestedPath(argv[1], NO, &message)
-            : LaunchAllowedApp(argv[1], &message);
+            ? LaunchRequestedPath(argv[1], NO, &message, NULL, NULL)
+            : LaunchAllowedApp(argv[1], NO, &message);
         double elapsed = CFAbsoluteTimeGetCurrent() - began;
         dispatch_sync(gLogQueue, ^{});
         printf("LAUNCH-PROBE engine=embedded-not-live-hostd app=%s ready=%s pid=%d seconds=%.3f message=%s\n",

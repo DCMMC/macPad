@@ -29,5 +29,9 @@ BOOL MacWSIsAppShortcutURL(NSString *action);
 
 // Synchronous filesystem work. Call on a worker queue only when requested.
 NSArray<MacWSInstalledApp *> *MacWSReadInstalledApps(NSString *rootFS);
+// Open With uses the filename only as a sorting hint. It never drops an app
+// or changes the guest's LaunchServices associations.
+NSArray<MacWSInstalledApp *> *MacWSReadInstalledAppsForDocument(
+    NSString *rootFS, NSString *documentName);
 
 NS_ASSUME_NONNULL_END

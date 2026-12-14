@@ -200,8 +200,10 @@ int main(int argc, char **argv) {
         self.assertIn('if (context.URL.isFileURL)', host)
         self.assertIn('openExternalDocumentURL:context.URL', host)
         daemon = (ROOT / 'macwshostd/main.m').read_text()
-        self.assertIn('ResolveImportedDocumentApplication(', daemon)
-        self.assertIn('WaitForOpenDocumentAck(', daemon)
+        self.assertIn('.defaultHandler = ResolveImportedDocumentApplication', daemon)
+        self.assertIn('MacWSDeliverDocuments(request, &services', daemon)
+        delivery = (ROOT / 'macwshostd/Documents/MacWSDocumentDelivery.m').read_text()
+        self.assertIn('WaitForOpenDocumentAck(', delivery)
 
 
 if __name__ == '__main__':

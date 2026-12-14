@@ -26,7 +26,9 @@ Usage: bash misc/device_pipeline.sh [options]
 
   --sync-only                  Sync source and prove no content drift (default)
   --verify-only                Do not copy; fail if local/device source differs
-  --component NAME             runtime | display | input | workspace | host | hostd | apps | compiler | libmachook | metal | full
+  --component NAME             runtime | display | input | input-only | workspace | catalog | host | hostd | apps | app-tools | compiler | libmachook | metal | full
+  input-only, catalog, apps and app-tools verify just the artifacts they install.
+  Use input or workspace for the additional runtime script comparison.
   --no-sync                    Build current device tree without synchronizing
   --restart-workspace          Rebuild the live GUI session after deployment and verify it
   --repair-desktop             Run the in-place desktop repair after deployment
@@ -69,7 +71,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$COMPONENT" in
-    sync|verify|runtime|display|input|workspace|host|hostd|apps|compiler|libmachook|metal|full) ;;
+    sync|verify|runtime|display|input|input-only|workspace|catalog|host|hostd|apps|app-tools|compiler|libmachook|metal|full) ;;
     *) echo "Unsupported component: $COMPONENT" >&2; exit 2 ;;
 esac
 
@@ -559,7 +561,7 @@ set -euo pipefail
 cd '$REMOTE_PROJECT/layout/usr/macOS/bin'
 dest=/var/jb/usr/macOS/bin
 sudo install -d -o root -g wheel -m 0755 "\$dest/macws_apps"
-for f in macws_apps/{__init__,archive,bundle,install,pkg,tree}.py macws_verify_code_signature.py macws_install_app.py; do
+for f in macws_apps/{__init__,archive,bundle,components,diagnostics,inspection,install,pkg,tree}.py macws_verify_code_signature.py macws_install_app.py; do
     sudo install -o root -g wheel -m 0644 "\$f" "\$dest/\$f"
     cmp -s "\$f" "\$dest/\$f"
 done
@@ -728,10 +730,12 @@ case "$COMPONENT" in
     sync|verify) ;;
     runtime) deploy_runtime_assets; deploy_app_installer ;;
     display) build_display ;;
-    input) build_input ;;
+    input|input-only) build_input ;;
     workspace) deploy_runtime_assets; build_workspace ;;
+    catalog) build_workspace ;;
     host) build_host ;;
     apps) deploy_app_installer; build_hostd; build_host ;;
+    app-tools) deploy_app_installer ;;
     hostd) deploy_runtime_assets; build_hostd ;;
     compiler) build_compiler ;;
     libmachook) build_libmachook ;;
@@ -739,9 +743,12 @@ case "$COMPONENT" in
     full) build_full ;;
 esac
 
-if [ "$COMPONENT" != apps ] && [ "$COMPONENT" != sync ] && [ "$COMPONENT" != verify ]; then
-    verify_runtime_artifacts
-fi
+# Keep the normal runtime contract on every original deployment route.
+# Narrow updates compare their own output and leave unrelated scripts intact.
+case "$COMPONENT" in
+    sync|verify|input-only|catalog|apps|app-tools) ;;
+    *) verify_runtime_artifacts ;;
+esac
 if [ "$RESTART_WORKSPACE" -eq 1 ]; then
     restart_workspace
 fi

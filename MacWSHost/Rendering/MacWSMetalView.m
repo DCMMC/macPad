@@ -5731,6 +5731,12 @@ static CGPoint MacWSInputPointInPresentationSpace(
             record->sceneID = MacWSInputSceneForWindow(
                 diagnosticWindowID, modifiers);
             record->flags |= MacWSInputFlagGlobalSystemSurface;
+            if (record->kind == MacWSInputKindTap &&
+                record->source == MacWSInputSourceFinger &&
+                self.inputMode == MacWSHostInputModeDirect &&
+                !_fullscreenGlobalPointerRouteActive && !fullscreenDirectVisual &&
+                !self.isGamePointerLockActive && !_threeFingerSystemGestureActive)
+                record->flags |= MacWSInputFlagDirectTouchTap;
             if ((record->kind == MacWSInputKindTouchDown ||
                  record->kind == MacWSInputKindTouchUp ||
                  record->kind == MacWSInputKindTouchCancel) &&

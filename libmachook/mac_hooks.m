@@ -18,6 +18,8 @@
 #import <stdarg.h>
 #import "interpose.h"
 #import "utils.h"
+#include "Compatibility/MacWSProcessEnvironment.h"
+#include "Compatibility/MacWSDesktopServices.h"
 #import <sys/mman.h>
 #import <sys/stat.h>
 #import <fcntl.h>
@@ -11215,8 +11217,7 @@ __attribute__((constructor)) void InitStuff() {
     // that short-lived process made a cold dpkg configure fail before the
     // trust closure could be restored.  The caller marks only that utility
     // process; its normal validation and exit status remain authoritative.
-    const char *utility_process = getenv("MACWS_UTILITY_PROCESS");
-    if (utility_process && strcmp(utility_process, "1") == 0) return;
+    if (MacWSIsUtilityProcess()) return;
 
     // VS Code 1.130 marks both its login shell and the Electron-as-Node
     // environment printer with this exact value.  Runtime-confirmed: running
@@ -11226,8 +11227,7 @@ __attribute__((constructor)) void InitStuff() {
     // same narrow marker, while this dylib's dyld interposes (notably
     // os_variant) remain active.  VS Code deletes the marker from the parsed
     // result before launching its real main/render/GPU processes.
-    const char *shell_env = getenv("VSCODE_RESOLVING_ENVIRONMENT");
-    if (shell_env && strcmp(shell_env, "1") == 0) {
+    if (MacWSIsResolvingShellEnvironment()) {
         fprintf(stderr,
             "#### VSCODE-SHELL-ENV minimal compatibility mode: "
             "GUI/JIT/AGX constructors disabled\n");
@@ -14274,51 +14274,6 @@ static void macws_register_dock_helper_bundle_if_needed(void) {
 #define LOCATIOND_SIMULATION_ORIG "com.apple.locationd.simulation"
 #define LOCATIOND_SIMULATION_NEW \
     "com.apple.macosbooter.locationd.simulation"
-static const char *macws_settings_extension_bootstrap_name(
-    const char *name) {
-    if (!name) return name;
-    const char *program = getprogname();
-    const char *appExtension = getenv("MACWS_APP_EXTENSION");
-    BOOL isSettingsHost = program && !strcmp(program, "System Settings");
-    BOOL isSettingsExtension = appExtension && !strcmp(appExtension, "1");
-    if (!isSettingsHost && !isSettingsExtension) return name;
-
-    static const char extensionKitSuffix[] = ".extensionkit.internal";
-    static const char viewBridgeSuffix[] = ".viewbridge";
-    const char *suffix = NULL;
-    size_t nameLength = strlen(name);
-    size_t suffixLength = sizeof(extensionKitSuffix) - 1;
-    if (nameLength > suffixLength &&
-        !strcmp(name + nameLength - suffixLength, extensionKitSuffix)) {
-        suffix = extensionKitSuffix;
-    } else {
-        suffixLength = sizeof(viewBridgeSuffix) - 1;
-        if (nameLength > suffixLength &&
-            !strcmp(name + nameLength - suffixLength, viewBridgeSuffix))
-            suffix = viewBridgeSuffix;
-    }
-    if (!suffix) return name;
-
-    size_t identifierLength = nameLength - suffixLength;
-    if (identifierLength <= strlen("com.apple.") ||
-        strncmp(name, "com.apple.", strlen("com.apple.")) != 0)
-        return name;
-    for (size_t index = 0; index < identifierLength; index++) {
-        char character = name[index];
-        if (!((character >= 'a' && character <= 'z') ||
-              (character >= 'A' && character <= 'Z') ||
-              (character >= '0' && character <= '9') ||
-              character == '.' || character == '-')) return name;
-    }
-    static __thread char rewritten[512];
-    int length = snprintf(
-        rewritten, sizeof(rewritten),
-        "com.macwsguide.settings-extension-carrier.%.*s%s",
-        (int)identifierLength, name, suffix);
-    return length > 0 && (size_t)length < sizeof(rewritten)
-        ? rewritten : name;
-}
-
 static const char *macws_private_bootstrap_lsd_service_name(const char *name) {
     if (!name) return name;
     static const char lsdPrefix[] = "com.apple.lsd.";
@@ -14355,7 +14310,7 @@ static const char *macws_private_bootstrap_service_name(const char *name) {
     // the corresponding carrier endpoint pair; map names only, preserving the
     // original managed ports and ExtensionKit/ViewBridge wire protocols.
     const char *settingsEndpoint =
-        macws_settings_extension_bootstrap_name(name);
+        MacWSSettingsExtensionEndpoint(name, getprogname());
     if (settingsEndpoint != name) return settingsEndpoint;
     if (!strcmp(name, CARENDER_ORIG))
         return CARENDER_NEW;
@@ -14369,12 +14324,8 @@ static const char *macws_private_bootstrap_service_name(const char *name) {
     // names are the exact MachServices published by MacWS's Ventura daemons;
     // rewriting at dyld's bootstrap/xpc interpose boundary keeps the stock LS,
     // preferences, IconServices and SystemStatus protocols intact.
-    if (!strcmp(name, "com.apple.systemstatus"))
-        return "com.apple.macosbooter.systemstatus";
-    if (!strcmp(name, "com.apple.systemstatus.publisher"))
-        return "com.apple.macosbooter.systemstatus.publisher";
-    if (!strcmp(name, "com.apple.systemstatus.activityattribution"))
-        return "com.apple.macosbooter.systemstatus.activityattribution";
+    const char *statusEndpoint = MacWSSystemStatusService(name);
+    if (statusEndpoint != name) return statusEndpoint;
     if (!strcmp(name, "com.apple.coreservices.launchservicesd"))
         return "com.apple.macosbooter.coreservices.launchservicesd";
     if (!strcmp(name, "com.apple.cfprefsd.daemon")) {
@@ -14407,10 +14358,8 @@ static const char *macws_private_bootstrap_service_name(const char *name) {
     // bootstrap endpoint so AudioToolbox receives the matching macOS catalog.
     if (!strcmp(name, "com.apple.audio.AudioComponentRegistrar"))
         return "com.apple.macosbooter.audio.AudioComponentRegistrar";
-    if (!strcmp(name, "com.apple.iconservices"))
-        return "com.apple.macosbooter.iconservices";
-    if (!strcmp(name, "com.apple.iconservices.store"))
-        return "com.apple.macosbooter.iconservices.store";
+    const char *iconEndpoint = MacWSIconService(name);
+    if (iconEndpoint != name) return iconEndpoint;
     // Ventura Quick Look discovers both modern preview/thumbnail extensions
     // through pkd. Runtime oslog on the target showed those requests reaching
     // the iPadOS pkd (pid 1836), whose LaunchServices store has neither macOS

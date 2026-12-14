@@ -112,6 +112,64 @@ int main(void) {
             subprocess.run([str(binary)], capture_output=True, check=True)
 
     @unittest.skipUnless(shutil.which('clang'), 'Apple Foundation required')
+    def test_metrics_poller_respects_remaining_budget(self):
+        # Drive the production loop with a monotonic clock. Model the time
+        # spent checking a missing sidecar, including a check that runs late.
+        start = SOURCE.rindex('static BOOL WaitForWindowMetricsFlagsAfterGeneration(')
+        poller = SOURCE[start:SOURCE.index('\n}', start) + 2]
+        program = r'''
+#import <Foundation/Foundation.h>
+#include <assert.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include "macws_host_protocol.h"
+#include "macws_stream_protocol.h"
+static uint64_t simulatedMicros, budget, work;
+static unsigned checks, sleeps;
+static useconds_t firstSleep;
+static int absent(void) {
+    assert(++checks < 30);
+    simulatedMicros += work;
+    return -1;
+}
+static int advance(useconds_t delay) {
+    assert(delay && delay <= 100000 && simulatedMicros + delay <= budget);
+    if (!sleeps++) firstSleep = delay;
+    simulatedMicros += delay;
+    return 0;
+}
+#define clock_gettime_nsec_np(clock) (simulatedMicros * NSEC_PER_USEC)
+#define open(...) absent()
+#define usleep(delay) advance(delay)
+''' + poller + r'''
+static void run(uint64_t timeout, uint64_t cost, uint64_t prior) {
+    simulatedMicros = checks = sleeps = firstSleep = 0;
+    budget = timeout;
+    work = cost;
+    assert(!WaitForWindowMetricsFlagsAfterGeneration(getpid(), timeout / 1e6,
+        MacWSStreamWindowVisible, prior, NULL, NULL));
+    assert(simulatedMicros >= budget);
+}
+int main(void) { @autoreleasepool {
+    run(0, 0, 0);
+    assert(!checks && !sleeps);
+    run(50000, 4500, 0);
+    assert(sleeps == 1 && firstSleep == 45500);
+    run(500, 600, 0);
+    assert(checks == 1 && !sleeps);
+    run(1000000, 0, 7);
+    assert(firstSleep <= 20000 && sleeps <= 14);
+} return 0; }
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / 'deadline'
+            subprocess.run(['clang', '-x', 'objective-c', '-', '-fobjc-arc',
+                            '-framework', 'Foundation', '-I', str(ROOT / 'include'),
+                            '-Wall', '-Werror', '-o', str(binary)],
+                           input=program, text=True, check=True)
+            subprocess.run([str(binary)], cwd=folder, timeout=3, check=True)
+
+    @unittest.skipUnless(shutil.which('clang'), 'Apple Foundation required')
     def test_workspace_panel_admission_and_reopen_generation(self):
         # Run the actual metrics poller and reopen transport over private files
         # and a Unix socket. Only the chroot path becomes the fixture cwd.
@@ -123,9 +181,9 @@ int main(void) {
             'uint64_t ReadWindowMetricsGeneration',
             'BOOL WaitForWindowMetricsFlagsAfterGeneration',
             'BOOL WaitForWindowMetricsFlags', 'BOOL WaitForWindowMetrics',
-            'BOOL WaitForAppInputEndpoint', 'BOOL SendAppInputRecord',
+            'BOOL IsSocket', 'BOOL WaitForAppInputEndpoint', 'BOOL SendAppInputRecord',
             'BOOL ReopenForPresentation', 'BOOL RequestApplicationReopen',
-            'BOOL IsSocket', 'BOOL WaitForInitialApplicationWindow',
+            'BOOL WaitForInitialApplicationWindow',
         )).replace('/var/mnt/rootfs/private/tmp/', './')
         self.assertNotIn('/var/mnt/rootfs/', helpers)
         launch = SOURCE.split('static BOOL LaunchRootExecutable(', 1)[1]
@@ -207,6 +265,10 @@ int main(void) { @autoreleasepool {
     // replaying an old generation is insufficient to report a window.
     struct sockaddr_un address = {.sun_family = AF_UNIX};
     snprintf(address.sun_path, sizeof(address.sun_path), "macws_app_input.%d.sock", pid);
+    FILE *ordinary = fopen(address.sun_path, "w");
+    assert(ordinary && fclose(ordinary) == 0);
+    assert(!WaitForAppInputEndpoint(pid, 0.01));
+    assert(unlink(address.sun_path) == 0);
     int sock = socket(AF_UNIX, SOCK_DGRAM, 0);
     assert(sock >= 0 && bind(sock, (struct sockaddr *)&address, sizeof(address)) == 0);
     publish(9, 42, visible, 0);

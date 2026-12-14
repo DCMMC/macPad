@@ -13,7 +13,10 @@ def main():
     end = SOURCE.index("BOOL catalystContentInput =", start)
     policy = SOURCE[start:end]
     assert "BOOL processLocalPreciseScroll" in policy
-    assert "MacWSWindowPointUsesProcessLocalPreciseScroll" in policy
+    assert "MacWSResolveScrollRoute(" in policy
+    assert SOURCE.count("MacWSResolveScrollRoute(") == 1
+    assert "MacWSInputKindScroll && !processLocalPreciseScroll &&" in SOURCE
+    assert "scrollRoute == MacWSScrollElectron &&" in SOURCE
     assert "BOOL beginsSystemScroll" in policy
     assert "MacWSInputFlagScrollBegan" in policy
     assert "!processLocalPreciseScroll" in policy

@@ -347,11 +347,13 @@ int main(int argc, const char *argv[]) {
         if (argc < 4) {
             fprintf(stderr,
                     "usage: macws_control_probe open-documents "
-                    "/absolute/App.app /absolute/document [document...]\n");
+                    "/absolute/App.app /absolute/document [document...]\n"
+                    "       macws_control_probe open-documents --default /absolute/imported-document\n");
             return 64;
         }
-        xpc_dictionary_set_string(request, MACWS_CONTROL_KEY_APP_PATH,
-                                  argv[2]);
+        if (strcmp(argv[2], "--default") != 0)
+            xpc_dictionary_set_string(request, MACWS_CONTROL_KEY_APP_PATH, argv[2]);
+        else if (argc != 4) return 64;
         xpc_object_t documents = xpc_array_create(NULL, 0);
         for (int index = 3; index < argc; index++)
             xpc_array_set_string(documents, XPC_ARRAY_APPEND, argv[index]);
