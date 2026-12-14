@@ -500,6 +500,28 @@ complete profile. The manifest's deployed binary hash records provenance;
 a different SDK, generated Git revision or signature can change the binary.
 This is not additional device/FPS/match acceptance.
 
+### Optional CS2 rendering update (2026-12-14)
+
+The user confirmed rapid clicks work. Keep the installed input route intact.
+The current optional MoltenVK profile has 17 verified paths including the
+CMake cache revision. It preserves the deployed pipeline cache ABI `425a911`.
+Update that value when the shader or serialized cache ABI changes.
+The render encoder must declare the union of stage and write access, partial
+descriptor updates must index the auxiliary size table from the destination
+array element, and presentation completion must keep the image retained
+through the locked swapchain lookup. Run `ports/cs2/moltenvk/replay.py`
+against matching source and library builds.
+
+Runtime-confirmed via `docs/evidence/cs2-render-20261214.md` on iPad14,5.
+The older driver lost its device during offline Dust II. The revised driver
+`da2e2d52…` reached the podium, team selection and the next same-map game at
+9:22 in a single process. Warm Steam and the normal shortcut also reached
+the main menu. No saturated magenta block was found across 44 sampled Host
+images. This is one offline transition. Official matches, other maps, cold
+Steam, brief pink flashes and the cause of the original GPU error remain
+open. Do not generalize three short 35.5–59.7 visible FPS samples into
+a sustained performance claim.
+
 ### Held game buttons candidate (2026-12-13)
 
 Input ABI 10 adds exact-window `GameButtons` snapshots (kind 28); the 84-byte

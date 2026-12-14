@@ -1,8 +1,12 @@
 {
   "schema": 1,
   "base_commit": "5189f8de86ec365860f63bf1da736815cfaea5cd",
-  "patch_sha256": "e27e72835c5cbdf01c794a760345d6d27bd1c8aae3dc775fd3dc78181e5030a3",
+  "patch_sha256": "8e751e20ec3e7241431f5e7099b8a8f4709e45af0496a84248ebfb695b84e087",
   "files": {
+    "MoltenVK/CMakeLists.txt": {
+      "before_sha256": "33972b7557584525f84c9ca810f800a2c40d8eec101afc4bb83953add25cc01b",
+      "after_sha256": "1880467794f04a89523751a533ac33cb0f89a27721be911cb3df1776921bd7bc"
+    },
     "MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h": {
       "before_sha256": "7578f1e3bec6fa677eac81df39e70cce200cb61ac649ea8c311c280491aa4757",
       "after_sha256": "9aae44bec884edfbc63399920a6e5a076f24f8a8f931bcd185d8b98d1a3be7ff"
@@ -17,7 +21,7 @@
     },
     "MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm": {
       "before_sha256": "dd738e38d47e771c721631896b39c4a25faf39d321784210550183b2d7f3794e",
-      "after_sha256": "f80f1df91c6e2da1a6a8d2a60a652dab07f22fa68a3858e8d5df5a8551a7368a"
+      "after_sha256": "3111ef5ecca3ef45036a2a390cc7f7e4d7bc629191189abe09e05c106c2088b4"
     },
     "MoltenVK/MoltenVK/GPUObjects/MVKBuffer.mm": {
       "before_sha256": "77bba0ba4d44ec5d601414fbc481d116d1d9ba527c21c7eb45e82fba33c93f1e",
@@ -25,7 +29,7 @@
     },
     "MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm": {
       "before_sha256": "2de15a308b5953b1f62a150ab3f8bc6456669cccf785bcd0580ec05f7ce9b9a0",
-      "after_sha256": "ccecc8b2c5a1148066003e4ce9904fae0ffa8fcfaadbb2e048b09cb67ba8a78c"
+      "after_sha256": "323e0a140881c48ed823aa37d4fca8e523ad85d840075b9b981eb121ed61a9be"
     },
     "MoltenVK/MoltenVK/GPUObjects/MVKDevice.h": {
       "before_sha256": "826deb7e9d223d2bdabb68b347dcffbce969586c804335bd2b5e293bdd0571c8",
@@ -45,7 +49,7 @@
     },
     "MoltenVK/MoltenVK/GPUObjects/MVKImage.mm": {
       "before_sha256": "363cbc89ab5a4977868fdcaf2dc09776b6f47c5280ba9cef78e432f8cb9ca1f0",
-      "after_sha256": "40f46a1f59b0f5915baf9ecc0febe6cffad1699a107580f131dfaab77bc09d11"
+      "after_sha256": "8905404c0674417b2808986b9ef9cd1cfecd0bc1b3c02927b52f914a1aeb4aef"
     },
     "MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm": {
       "before_sha256": "21ec8c9291111bf78320f4eabaa3165432065be02b19e5250eee39f469d13bac",
@@ -68,6 +72,8 @@
       "after_sha256": "0c11b93f361d28c47ddffc7bee31404f3e70f32eabf823f3c1b5959ae0dbef16"
     }
   },
-  "built_artifact_sha256": "51da0ff0843aaa70cf3c5ae9bb14a76019964cf42e2568a293c16955b380278f",
-  "notes": "Optional research runtime. Captures all 13 tracked and three untracked source changes in the December 12 source-key build, including baseline shader compatibility and default-off diagnostic controls. Not a general driver or sustained 40 FPS acceptance."
+  "built_artifact_sha256": "da2e2d529807ec5d1b51aeaac3753b8b1a43908dab928af84256fae957bb511f",
+  "notes": "CS2-only profile. Preserves the source-key shader cache ABI. Adds descriptor array range, stage usage and swapchain completion lifetime corrections. Device evidence is scoped to the recorded trials.",
+  "prior_artifact_sha256": "51da0ff0843aaa70cf3c5ae9bb14a76019964cf42e2568a293c16955b380278f",
+  "pipeline_cache_revision": "425a911"
 }

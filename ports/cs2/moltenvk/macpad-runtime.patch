@@ -1,3 +1,17 @@
+diff --git a/MoltenVK/CMakeLists.txt b/MoltenVK/CMakeLists.txt
+index 1296ce6154efee940f06744620456a0d71ccddd5..53f2ad2cca05fe4b6cfaf9bef81c8e50bc997da9 100644
+--- a/MoltenVK/CMakeLists.txt
++++ b/MoltenVK/CMakeLists.txt
+@@ -29,6 +29,3 @@ if(GIT_FOUND)
+-	execute_process(
+-		COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD
+-		OUTPUT_VARIABLE MVK_GIT_REV
+-		ERROR_QUIET
+-		OUTPUT_STRIP_TRAILING_WHITESPACE
+-	)
++	# This optional profile keeps the deployed pipeline cache ABI. Bump this
++	# revision when shader conversion or the serialized pipeline format changes.
++	set(MVK_GIT_REV "425a911")
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
 index f6c9462546d2c23a522c517087dc55a9ebbc5203..e3e3eb1b56a2a37762ddd2a04772ea145c79a1e0 100644
 --- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
@@ -63,7 +77,7 @@ index 0a4d180e194eac1dfbd84b3ff0ae900949cc7a6f..60dfe8e783e486c76c1e393a12dc21a2
 -		_useResource.used.clear();
 +		_useResource.reset();
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
-index 199172a042d89bf09f1d61fb993d2019f590472b..3ba95dfce2870b40aa9ed8dc7999df2a80640a49 100644
+index 199172a042d89bf09f1d61fb993d2019f590472b..718ee8d68bb344d09668fc91cdfc360c6892677e 100644
 --- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
 @@ -533 +533,3 @@ static void executeBindOp(id<MTLCommandEncoder> encoder,
@@ -221,7 +235,11 @@ index 199172a042d89bf09f1d61fb993d2019f590472b..3ba95dfce2870b40aa9ed8dc7999df2a
 +	auto [stored, inserted] = findOrInsert(resource, info);
 +	if (inserted || !isCompatible(stored, info)) {
 +		if (!inserted) {
-@@ -1442,0 +1535,15 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
+@@ -908 +1000,2 @@ static bool isCompatible(MVKUseResourceHelper::ResourceInfo current, MVKUseResou
+-			func(enc, resource, write ? MTLResourceUsageReadWrite : MTLResourceUsageRead, stored.stages);
++			// Use the union for both fields, including a read on a new stage after a write.
++			func(enc, resource, stored.write ? MTLResourceUsageReadWrite : MTLResourceUsageRead, stored.stages);
+@@ -1442,0 +1536,15 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
 +namespace {
 +struct DrawStageSample {
 +    unsigned draws = 0;
@@ -237,15 +255,15 @@ index 199172a042d89bf09f1d61fb993d2019f590472b..3ba95dfce2870b40aa9ed8dc7999df2a
 +}
 +}
 +
-@@ -1468,0 +1576 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
+@@ -1468,0 +1577 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
 +    const auto stateStart = macwsMeasureDrawStages() ? mvkGetTimestamp() : 0;
-@@ -1469,0 +1578 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
+@@ -1469,0 +1579 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
 +    const auto vertexStart = stateStart ? mvkGetTimestamp() : 0;
-@@ -1477,0 +1587 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
+@@ -1477,0 +1588 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
 +    const auto fragmentStart = stateStart ? mvkGetTimestamp() : 0;
-@@ -1478,0 +1589 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
+@@ -1478,0 +1590 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
 +    const auto residencyStart = stateStart ? mvkGetTimestamp() : 0;
-@@ -1479,0 +1591,13 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
+@@ -1479,0 +1592,13 @@ static bool shouldEmulateReversedDepthViewport(const MVKPhysicalDevice* physical
 +    if (stateStart) {
 +        drawStageSample.state += mvkGetElapsedMilliseconds(stateStart, vertexStart);
 +        drawStageSample.vertex += mvkGetElapsedMilliseconds(vertexStart, fragmentStart);
@@ -275,9 +293,15 @@ index a00c09bdf4e4a280441ecd791d5aacbf530f3d0b..e138cc6d3f4f695a6148f619adfe0b26
 +	_device->publishGPUAddressableBuffer(this, buffer);
 +	return address + getMTLBufferOffset();
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
-index 3cdc6234d865e5f5134571a90c5df79e76677fe0..4361c31b8461d31bcfbb9de58d624c09804af84d 100644
+index 3cdc6234d865e5f5134571a90c5df79e76677fe0..60d98925d9c1d3d0a553f51a205a6bd7cb2803b5 100644
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
+@@ -1058 +1058 @@ static void writeDescriptorSetGPUBuffer(
+-					reinterpret_cast<uint32_t*>(base + auxOffsets[binding.auxIndex])[i] = static_cast<uint32_t>(size);
++					reinterpret_cast<uint32_t*>(base + auxOffsets[binding.auxIndex])[start + i] = static_cast<uint32_t>(size);
+@@ -1061 +1061 @@ static void writeDescriptorSetGPUBuffer(
+-					reinterpret_cast<uint32_t*>(base + auxOffsets[binding.auxIndex])[i] = 0;
++					reinterpret_cast<uint32_t*>(base + auxOffsets[binding.auxIndex])[start + i] = 0;
 @@ -1368,0 +1369,8 @@ static void writeDescriptorSetBinding(
 +	// An image bound as a storage image needs ShaderWrite, which an image may have been made without
 +	// (MVKImage::getMTLTextureUsage()); it gets it before the descriptor takes its texture.
@@ -509,7 +533,7 @@ index 45ddd3a470e5eacb7d4aeeb0c3b750e487a253b2..8ad4fb59c3ffc96eedd5012668f8994f
 @@ -572,0 +588 @@ protected:
 +    id<MTLTexture> _mtlTextureBase = nil; // Retained exact source; prevents pointer reuse.
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
-index 2b394922d183373cff63d3f5d64c9a611f825041..5a6e20802910810cbc8efd710d5d62dab8ee1558 100644
+index 2b394922d183373cff63d3f5d64c9a611f825041..340cf8b2ba12909f2f15ec6857a4258a33a8e39e 100644
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
 @@ -37,6 +36,0 @@
@@ -670,10 +694,19 @@ index 2b394922d183373cff63d3f5d64c9a611f825041..5a6e20802910810cbc8efd710d5d62da
 +							!_shouldSupportAtomics && !_isLinearForAtomics && _planes.size() == 1 &&
 +							pCreateInfo->tiling == VK_IMAGE_TILING_OPTIMAL &&
 +							!mvkIsAnyFlagEnabled(pCreateInfo->flags, VK_IMAGE_CREATE_SPARSE_BINDING_BIT));
-@@ -1905 +2031 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+@@ -1688,0 +1815,6 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
++		// Fence waiters may already have detached the swapchain. Keep this
++		// image alive through the last lookup, then release outside the lock.
++		if (presentInfo.presentId != 0) {
++			lock_guard<mutex> lock(_detachmentLock);
++			if (_swapchain) { _swapchain->notifyPresentComplete(presentInfo); }
++		}
+@@ -1690 +1821,0 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-		if (_swapchain) { _swapchain->notifyPresentComplete(presentInfo); }
+@@ -1905 +2036 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
 -            initializeMTLTexture(newMTLTextureFromBaseMTLTexture(baseMTLTexture)); // retained
 +            initializeMTLTexture(newMTLTextureFromBaseMTLTexture(baseMTLTexture), baseMTLTexture); // retained
-@@ -1914,20 +2040,3 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+@@ -1914,20 +2045,3 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
 -    id<MTLTexture> cachedBaseMTLTexture = mvkGetBaseMTLTexture(_mtlTexture);
 -    if (cachedBaseMTLTexture == mtlTexture) { return true; }
 -
@@ -697,12 +730,12 @@ index 2b394922d183373cff63d3f5d64c9a611f825041..5a6e20802910810cbc8efd710d5d62da
 +    // The parent of a Metal view may be an alias or an optimized internal
 +    // texture. Cache the exact source supplied to view creation instead.
 +    return _mtlTextureBase == mtlTexture;
-@@ -1936 +2045 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+@@ -1936 +2050 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
 -void MVKImageViewPlane::initializeMTLTexture(id<MTLTexture> mtlTexture) {
 +void MVKImageViewPlane::initializeMTLTexture(id<MTLTexture> mtlTexture, id<MTLTexture> baseMTLTexture) {
-@@ -1941,0 +2051 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+@@ -1941,0 +2056 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
 +    _mtlTextureBase = [baseMTLTexture retain];
-@@ -2204,0 +2315,2 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+@@ -2204,0 +2320,2 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
 +    [_mtlTextureBase release];
 +    _mtlTextureBase = nil;
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
