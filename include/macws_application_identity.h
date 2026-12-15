@@ -1,0 +1,141 @@
+#pragma once
+
+#import <Foundation/Foundation.h>
+#include <stdlib.h>
+#include <sys/file.h>
+#include "macws_app_bundle.h"
+#include "../macwshostd/Applications/MacWSProcessGeneration.h"
+
+#if __has_include(<libproc.h>)
+#include <libproc.h>
+#else
+// Same Darwin ABI on iPhoneOS, which omits libproc.h.
+extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
+#endif
+
+// URLByResolvingSymlinksInPath can shorten /private/var back to /var.
+// Use the same physical spelling for no-follow opens and both reply URLs.
+static inline NSURL *MacWSPhysicalAppURL(NSURL *url, BOOL directory) {
+    char path[PATH_MAX];
+    if (!url.isFileURL || !realpath(url.fileSystemRepresentation, path)) return nil;
+    return [NSURL fileURLWithFileSystemRepresentation:path isDirectory:directory relativeToURL:nil];
+}
+
+// The target is a stack snapshot. Under manual reference counting its
+// object fields are borrowed from the calling autorelease pool. Complete
+// every check before that pool drains. Never carry a snapshot into a reply.
+typedef struct {
+    NSURL *url;
+    NSURL *binary;
+    NSString *identifier;
+    struct stat original;
+} MacWSApplicationTarget;
+
+static inline int MacWSReadApplicationTarget(NSURL *url, MacWSApplicationTarget *target) {
+    if (!target || !url.isFileURL) return 64;
+    NSURL *contents = [url URLByAppendingPathComponent:@"Contents" isDirectory:YES];
+    int folder = open(contents.fileSystemRepresentation,
+                      O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
+    if (folder < 0) return 66;
+    NSDictionary *info = MacWSReadAppManifest(folder);
+    NSString *identifier = info[@"CFBundleIdentifier"];
+    NSString *name = MacWSBundleExecutableName(info);
+    NSString *relative = name ? [@"MacOS" stringByAppendingPathComponent:name] : nil;
+    struct stat original;
+    BOOL valid = [info[@"CFBundlePackageType"] isEqual:@"APPL"] &&
+        [identifier isKindOfClass:NSString.class] && identifier.length && identifier.length <= 255 &&
+        [identifier rangeOfString:@"\0"].location == NSNotFound && relative &&
+        !fstatat(folder, relative.fileSystemRepresentation, &original, AT_SYMLINK_NOFOLLOW_ANY) &&
+        S_ISREG(original.st_mode) && (original.st_mode & 0111);
+    close(folder);
+    if (!valid) return 65;
+    target->url = url;
+    target->binary = [contents URLByAppendingPathComponent:relative isDirectory:NO];
+    target->identifier = identifier;
+    target->original = original;
+    return 0;
+}
+
+static inline BOOL MacWSApplicationFileUnchanged(const MacWSApplicationTarget *target) {
+    struct stat current;
+    return !fstatat(AT_FDCWD, target->binary.fileSystemRepresentation, &current, AT_SYMLINK_NOFOLLOW_ANY) &&
+        target->original.st_dev == current.st_dev && target->original.st_ino == current.st_ino;
+}
+
+// Only this public subset of NSRunningApplication is needed. The iOS SDK
+// contains Foundation but no AppKit declaration or linked application class.
+@protocol MacWSRunningApplicationRecord <NSObject>
+@property (readonly) pid_t processIdentifier;
+@property (readonly, getter=isTerminated) BOOL terminated;
+@property (readonly, copy) NSString *bundleIdentifier;
+@property (readonly, copy) NSURL *bundleURL;
+@property (readonly, copy) NSURL *executableURL;
+@end
+
+static inline BOOL MacWSApplicationMatches(const MacWSApplicationTarget *target, pid_t pid,
+                                           id application) {
+    id<MacWSRunningApplicationRecord> app = application;
+    return app && pid > 1 && app.processIdentifier == pid && !app.terminated &&
+        [target->identifier isEqual:app.bundleIdentifier] &&
+        [target->url isEqual:MacWSPhysicalAppURL(app.bundleURL, YES)] &&
+        [target->binary isEqual:MacWSPhysicalAppURL(app.executableURL, NO)];
+}
+
+// An installed URL, a live process and a LaunchServices application record
+// are different observations. Establish ownership independently of AppKit.
+// proc_pidpath can include the outer mount (MacWSProcessIdentity.m).
+static inline BOOL MacWSRunningPathMatches(NSString *reported, NSString *expected) {
+    if ([reported isEqual:expected]) return YES;
+    for (NSString *prefix in @[@"/private/var/mnt/rootfs/", @"/var/mnt/rootfs/"]) {
+        if ([reported hasPrefix:prefix])
+            return [[reported substringFromIndex:prefix.length - 1] isEqual:expected];
+    }
+    return NO;
+}
+
+static inline BOOL MacWSRunningOwner(const MacWSApplicationTarget *target, MacWSProcessGeneration owner) {
+    char path[4 * PATH_MAX] = {};
+    if (owner.pid <= 1 || (owner.uid != geteuid() &&
+        (owner.uid != 0 || [target->url.path hasPrefix:@MACWS_USER_APP_ROOT]))) return NO;
+    return proc_pidpath(owner.pid, path, sizeof(path)) > 0 &&
+        MacWSRunningPathMatches([NSString stringWithUTF8String:path], target->binary.path) &&
+        MacWSApplicationFileUnchanged(target) &&
+        MacWSSameProcess(owner, MacWSReadProcessGeneration(owner.pid));
+}
+
+// Only explicit top-level applications. Resolve the system's Safari aliases
+// to the one known Cryptex entry, never to a user library or a helper.
+// The callback runs synchronously on the caller's thread while the shared
+// lock is held. Callers must supply their own autorelease pool.
+static inline int MacWSWithLocalApplication(NSString *path, int (^operation)(NSURL *)) {
+    if (getuid() < 501 || geteuid() != getuid() || !getgid() || getegid() != getgid() ||
+        !operation || ![path isKindOfClass:NSString.class] || ![path hasPrefix:@"/"] ||
+        [path rangeOfString:@"\0"].location != NSNotFound) return 64;
+    if (![path.pathExtension.lowercaseString isEqual:@"app"] ||
+        [path.lastPathComponent hasPrefix:@"."]) return 64;
+    NSURL *url = MacWSPhysicalAppURL([NSURL fileURLWithPath:path isDirectory:YES], YES);
+    if ([url.path isEqual:@MACWS_SAFARI_APP_PATH]) {
+        if (![@[@MACWS_SAFARI_APP_PATH, @"/System/Cryptexes/App/System/Applications/Safari.app",
+                @"/System/Applications/Safari.app", @"/Applications/Safari.app"] containsObject:path])
+            return 64;
+    } else if (![url.path isEqual:path] ||
+               ![MacWSAppLibraryDirectories() containsObject:
+                   [path.stringByDeletingLastPathComponent substringFromIndex:1]]) {
+        return 64;
+    }
+    int library = -1;
+    if ([path hasPrefix:@MACWS_USER_APP_ROOT]) {
+        library = open(MACWS_USER_APP_ROOT, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
+        if (library < 0) return 66;
+        struct stat st;
+        if (fstat(library, &st) || st.st_uid != geteuid() || flock(library, LOCK_SH | LOCK_NB)) {
+            close(library);
+            return 75;
+        }
+    }
+    @try {
+        return operation(url);
+    } @finally {
+        if (library >= 0) close(library);
+    }
+}

@@ -46,6 +46,7 @@
 #import "Compatibility/MacWSScrollInputPolicy.h"
 #import "Compatibility/MacWSPackageFonts.h"
 #import "Compatibility/MacWSDocumentOpen.h"
+#import "Compatibility/MacWSWorkspaceReopen.h"
 #include "Compatibility/MacWSProcessEnvironment.h"
 #import "MacWSInputLatency.h"
 
@@ -4007,6 +4008,7 @@ static void MacWSInstallWorkspaceOpenWitness(void) {
         ? object_getClass(sharedWorkspace) : (Class)workspaceClass;
     if (!implementationClass) return;
 
+    MacWSInstallWorkspaceReopen(implementationClass);
     if (finder) {
         Class seamlessDelegate = objc_getClass("TSeamlessOpenerDelegate");
         SEL seamlessFailure = sel_registerName(

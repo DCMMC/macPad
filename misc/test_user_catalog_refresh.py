@@ -24,6 +24,18 @@ PROBE = r"""
 int main(int argc, const char **argv) { @autoreleasepool {
     if (argc != 5) return 64;
     NSString *path = @(argv[2]);
+    if (!strcmp(argv[1], "copies")) {
+        NSString *identifier = [NSBundle bundleWithPath:path].bundleIdentifier;
+        if (!identifier.length) return 1;
+        NSURL *preferred = [NSWorkspace.sharedWorkspace
+            URLForApplicationWithBundleIdentifier:identifier];
+        for (int i = 2; i <= 4; ++i) {
+            NSString *candidate = @(argv[i]);
+            printf("copy-%d preferred=%d registered=%d\n", i - 2,
+                [preferred.path isEqual:candidate], MacWSHasAppRecord(identifier, candidate));
+        }
+        return 0;
+    }
     BOOL write = !strcmp(argv[1], "register");
     int status = MacWSUserCatalog(path, write);
     if (write || status) return status;
@@ -102,6 +114,14 @@ class UserCatalogRefresh(unittest.TestCase):
                 for app in (sibling, user):
                     bundle(app, documents[0])
                     probe("register", app)
+                # Both records must survive live desktop verification. The
+                # single-result API can identify only one preferred copy.
+                copies = subprocess.check_output(
+                    [tool, "copies", sibling, user, library / "Absent.app"],
+                    text=True, timeout=8).splitlines()
+                self.assertCountEqual([line.split(" ", 1)[1] for line in copies[:2]],
+                                      ["preferred=1 registered=1", "preferred=0 registered=1"])
+                self.assertEqual(copies[2], "copy-2 preferred=0 registered=0")
                 check(user, 0)
                 check(sibling, 0)
 

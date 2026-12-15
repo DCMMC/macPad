@@ -13,6 +13,8 @@
 
 **如何看安装结果**　“代码页一致”表示程序内容与包内记录相符，无法证明发布者身份或保证 iPadOS 允许启动。安装器还会检查常见位置的辅助程序、XPC 服务和扩展。如果提示“不一致”，请先向发布者重新获取完整安装包。标为“未核对”的组件可能超出检查范围或使用了无法识别的格式。
 
+普通的多应用 ZIP 可先列出选项，选定后只解压对应的应用。含符号链接或混合安装内容的包仍可能需要完整解压。选择应用、阅读许可或确认更新期间，如果安装包发生变化，请重新选择文件。解压期间可以打开其他已安装的应用。最后写入时若提示应用库正忙，请稍后重试。[查看两个副本的真机测试](evidence/macpad-reopen-runtime-20261216.md#package-and-document-round-trip)。
+
 ZIP 中若只有一个安装用的 DMG，可以直接选择整个 ZIP。支持未加密的 HFS+ 或 APFS 映像。安装器优先读取 ZIP 内直接提供的应用或安装包。含多个映像时，请先解压，再选择所需的 DMG。临时空间要能容纳映像和解出的内容。[查看真机安装和文稿往返测试](evidence/macpad-air-runtime-20261216.md#installer-and-document-round-trip)。
 
 部分 ZIP 缺少 Unix 权限信息。导入时，macPad 会为符合条件的原生辅助程序补回当前用户的执行权限。原 ZIP 和程序签名保持不变。这个修复不改变系统对 Developer ID 签名的判断。详见[真机对照和检查范围](evidence/macpad-import-integrity-20261215.md)。
@@ -113,6 +115,14 @@ file sizes. A mismatch means the bytes differ from the stored page hashes.
 Get a fresh copy before opening it. Unsupported or over-budget components
 remain unchecked. The inspector can also skip a directory that exceeds the
 remaining entry budget. A partial scan is labeled explicitly.
+
+For a plain ZIP containing several apps, choose an app before extraction.
+Only the selected app is extracted. Links or mixed package contents can
+still require space for a full extraction. If the archive changes during
+selection, license review or update confirmation, choose the file again.
+You can open other installed apps during extraction. If the library is
+busy during the final move, retry once the other operation finishes.
+See the [two-copy trial](evidence/macpad-reopen-runtime-20261216.md#package-and-document-round-trip).
 
 Direct apps or packages in a ZIP take precedence over disk images. If the
 ZIP wraps one supported DMG, select the ZIP itself. The installer reads

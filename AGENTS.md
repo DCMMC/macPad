@@ -588,6 +588,23 @@ Application-specific memory:
   Stock NSWorkspace launch, original Bean execution and macOS WebKit still
   failed independently. Keep desktop WebKit tests on Ventura. See
   `docs/evidence/macpad-air-runtime-20261216.md`.
+- Keep the ordinary user importer available for launches during staging.
+  Hold the exclusive application directory lock for publication and
+  revalidate the source and directory identities. For simple multi-app
+  ZIPs validate every path and local header before choosing a subtree.
+  Bind selections as a single argument even when a path starts with "-".
+- A preferred LaunchServices URL may be another installed copy. Verify
+  registration by exact path. On M1 the native NSWorkspace reopen of a
+  live editor returned Cocoa 256 wrapping OSStatus -600. The GUI adapter
+  confirmed focus for both same-ID copies and prepared Sublime. Send one
+  legacy-version reopen only to the same live owner and require fresh
+  focused window metrics and the correct frontmost app. Keep cold starts,
+  documents and custom events separate. Check both libmachook architectures
+  for unsupported imports before deployment. The fresh CotEditor import
+  still failed execution. Safari and an independent macOS WebKit client
+  both logged service denials despite a passing HTTPS control. Require
+  rendered Ventura content and interaction. See
+  `docs/evidence/macpad-reopen-runtime-20261216.md`.
 - VS Code/Electron has exact adapters for address-space/JIT/W^X constraints,
   GPU rendering, audio and lifecycle. The current Code Mode host V8 crash is
   fixed at the exec boundary by injecting the existing page-granular W^X

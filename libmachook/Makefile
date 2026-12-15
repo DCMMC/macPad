@@ -18,6 +18,7 @@ libmachook_FILES = jit.m objc_hooks.c mac_hooks.m AppInputBridge.m AudioRenderBr
 libmachook_FILES += Compatibility/MacWSOfficeMultiplyFilter.m
 libmachook_FILES += Compatibility/MacWSSendfile.c
 libmachook_FILES += Compatibility/MacWSServiceConnection.m
+libmachook_FILES += Compatibility/MacWSWorkspaceReopen.m
 libmachook_FILES += Compatibility/MacWSElectronPageAllocator.c
 libmachook_FILES += Compatibility/MacWSWeChatPageAllocator.c
 libmachook_FRAMEWORKS = AudioToolbox CoreGraphics CoreImage CoreText ImageIO IOKit IOSurface Metal

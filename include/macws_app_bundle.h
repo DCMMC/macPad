@@ -27,6 +27,9 @@ static inline NSDictionary *MacWSReadAppManifest(int contents) {
         info.st_size > 0 && info.st_size <= 4 * 1024 * 1024) {
         NSFileHandle *file = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:NO];
         data = [file readDataUpToLength:(NSUInteger)info.st_size error:NULL];
+#if !__has_feature(objc_arc)
+        [file release];
+#endif
     }
     close(fd);
     if (!data || data.length != (NSUInteger)info.st_size) return nil;

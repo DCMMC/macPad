@@ -48,6 +48,20 @@ verify_launchservices_database_for_desktop_repair
     def test_failed_live_catalog_rebuilds(self):
         self.assertIn("seed-called", self.run_repair(1))
 
+    def test_required_records_include_nonpreferred_copies_and_settings(self):
+        source = (ROOT / "macwsworkspacectl/main.m").read_text()
+        start = source.index("static int VerifyLaunchServicesCatalog(void)")
+        verify = source[start:source.index("\n}", start)]
+        for path in ("/System/Applications/Utilities/Terminal.app",
+                     "/System/Applications/System Settings.app",
+                     "/System/Library/CoreServices/Finder.app",
+                     "/System/Library/CoreServices/Dock.app"):
+            self.assertIn(path, verify)
+        self.assertIn("fileExistsAtPath:vscodePath", verify)
+        self.assertIn("!MacWSHasAppRecord(expectedIdentifier, path)", verify)
+        self.assertNotIn("URLForApplicationWithBundleIdentifier:", verify)
+        self.assertIn("return RegisterSettingsExtensions(NO)", verify)
+
     def test_cold_session_always_uses_clean_seed_and_typed_verification(self):
         seed = function("seed_launchservices_database")
         self.assertIn("-kill -seed", seed)

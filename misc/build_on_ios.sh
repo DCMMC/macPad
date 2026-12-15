@@ -183,7 +183,6 @@ echo "==> Building..."
 # -O0 from STRIP=0.  FINALPACKAGE does not override that rule: common.mk picks
 # OPTFLAG=-O0 whenever stripping is disabled.  Pass -O2 explicitly so both a
 # full build and every later FAST incremental object use production codegen.
-PACKAGE_READY=0
 if [ "$FAST" = "1" ]; then
     # The aggregate Makefile walks every subproject even when FAST will ship
     # only libmachook.  Build the library subproject directly while preserving
@@ -206,7 +205,6 @@ else
         THEOS_PACKAGE_SCHEME=rootless GO_EASY_ON_ME=1 \
         LIBMACHOOK_ON_DEVICE_BUILD=1 \
         MACWS_WINDOWING_CROSS_PREBUILT="$WINDOWING_CROSS_BINARY" package
-    PACKAGE_READY=1
 fi
 
 if [ "$FAST" != "1" ]; then
@@ -237,12 +235,29 @@ if [ "$FAST" != "1" ]; then
     echo "==> Host ABI invariant: packaged selector contract verified"
 fi
 
+# Theos links against an iOS SDK with dynamic lookup. The guest loader
+# still has to bind every import. Check each shipped architecture, including
+# the one that nm would not select by default on the build device.
+check_guest_imports() {
+    local file=$1 arch=$2 imports
+    if ! imports=$(nm -arch "$arch" -u "$file") || [ -z "$imports" ]; then
+        echo "Error: could not read libmachook imports for $arch in $file" >&2
+        return 1
+    fi
+    if grep -Eq '(^|[[:space:]])___isPlatformVersionAtLeast[[:space:]]*$' <<<"$imports"; then
+        echo "Error: $arch libmachook imports ___isPlatformVersionAtLeast, unavailable in Ventura" >&2
+        return 1
+    fi
+}
+
 if [ "$FAST" = "1" ]; then
-    BUILT=$(find .theos/obj -name libmachook.dylib | head -1)
-    if [ -z "$BUILT" ]; then
-        echo "FAST: built libmachook not found in .theos/obj — falling back to full"
-        FAST=0
+    BUILT=.theos/obj/libmachook.dylib
+    if [ ! -s "$BUILT" ]; then
+        echo "FAST: built libmachook not found at $BUILT" >&2
+        exit 1
     else
+        check_guest_imports "$BUILT" arm64
+        check_guest_imports "$BUILT" arm64e
         # Validate both loader dependencies before replacing a running installation.
         bash "$SCRIPT_DIR/ensure_chroot_substrate.sh"
         echo "==> FAST: copying built libmachook to /var/jb/usr/macOS/lib/"
@@ -254,15 +269,6 @@ if [ "$FAST" = "1" ]; then
 fi
 
 if [ "$FAST" != "1" ]; then
-if [ "$PACKAGE_READY" != "1" ]; then
-    # Only the FAST missing-object fallback reaches this branch.
-    echo "==> Packaging fallback..."
-    make FINALPACKAGE=1 STRIP=0 OPTFLAG=-O2 \
-        THEOS_PACKAGE_SCHEME=rootless GO_EASY_ON_ME=1 \
-        LIBMACHOOK_ON_DEVICE_BUILD=1 \
-        MACWS_WINDOWING_CROSS_PREBUILT="$WINDOWING_CROSS_BINARY" package
-fi
-
 # Find the built .deb
 DEB=$(ls -t packages/*.deb 2>/dev/null | head -1)
 if [ -z "$DEB" ]; then
@@ -277,6 +283,8 @@ python3 "$SCRIPT_DIR/macws_artifact_contract.py" verify-package \
     --manifest "$WINDOWING_CROSS_MANIFEST" \
     --staging "$PROJECT_DIR/.theos/_" --package "$DEB"
 
+check_guest_imports .theos/_/var/jb/usr/macOS/lib/libmachook.dylib arm64e
+check_guest_imports .theos/_/var/jb/usr/macOS/lib/libmachook_arm64.dylib arm64
 if [ "$PACKAGE_ONLY" = 1 ]; then
     echo "==> Verified package candidate: $DEB"
     echo '==> Package-only build complete; nothing was installed or restarted.'

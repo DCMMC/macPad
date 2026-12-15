@@ -51,6 +51,28 @@ class ChrootSubstrateSliceContractTests(unittest.TestCase):
         self.assertLess(build.index('FAST: built libmachook not found'), preflight)
         self.assertLess(preflight, build.index('sudo rm -f /var/jb/usr/macOS/lib/libmachook.dylib'))
 
+    def test_check_both_slices_before_any_install(self):
+        build = (ROOT / "misc/build_on_ios.sh").read_text()
+        start = build.index("check_guest_imports() {")
+        check = build[start:build.index("\n}", start) + 2]
+        for arch, filename in [("arm64", "libmachook_arm64"), ("arm64e", "libmachook")]:
+            self.assertLess(build.index(f'check_guest_imports "$BUILT" {arch}\n'),
+                            build.index('bash "$SCRIPT_DIR/ensure_chroot_substrate.sh"'))
+            staged = f".theos/_/var/jb/usr/macOS/lib/{filename}.dylib"
+            self.assertLess(build.index(f"check_guest_imports {staged} {arch}"),
+                            build.index("==> Verified package candidate"))
+            # Exercise nm failure, missing slice, and both common nm formats.
+            for output, expected in [
+                ("return 1", 1), ("return 0", 1),
+                ("echo ___isPlatformVersionAtLeast", 1),
+                ("echo '    U ___isPlatformVersionAtLeast'", 1),
+                ("echo _objc_msgSend", 0),
+            ]:
+                nm = 'nm() { [[ "$*" == "-arch ' + arch + ' -u dylib" ]] || return 2; ' + output + '; }'
+                result = subprocess.run(["bash", "-c", check + "\n" + nm +
+                                         "\ncheck_guest_imports dylib " + arch], capture_output=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+
 
 class FastLoaderPreflightTests(unittest.TestCase):
     """Exercise the real transaction in a temporary tree, without privileges."""

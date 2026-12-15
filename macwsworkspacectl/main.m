@@ -21,6 +21,7 @@
 #import "MacWSWebContent.h"
 #import "MacWSImageCheck.h"
 #import "MacWSApplicationCheck.h"
+#import "MacWSRunningApplication.h"
 #import "../include/macws_settings_paths.h"
 
 extern char **environ;
@@ -689,12 +690,9 @@ static int RepairLaunchServicesCatalog(void) {
 }
 
 static int VerifyLaunchServicesCatalog(void) {
-    // A full `lsregister -f -apps system,local,user` walk takes roughly a
-    // minute on the iPad rootfs.  Verify persistent LaunchServices state
-    // through NSWorkspace's real bundle-ID lookup, so a matching source
-    // fingerprint can reuse it after a cold bootstrap.
-    // This is deliberately not a marker-only shortcut: every essential app
-    // and all Settings panes must still resolve to their exact platform-1 URL.
+    // Live repair needs the record for each installed path. The preferred
+    // launch target can be another registered copy with the same identifier.
+    // Keep the separate platform and URL checks for every Settings pane.
     NSArray<NSString *> *requiredPaths = @[
         @"/System/Applications/Utilities/Terminal.app",
         @"/System/Applications/System Settings.app",
@@ -710,24 +708,18 @@ static int VerifyLaunchServicesCatalog(void) {
         NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
         NSBundle *bundle = [NSBundle bundleWithURL:url];
         NSString *expectedIdentifier = bundle.bundleIdentifier;
-        NSURL *recordURL = expectedIdentifier.length
-            ? [NSWorkspace.sharedWorkspace
-                  URLForApplicationWithBundleIdentifier:expectedIdentifier]
-            : nil;
-        BOOL valid = expectedIdentifier.length != 0 &&
-            [recordURL.path isEqualToString:path];
-        if (!valid) {
+        if (!expectedIdentifier.length || !MacWSHasAppRecord(expectedIdentifier, path)) {
             fprintf(stderr,
                     "macwsworkspacectl: application catalog validation "
-                    "failed identifier=%s expectedURL=%s resolvedURL=%s\n",
+                    "failed identifier=%s expectedURL=%s\n",
                     expectedIdentifier.UTF8String ?: "<nil>",
-                    path.UTF8String, recordURL.path.UTF8String ?: "<nil>");
+                    path.UTF8String);
             return 1;
         }
         fprintf(stdout,
                 "application-record-verified identifier=%s path=%s\n",
                 expectedIdentifier.UTF8String,
-                recordURL.path.fileSystemRepresentation);
+                path.fileSystemRepresentation);
     }
     return RegisterSettingsExtensions(NO);
 }
@@ -1277,6 +1269,21 @@ int main(int argc, const char *argv[]) {
             return MacWSVerifyImageFilter(argv[2]);
         if (argc == 3 && !strcmp(argv[1], "verify-open-application"))
             return MacWSVerifyOpenApplication(argv[2]);
+        if (argc == 4 && (!strcmp(argv[1], "verify-reopen-application") ||
+                          !strcmp(argv[1], "verify-native-reopen"))) {
+            // The CLI is not a GUI app. Opt in to the same runtime adapter
+            // explicitly and keep a separate, unmodified native control.
+            if (!strcmp(argv[1], "verify-reopen-application")) {
+                void (*install)(Class) = dlsym(RTLD_DEFAULT, "MacWSInstallWorkspaceReopen");
+                if (!install) return 69;
+                install(object_getClass(NSWorkspace.sharedWorkspace));
+            }
+            return MacWSWithRunningApplication(argv[2], argv[3], ^int(NSURL *url, pid_t pid) {
+                return MacWSCheckOpening(NSWorkspace.sharedWorkspace, url, 10, pid);
+            });
+        }
+        if (argc == 4 && !strcmp(argv[1], "inspect-running-application"))
+            return MacWSInspectRunningApplication(argv[2], argv[3]);
         if (argc == 2 && !strcmp(argv[1], "verify-network"))
             return MacWSVerifyNetwork();
         if (argc == 2 && (!strcmp(argv[1], "verify-web-content") ||
@@ -1378,6 +1385,9 @@ int main(int argc, const char *argv[]) {
                 "configure-airplay-power | "
                 "open-application /absolute/App.app | "
                 "verify-open-application /absolute/App.app | "
+                "inspect-running-application /absolute/App.app PID | "
+                "verify-native-reopen /absolute/App.app PID | "
+                "verify-reopen-application /absolute/App.app PID | "
                 "session-status | activate-process PID | list-windows PID | "
                 "reopen-process PID | inspect-appkit-reopen | "
                 "inspect-uikitmac | file-icon PATH OUTPUT.png | "

@@ -6,6 +6,8 @@
 
 ## 按能力验收
 
+[同一应用的两个副本与跨应用读写](evidence/macpad-reopen-runtime-20261216.md)验证了按完整路径重开应用。两个 TextEdit 副本同时运行时，前台和菜单都能切换到指定副本，预置 Sublime 4200 也能读取另一编辑器保存的文稿。原厂 CotEditor 导入后仍遭系统拒绝。Safari 与独立的 macOS WebKit 客户端均未显示网页，HTTPS 对照通过。自检时请分别记录本地网页、HTTPS 连接、在线网页三项结果。
+
 [12 月 16 日的跨应用实测](evidence/macpad-native-document-routing-20261216.md)覆盖了用户应用目录、原生文稿控制器、传统应用委托、默认打开方式和多窗口排序。TextEdit 能读到预置 Sublime 4200 保存的文本，macOS“预览”能打开并缩放 PDF。Safari 虽然显示过网址，网页正文仍为空白。独立 macOS WebKit 客户端也未能渲染本地页或 HTTPS 页。
 
 [安装包、进程复用和服务实测](evidence/macpad-package-service-runtime-20261216.md)增加了三条独立安装路径。使用工作区已有程序制作的双组件 PKG 和 APFS DMG 通过了编辑或缩放检查。原厂 Sublime Text 4200 ZIP 可以安装，启动仍遭系统拒绝。Safari 和独立 macOS WebKit 的同次进程日志均有服务查询拒绝。应用复用要同时核对进程身份、输入端点和窗口记录，退出状态只能由负责本次启动的等待者收取。
@@ -46,6 +48,8 @@ python3 -I -B misc/macws_xpc_probe.py build /tmp/WorkspaceProbeTrial
 ```
 
 ### 安装后的恢复与重开
+
+验证已运行的应用时，先用 `verify-native-reopen` 记录原生结果，再用 `verify-reopen-application` 测试兼容路径，最后用 `inspect-running-application` 核对前台、菜单与可见窗口。三条命令都接收完整应用路径和目标 PID。仅当原生返回特定的 `-600` 错误且目标进程在请求前已经存在时，兼容层才尝试一次重开。冷启动、新实例、打开文稿和自定义事件仍需独立验收。[复现命令和结果](evidence/macpad-reopen-runtime-20261216.md#same-identifier-different-applications)包含同标识副本的对照。
 
 [同版应用对照与回归](evidence/macpad-app-recovery-20261215.md)记录了两种不同的启动失败。同为信号 9，原版 Sublime 的退出原因是 `9/1`，同次系统日志给出 CT 拒绝。自建测试程序的退出原因是 `9/8`。保留具体 PID 和阶段，不能根据一个代码推断所有拒绝都有同一原因。
 
