@@ -1,6 +1,7 @@
 #import "MacWSAppInstaller.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "MacWSAppInspection.h"
+#import "MacWSInstallSource.h"
 #import "MacWSPackageLicense.h"
 
 static NSString *Text(NSString *zh, NSString *en) {
@@ -13,6 +14,7 @@ static NSString *Text(NSString *zh, NSString *en) {
 
 @implementation MacWSAppInstaller {
     NSURL *_source;
+    NSArray *_reviewedSource;
     NSString *_acceptedLicense;
     void (^_opened)(NSString *);
     UILabel *_status;
@@ -129,6 +131,7 @@ static NSString *Text(NSString *zh, NSString *en) {
     (void)controller;
     if (_scoped) [_source stopAccessingSecurityScopedResource];
     _source = urls.firstObject;
+    _reviewedSource = nil;
     _acceptedLicense = nil;
     _scoped = [_source startAccessingSecurityScopedResource];
     [self showSource];
@@ -146,6 +149,7 @@ static NSString *Text(NSString *zh, NSString *en) {
     } else if (!_source) {
         [self chooseFile];
     } else {
+        _reviewedSource = nil;
         _acceptedLicense = nil;
         [self installSelection:nil update:nil];
     }
@@ -160,27 +164,27 @@ static NSString *Text(NSString *zh, NSString *en) {
     _status.text = Text(@"正在读取安装包并检查应用，请保持 macPad 在前台…",
                         @"Reading package and checking the app. Keep macPad in front…");
     NSURL *source = _source;
+    NSArray *expected = _reviewedSource;
     NSString *accepted = _acceptedLicense;
     BOOL english = [Text(@"zh", @"en") isEqualToString:@"en"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        __block NSDictionary *result = nil;
-        NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-        NSError *error = nil;
-        [coordinator coordinateReadingItemAtURL:source options:0 error:&error byAccessor:^(NSURL *url) {
-            result = MacWSRunInstaller(url, selection, token, accepted, english);
-        }];
+        NSArray *reviewed = expected;
+        NSDictionary *result = MacWSCoordinatedInstall(source, &reviewed, english, ^NSDictionary *(NSURL *url) {
+            return MacWSRunInstaller(url, selection, token, accepted, english);
+        });
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self showResult:result error:error selection:selection];
+            self->_reviewedSource = reviewed;
+            [self showResult:result selection:selection];
         });
     });
 }
 
-- (void)showResult:(NSDictionary *)result error:(NSError *)error selection:(NSString *)selection {
+- (void)showResult:(NSDictionary *)result selection:(NSString *)selection {
     [_progress stopAnimating];
     self.navigationController.modalInPresentation = NO;
     self.navigationItem.leftBarButtonItem.enabled = YES;
     _action.enabled = YES;
-    if (!error && result[@"licenseReview"]) {
+    if (result[@"licenseReview"]) {
         [self showSource];
         _acceptedLicense = nil;
         NSURL *source = _source;
@@ -211,7 +215,7 @@ static NSString *Text(NSString *zh, NSString *en) {
     NSString *path = result[@"path"];
     NSString *proposal = result[@"update"];
     if ([proposal isKindOfClass:NSString.class] && proposal.length == 64 &&
-        [path isKindOfClass:NSString.class] && !error) {
+        [path isKindOfClass:NSString.class]) {
         [self showSource];
         NSString *note = Text(
             @"请先保存文稿并退出应用。仅在信任新版本来源时继续。名称和标识符相同不能验证发布者。原版本将保存在「已安装应用」的「备份」中，仍占用储存空间。",
@@ -230,7 +234,7 @@ static NSString *Text(NSString *zh, NSString *en) {
         [self presentViewController:sheet animated:YES completion:nil];
         return;
     }
-    NSString *installedPath = error ? nil : MacWSInstalledResultPath(result);
+    NSString *installedPath = MacWSInstalledResultPath(result);
     _acceptedLicense = nil;
     if (installedPath) {
         _path = installedPath;
@@ -242,7 +246,7 @@ static NSString *Text(NSString *zh, NSString *en) {
             result[@"minimum"] ?: @"?", MacWSInstallationSummary(result)];
         [_action setTitle:Text(@"打开应用", @"Open App") forState:UIControlStateNormal];
     } else {
-        _status.text = error.localizedDescription ?: result[@"error"] ?:
+        _status.text = result[@"error"] ?:
             Text(@"无法读取安装包。请检查空间和安装组件。", @"Check storage and installer components.");
         if (_scoped) [_source stopAccessingSecurityScopedResource];
         _scoped = NO;

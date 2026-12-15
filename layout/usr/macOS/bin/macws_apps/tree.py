@@ -61,7 +61,9 @@ class Tree:
         self.links = []
         self.until_space_check = 0
 
-    def _claim(self, name: str, directory: bool = False) -> Path:
+    def _claim(self, name: str, directory: bool = False, *, create=True, mode=0) -> Path:
+        if mode & 0o7000:
+            raise ValueError("不支持包含特殊权限的文件")
         path = self.dest
         parts = parts_of(name)
         for i, part in enumerate(parts):
@@ -75,7 +77,7 @@ class Tree:
             if len(self.entries) >= MAX_ENTRIES:
                 raise ValueError("安装包内的文件数量过多")
             self.entries[key] = (path, is_dir)
-            if is_dir:
+            if is_dir and create:
                 path.mkdir(mode=0o755)
         return path
 
@@ -85,14 +87,12 @@ class Tree:
     def file(self, rel: str, stream: BinaryIO, size: int, mode: int) -> None:
         if not 0 <= size <= self.remaining:
             raise ValueError("安装包解压后超过 8 GiB")
-        if mode & 0o7000:
-            raise ValueError("不支持包含特殊权限的文件")
         if size >= self.until_space_check:
             check_space(self.dest, size)
             self.until_space_check = 16 << 20
         self.until_space_check -= size
         self.remaining -= size
-        path = self._claim(rel)
+        path = self._claim(rel, mode=mode)
         with path.open("xb") as out:
             copy_exact(stream, size, out)
         path.chmod(0o755 if mode & 0o111 else 0o644)

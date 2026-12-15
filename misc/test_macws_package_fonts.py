@@ -47,8 +47,9 @@ class PackageFonts(unittest.TestCase):
         (folder / "demo").write_bytes(b"main")
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
         result = dict(executable="demo", identifier="example.demo", version=version)
-        with m.library(self.root, create=True) as (home, apps):
+        with m.library(self.root, create=True, staging=True) as (home, apps):
             return m.publish(self.root, home, apps, app, result,
+                             recheck=lambda: m.check_library(self.root, home, apps),
                              fonts=self.fonts if with_fonts else None, **kwargs)
 
     def slot(self, result):

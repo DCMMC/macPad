@@ -139,12 +139,14 @@ int main(void) { @autoreleasepool {
     assert(!RunHelper(@[@"a\0b"], 1));
     NSArray *expected = @[@"--inspect-installed", @"--", path];
     assert([RunHelper(expected, 8)[@"args"] isEqual:expected]);
-    expected = @[@"--offer-update", @"--select", @"Two Words.app", @"--", @"/input/Archive.zip"];
+    expected = @[@"--offer-update", @"--select=Two Words.app", @"--", @"/input/Archive.zip"];
     assert([MacWSRunInstaller(source, @"Two Words.app", nil, nil, NO)[@"args"] isEqual:expected]);
-    expected = @[@"--update", @"token", @"--select", @"Two Words.app", @"--", @"/input/Archive.zip"];
+    expected = @[@"--offer-update", @"--select=--tools/Editor.app", @"--", @"/input/Archive.zip"];
+    assert([MacWSRunInstaller(source, @"--tools/Editor.app", nil, nil, NO)[@"args"] isEqual:expected]);
+    expected = @[@"--update", @"token", @"--select=Two Words.app", @"--", @"/input/Archive.zip"];
     assert([MacWSRunInstaller(source, @"Two Words.app", @"token", nil, NO)[@"args"] isEqual:expected]);
     NSString *agreement = [@"a" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
-    expected = @[@"--update", @"token", @"--select", @"Two Words.app", @"--license-language",
+    expected = @[@"--update", @"token", @"--select=Two Words.app", @"--license-language",
                  @"en", @"--accepted-license", agreement, @"--", @"/input/Archive.zip"];
     assert([MacWSRunInstaller(source, @"Two Words.app", @"token", agreement, YES)[@"args"] isEqual:expected]);
     assert(!MacWSRunInstaller(source, nil, nil, @"invalid", YES));

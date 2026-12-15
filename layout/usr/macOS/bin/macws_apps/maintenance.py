@@ -38,25 +38,39 @@ def _owned(fd, private=False):
     return info
 
 
+def _lock(fd, mode):
+    try:
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        raise ValueError("正在安装或打开其他应用，请稍后再试") from exc
+
+
+def check_library(root, home, apps):
+    """The live paths must still refer to the directories held by this writer."""
+    with directory(root, "Users", "mobile") as user, directory(user, "Applications") as current:
+        if not (os.path.samestat(_owned(home), os.fstat(user))
+                and os.path.samestat(_owned(apps), os.fstat(current))):
+            raise ValueError(STALE)
+
+
 @contextmanager
-def library(root, *, create=False):
-    """Hostd takes a shared lock on this same directory during user launch."""
+def library(root, *, create=False, staging=False):
+    """Serialize writers on the home fd. Hostd only shares the Applications fd."""
     home = root / "Users/mobile"
     if (os.geteuid() == 0 or not home.is_dir() or home.resolve() != home
             or home.stat().st_uid != os.geteuid() or (home / "Applications").is_symlink()):
         raise ValueError("请检查 macOS 的 /Users/mobile/Applications 目录及其所有者")
-    with directory(home) as user:
+    with directory(root, "Users", "mobile") as user:
+        _owned(user)
+        _lock(user, fcntl.LOCK_EX)
         if create:
             try:
                 os.mkdir("Applications", 0o755, dir_fd=user)
             except FileExistsError:
                 pass
         with directory(user, "Applications") as apps:
-            _owned(apps)
-            try:
-                fcntl.flock(apps, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise ValueError("正在安装或打开其他应用，请稍后再试") from exc
+            _lock(apps, fcntl.LOCK_SH if staging else fcntl.LOCK_EX)
+            check_library(root, user, apps)
             yield user, apps
 
 
@@ -308,7 +322,7 @@ def _move_copy(src, name, dst, token):
             raise ValueError(STALE)
 
 
-def _replace_copy(root, apps, name, old, current, src, slot, incoming):
+def _replace_copy(root, apps, name, old, current, src, slot, incoming, *, before_move=None):
     """An explicitly confirmed update or restore always preserves both copies."""
     _ensure_closed(root, name)
     previous, token = current["receipt"], incoming["receipt"]
@@ -316,6 +330,8 @@ def _replace_copy(root, apps, name, old, current, src, slot, incoming):
     # potentially replaced file and a corresponding new digest on disk.
     if _match(apps, name, previous, old) != current or _match(src, name, token, slot) != incoming:
         raise ValueError(STALE)
+    if before_move:
+        before_move()
     _move_copy(apps, name, old, previous)
     try:
         _move_copy(src, name, apps, token)
@@ -511,7 +527,7 @@ def _pending_receipt(store, row, fonts, stage):
             raise
 
 
-def publish(root, home, apps, app, result, *, offer_update=False, update=None, fonts=None):
+def publish(root, home, apps, app, result, *, recheck, offer_update=False, update=None, fonts=None):
     name = app.name
     if not valid_path(LIBRARY + name):
         raise ValueError("应用名称无效")
@@ -549,21 +565,43 @@ def publish(root, home, apps, app, result, *, offer_update=False, update=None, f
                         if prior.get("fontsSHA256") == row.get("fontsSHA256"):
                             if not offer_update:
                                 raise ValueError(COLLISION)
+                            recheck()
                             return dict(alreadyInstalled=True, installed=False, receipt=previous)
                     if not prior["identifier"]:
                         raise ValueError(COLLISION)
                     incoming = row["sha256"] if fonts is None else (row["sha256"], row["fontsSHA256"])
                     proposal = _proposal("update", prior, name, incoming, candidate)
                 if update is None:
+                    recheck()
                     return dict(update=proposal, previous=prior["version"], installed=False)
                 if update != proposal:
                     raise ValueError(STALE)
             token = row["receipt"]
             with _pending_receipt(store, row, fonts, stage) as slot:
-                if previous:
-                    with directory(store, previous) as old:
-                        _replace_copy(root, apps, name, old, prior, stage, slot, row)
-                else:
+                def before_move():
+                    # The process scan and final byte checks can outlive a
+                    # Finder move. Validate each held directory at commit.
+                    recheck()
+                    for fd, parent, leaf in ((store, home, STORE), (slot, store, token)):
+                        if not os.path.samestat(_owned(fd, private=True),
+                                                os.stat(leaf, dir_fd=parent, follow_symlinks=False)):
+                            raise ValueError(STALE)
+                    if not os.path.samestat(_owned(stage), app.parent.lstat()):
+                        raise ValueError(STALE)
+
+                if not previous:
                     _check_fonts(slot, row)
-                    _move_copy(stage, name, apps, token)
+                # Extraction, candidate comparison and receipt preparation
+                # can overlap launches. A racing launch cancels this commit.
+                _lock(apps, fcntl.LOCK_EX)
+                try:
+                    if previous:
+                        with directory(store, previous) as old:
+                            _replace_copy(root, apps, name, old, prior, stage, slot, row,
+                                          before_move=before_move)
+                    else:
+                        before_move()
+                        _move_copy(stage, name, apps, token)
+                finally:
+                    _lock(apps, fcntl.LOCK_SH)
             return dict(receipt=token, installed=True)

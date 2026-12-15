@@ -1,19 +1,20 @@
 """Single-bundle transaction with explicit selection and exclusive publication."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 import os
 import plistlib
+import secrets
 import stat
-import tempfile
 
 from macws_verify_code_signature import verify_stream
 from . import bundle
-from .archive import bundles, extract
+from .archive import MAX_CHOICES, ZipChoices, bundles, extract
 from .components import directory
 from .inspection import visit_component_images
 from .license import PackageReview, ReviewRequired
-from .maintenance import LIBRARY, library, publish
+from .maintenance import LIBRARY, STALE, check_library, library, publish
 
 
 COMPONENT_BYTES = 64 << 20
@@ -90,38 +91,74 @@ def _component_pages(app, executable, member, missing_modes):
                 truncated=report["truncated"], samples=[row["name"] for row in report["samples"]]), restored
 
 
+@contextmanager
+def _staging(root, home, apps, source):
+    """Create and remove only this import, even if Finder moves Applications."""
+    name = ".macpad-import-" + secrets.token_hex(8)
+    stage = root / LIBRARY.lstrip("/") / name
+    os.mkdir(name, 0o700, dir_fd=apps)
+    with directory(apps, name) as fd:
+        identity = os.fstat(fd)
+        try:
+            before = source.lstat()
+
+            def recheck():
+                check_library(root, home, apps)
+                if not os.path.samestat(identity, os.stat(name, dir_fd=apps, follow_symlinks=False)):
+                    raise ValueError(STALE)
+                after = source.lstat()
+                if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                        or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+                    raise ValueError("安装期间源文件发生变化，请重新选择")
+
+            recheck()
+            yield stage, recheck
+        finally:
+            # Python 3.9 lacks shutil.rmtree(dir_fd=...). Walk from the open
+            # stage, never from a potentially replaced user-facing pathname.
+            for _, dirs, files, parent in os.fwalk(".", topdown=False, dir_fd=fd):
+                for leaf in files:
+                    os.unlink(leaf, dir_fd=parent)
+                for child in dirs:
+                    if stat.S_ISLNK(os.stat(child, dir_fd=parent, follow_symlinks=False).st_mode):
+                        os.unlink(child, dir_fd=parent)
+                    else:
+                        os.rmdir(child, dir_fd=parent)
+            if os.path.samestat(identity, os.stat(name, dir_fd=apps, follow_symlinks=False)):
+                os.rmdir(name, dir_fd=apps)
+
+
 def install(source: Path, root: Path, *, reader=None, selected=None, preview=False,
             offer_update=False, update=None, language="zh", accepted_license=None):
     if sum([bool(preview), bool(offer_update), update is not None]) > 1:
         raise ValueError("请只选择一种安装操作")
     review = PackageReview(language, accepted_license, preview=preview)
     root = root.resolve(strict=True)
-    folder = root / LIBRARY.lstrip("/")
-    with library(root, create=True) as (home, apps):
+    with library(root, create=True, staging=True) as (home, apps):
         system = root / "System/Library/CoreServices/SystemVersion.plist"
         with system.open("rb") as stream:
             guest = plistlib.load(stream)["ProductVersion"]
-        with tempfile.TemporaryDirectory(prefix=".macpad-import-", dir=folder) as temp:
-            stage = Path(temp)
-            before = source.lstat()
+        with _staging(root, home, apps, source) as (stage, recheck):
             try:
-                missing_modes = extract(source, stage, reader, guest_version=guest, review=review)
+                missing_modes = extract(source, stage, reader, guest_version=guest, review=review,
+                                        selected=selected)
+            except ZipChoices as choices:
+                review.verify()
+                recheck()
+                return {"choices": choices.paths}
             except ReviewRequired:
                 # Stop before extracting a licensed payload. Recheck the
                 # provider file before showing even the license to the user.
                 if not review.pending:
                     raise
             review.verify()
-            after = source.lstat()
-            if (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
-                    after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
-                raise ValueError("安装期间源文件发生变化，请重新选择")
+            recheck()
             if review.pending and not preview:
                 return dict(installed=False, licenseReview=review.pending)
             found = sorted(bundles(stage))
             if not found:
                 raise ValueError("未找到独立的 Mac 应用，请选择包含 .app 的安装包")
-            if len(found) > 32:
+            if len(found) > MAX_CHOICES:
                 raise ValueError("安装包包含的应用过多")
             choices = {app.relative_to(stage).as_posix(): app for app in found}
             if selected is None and len(found) > 1:
@@ -143,8 +180,9 @@ def install(source: Path, root: Path, *, reader=None, selected=None, preview=Fal
                 result["privateFonts"] = len(list(review.fonts.iterdir()))
             if review.pending:
                 result["licenseReview"] = review.pending
+            recheck()
             if not preview:
-                result.update(publish(root, home, apps, app, result,
+                result.update(publish(root, home, apps, app, result, recheck=recheck,
                                       offer_update=offer_update, update=update, fonts=review.fonts))
                 if result["installed"] or result.get("alreadyInstalled"):
                     skipped = _initialize_user_folders(home)

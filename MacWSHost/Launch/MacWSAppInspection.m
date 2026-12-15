@@ -148,7 +148,9 @@ NSDictionary *MacWSRunInstaller(NSURL *url, NSString *selection, NSString *updat
     NSMutableArray *args = [NSMutableArray array];
     if (updateToken) [args addObjectsFromArray:@[@"--update", updateToken]];
     else [args addObject:@"--offer-update"];
-    if (selection) [args addObjectsFromArray:@[@"--select", selection]];
+    // Archive members can begin with a dash. Always bind the value so it
+    // cannot be treated as another installer option.
+    if (selection) [args addObject:[@"--select=" stringByAppendingString:selection]];
     if (english) [args addObjectsFromArray:@[@"--license-language", @"en"]];
     if (acceptedLicense) {
         if (!IsHexString(acceptedLicense, 64)) return nil;

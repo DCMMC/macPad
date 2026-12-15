@@ -18,6 +18,16 @@ from .tree import Tree, MAX_BYTES, MAX_ENTRIES, bundle_root, check_space, copy_e
 READER = Path("/var/jb/usr/macOS/bin/macpad-7zz")
 READER_FALLBACK = Path("/var/jb/usr/bin/7z")
 FORMAT_ERROR = "无法读取磁盘映像，请使用未加密的 HFS+ 或 APFS 映像，或下载 ZIP 版"
+MAX_CHOICES = 32
+_ALL = object()
+
+
+class ZipChoices(Exception):
+    """A plain ZIP offered multiple applications without staging any files."""
+
+    def __init__(self, paths):
+        super().__init__("请选择要安装的应用")
+        self.paths = paths
 
 
 def _wanted(path: str) -> bool:
@@ -53,7 +63,7 @@ def _write(tree, name, kind, stream, size, mode, symlink=None):
         raise ValueError("安装包包含不支持的文件类型")
 
 
-def _zip(source, dest, reader):
+def _zip(source, dest, reader, selected):
     tree = Tree(dest)
     with source.open("rb") as stream:
         # ZipFile allocates the complete central directory in its constructor.
@@ -62,7 +72,7 @@ def _zip(source, dest, reader):
         if not end or end[zipfile._ECD_SIZE] > 32 << 20 or end[zipfile._ECD_ENTRIES_TOTAL] > MAX_ENTRIES:
             raise ValueError("ZIP 目录过大、文件过多或数据不完整")
         with zipfile.ZipFile(stream) as archive:
-            result = _unpack_zip(archive, tree, reader)
+            result = _unpack_zip(archive, tree, reader, selected)
     tree.finish()
     return result
 
@@ -136,13 +146,48 @@ def _zip_member_name(item):
     return name.removeprefix("./").removesuffix("/")
 
 
-def _unpack_zip(archive, tree, reader):
+def _zip_selection(archive, dest, members, selected):
+    """Only skip payloads if the plain member tree determines all choices."""
+    roots = set()
+    for _, name, kind, _ in members:
+        root = bundle_root(name)
+        # Links need Tree.finish against real files. Standalone packages,
+        # hidden .app containers and non-directory roots need the full walk.
+        if (kind not in ("-", "d") or not root or (name == root and kind != "d")
+                or any(p.startswith(".") and p.lower().endswith(".app") for p in root.split("/"))):
+            return None
+        roots.add(root)
+    if len(roots) < 2:
+        return None
+    if len(roots) > MAX_CHOICES:
+        raise ValueError("安装包包含的应用过多")
+    if selected is not None and selected not in roots:
+        raise ValueError("安装包中找不到选中的应用")
+
+    # Include implicit directories, mode checks and normalization conflicts
+    # across *all* bundles. Validate local headers without inflating skipped
+    # files. The selected payload still goes through the normal CRC reader.
+    plan = Tree(dest)
+    for item, name, kind, mode in members:
+        if kind == "d" and item.file_size:
+            raise ValueError("目录大小异常")
+        # Tree.directory always creates 0755. Only files consume Unix modes.
+        plan._claim(name, kind == "d", create=False, mode=mode if kind == "-" else 0)
+        if selected is None or not (name == selected or name.startswith(selected + "/")):
+            with archive.open(item):
+                pass
+    if selected is None:
+        raise ZipChoices(sorted(roots, key=Path))
+    return selected
+
+
+def _unpack_zip(archive, tree, reader, selected):
     missing_modes = set()
     items = archive.infolist()
     total = sum(i.file_size for i in items)
     if len(items) > MAX_ENTRIES or total > MAX_BYTES:
         raise ValueError("ZIP 解压后过大或文件过多")
-    images = []
+    images, members = [], []
     for item in items:
         name = _zip_member_name(item)
         if not _wanted(name):
@@ -152,8 +197,15 @@ def _unpack_zip(archive, tree, reader):
         parts_of(name)
         mode = item.external_attr >> 16 if item.create_system == 3 else 0
         kind = stat.filemode(mode)[0] if stat.S_IFMT(mode) else "-"
+        if item.is_dir() and kind not in ("d", "-"):
+            raise ValueError("ZIP 目录与文件类型不匹配")
+        members.append((item, name, "d" if item.is_dir() else kind, mode))
+    root = None if selected is _ALL else _zip_selection(archive, tree.dest, members, selected)
+    for item, name, kind, mode in members:
+        if root and name != root and not name.startswith(root + "/"):
+            continue
         with archive.open(item) as f:
-            _write(tree, name, "d" if item.is_dir() else kind, f, item.file_size, mode)
+            _write(tree, name, kind, f, item.file_size, mode)
             if f.read(1):
                 raise ValueError("ZIP 文件大小与目录不匹配")
         # A DOS entry can carry only DOS attributes. Do not infer missing
@@ -263,8 +315,9 @@ def _dmg(source, tree, reader, budget=None):
             raise ValueError("磁盘映像数据与目录不匹配")
 
 
-def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=None, *, review=None):
-    """Return the exact ZIP member names lacking Unix modes, if any."""
+def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=None, *,
+            review=None, selected=_ALL):
+    """Return exact ZIP members lacking Unix modes. Pass selected=None to request choices."""
     suffix = source.suffix.lower()
     if source.is_symlink():
         raise ValueError("请选择实际文件，不能使用替身")
@@ -278,7 +331,7 @@ def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=
         return
     missing_modes = budget = None
     if suffix == ".zip":
-        missing_modes, budget = _zip(source, dest, reader)
+        missing_modes, budget = _zip(source, dest, reader, selected)
     elif suffix == ".dmg":
         tree = Tree(dest)
         _dmg(source, tree, reader)
