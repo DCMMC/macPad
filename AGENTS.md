@@ -378,6 +378,19 @@ Application-specific memory:
 
 **Shared compatibility checks (M1, 2026-12-15)**
 
+- December 16 follow-up in
+  `docs/evidence/macpad-native-document-routing-20261216.md`. Match a user
+  app's extension without case, preserving the exact bundle and executable.
+  Never instantiate NSApp to classify a helper. Confirm the same process
+  birth, UID and socket generation before delivery and after its private
+  reply. Wait for every managed NSDocumentController completion. A void
+  delegate confirms dispatch only. Do not replay a mixed or declined batch.
+  Let AppKit order multiple newly visible, unkeyed windows in fullscreen.
+  Sending makeKey to one of them put Untitled over the requested file on
+  two cold opens. Four fresh opens showed the requested text after the fix.
+  Prepared Sublime and macOS Preview passed content and interaction trials.
+  One Sublime capture showed a partial edit despite complete saved bytes.
+  Safari showed the requested URL once but neither local nor online content.
 - Use native Ventura consumers for acceptance. Never count an iPadOS
   web view or another browser as a macOS WebKit result. On an awake, cool
   workspace, `misc/macws_session_check.sh` runs separate UID 501 processes.

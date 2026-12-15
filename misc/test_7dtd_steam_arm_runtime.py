@@ -268,7 +268,7 @@ class SevenDaysToDieSteamRuntimeTests(unittest.TestCase):
     def test_atomic_tap_uses_unitys_proven_split_gesture_path(self):
         adapter = self.app_input.split(
             "if (record.kind == MacWSInputKindTap &&", 1
-        )[1].split("if (record.kind == MacWSInputKindOpenDocuments)", 1)[0]
+        )[1].split("if (record.kind == MacWSInputKindDeactivateApplication)", 1)[0]
         self.assertIn("MacWSMainBundleIsSevenDaysToDie()", adapter)
         self.assertIn("downRecord.kind = MacWSInputKindTouchDown", adapter)
         self.assertIn("upRecord.kind = MacWSInputKindTouchUp", adapter)

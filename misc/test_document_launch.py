@@ -42,17 +42,27 @@ PREAMBLE = r"""
 #include "MacWSProcessGeneration.h"
 #include "MacWSLaunchExit.h"
 #include "Documents/MacWSDocumentDelivery.h"
+#include "Workspace/MacWSWorkspaceJobs.h"
 extern char **environ;
 static const char *kRootFS = ".", *kChrootExec = "/unused";
-static int launches, windows, special, prepared, sent, resolved;
+static int launches, windows, special, prepared, sent, resolved, snapshots, reapers;
 int transfers;
 NSString *mode;
+BOOL readReply;
 static os_unfair_lock gStateLock = OS_UNFAIR_LOCK_INIT;
 static NSString *gActiveAppID, *executable;
 static pid_t gActiveAppPID, registeredPID;
-void HostLog(NSString *format, ...) {}
+static NSString *deliveryLog;
+void HostLog(NSString *format, ...) {
+    if (![format hasPrefix:@"open-documents app="]) return;
+    va_list args;
+    va_start(args, format);
+    deliveryLog = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+}
 static pid_t TrackedApplicationOwner(NSString *path) {
     if (![path isEqual:executable] || [mode isEqual:@"stale"] ||
+        (readReply && [mode hasPrefix:@"changed-owner"]) ||
         ([mode isEqual:@"replaced"] && transfers)) return 0;
     return registeredPID;
 }
@@ -61,13 +71,35 @@ static pid_t TrackedApplicationOwner(NSString *path) {
 @end
 @implementation SessionProbe
 + (pid_t)selectedOwnerOfExecutable:(NSString *)path {
+    // Simulate an unrelated frontmost app at delivery time.
+    gActiveAppPID = 1;
     return TrackedApplicationOwner(path);
 }
 @end
 #define gApplicationSessions SessionProbe
 static MacWSProcessGeneration generation;
 static NSString *image;
+enum { Server = 2000000000, Display = Server + 1 };
+static const char *kLaunchctl = "/unused";
+BOOL MacWSReadWorkspaceJobs(const char *path, MacWSWorkspaceJobs *jobs) {
+    assert(path == kLaunchctl);
+    ++snapshots;
+    *jobs = (MacWSWorkspaceJobs){.server = Server, .display = Display};
+    if ([mode isEqual:@"desktop-no-display"]) jobs->display = -1;
+    if ([mode isEqual:@"desktop-no-server"]) jobs->server = 0;
+    if ([mode isEqual:@"desktop-alias"]) jobs->display = jobs->server;
+    return ![mode isEqual:@"desktop-unknown"];
+}
 static MacWSProcessGeneration ReadGeneration(pid_t pid) {
+    if (pid == Server || pid == Display) {
+        if (pid == Display && ([mode isEqual:@"desktop-dead-display"] ||
+            (prepared && [mode isEqual:@"desktop-drop-preparation"]) ||
+            (launches && [mode hasPrefix:@"desktop-drop"]) ||
+            (windows && [mode isEqual:@"desktop-drop-reuse"])))
+            return (MacWSProcessGeneration){0};
+        BOOL replaced = pid == Server && launches && [mode isEqual:@"desktop-restart"];
+        return (MacWSProcessGeneration){pid, 0, 1357, replaced ? 34 : 33};
+    }
     assert(pid == getppid());
     MacWSProcessGeneration observed = generation;
     if ([mode isEqual:@"recycled-before-endpoint"]) generation.micros++;
@@ -78,8 +110,6 @@ static MacWSProcessGeneration ReadGeneration(pid_t pid) {
 static void TrackApplicationSession(NSString *label, NSString *path, pid_t pid) {
     registeredPID = pid;
     executable = path;
-    // Simulate an unrelated frontmost app at delivery time.
-    gActiveAppPID = 1;
 }
 static int spawnOwner(pid_t *pid, char *const args[], char **environment) {
     if ([@(args[4]) hasPrefix:@MACWS_USER_APP_ROOT]) {
@@ -105,18 +135,26 @@ static int spawnOwner(pid_t *pid, char *const args[], char **environment) {
 #define SpawnMacOSApplication(pid,file,actions,args,env,app) spawnOwner(pid,args,env)
 #define HasExecutableFileMode(file) (access(file, X_OK) == 0)
 #define RefreshUserApplicationRecord(...) ((void)0)
-#define JobHasPID(...) YES
 #define FindRunningRootExecutable(...) 0
 #define FindRunningSteamExecutable() 1101
-#define PrepareSystemApplicationCode(...) YES
+#define PrepareSystemApplicationCode(...) ([mode hasPrefix:@"desktop-"] ? (++prepared, YES) : YES)
 #define RootApplicationRequiresNativeMetal(...) NO
-#define BeginApplicationChildReaper(...) ((void)0)
-#define ReopenForPresentation(...) (++windows, YES)
+#define BeginApplicationChildReaper(...) (++reapers)
+#define ReopenForPresentation(...) (++windows, ![mode isEqual:@"desktop-drop-reuse"])
 #define RequestApplicationReopen(...) (++windows, YES)
 #define RequestFinderBrowserWindow(...) (++windows, YES)
-#define WaitForWindowMetricsFlagsAfterGeneration(...) (++windows, YES)
+#define WaitForWindowMetricsFlagsAfterGeneration(...) (++windows, ![mode isEqual:@"desktop-drop-reuse"])
 #define WaitForWindowMetrics(...) (++windows, YES)
-#define WaitForInitialApplicationWindow(...) (++windows, YES)
+static BOOL waitForWindow(MacWSLaunchExit *launch) {
+    ++windows;
+    if ([mode hasPrefix:@"desktop-"]) assert(gActiveAppPID == 123);
+    if ([mode isEqual:@"desktop-exit"]) {
+        launch->status = 42 << 8;
+        return NO;
+    }
+    return ![mode isEqual:@"desktop-no-window"];
+}
+#define WaitForInitialApplicationWindow(pid, timeout, launch, panel) waitForWindow(launch)
 static BOOL CheckSettingsExtensionProcess(pid_t pid, NSTimeInterval timeout, NSString **message) {
     assert(pid == getppid() && timeout > 0);
     ++windows;
@@ -154,36 +192,46 @@ OWNER_FIXTURE = r"""
 #include <unistd.h>
 extern int transfers;
 extern NSString *mode;
+extern BOOL readReply;
+#import "MacWSProcessGeneration.h"
 static int chownProbe(int fd, uid_t uid, gid_t gid) {
     assert(uid == 501 && gid == (gid_t)-1);
     transfers++;
     if ([mode isEqual:@"chown-failed"]) { errno = EPERM; return -1; }
     return fchown(fd, getuid(), gid);
 }
-static int processInfo(int *mib, size_t count, struct kinfo_proc *process) {
-    assert(count == 4 && mib[2] == KERN_PROC_PID && mib[3] == getppid());
-    process->kp_proc.p_pid = mib[3];
-    process->kp_eproc.e_ucred.cr_uid = [mode isEqual:@"wrong-process-uid"] ? 0 : 501;
-    return 0;
+static MacWSProcessGeneration documentGeneration(pid_t pid) {
+    assert(pid == getppid());
+    uid_t uid = [mode isEqual:@"wrong-process-uid"] ? 0 : 501;
+    BOOL recycled = readReply && [mode hasPrefix:@"changed-generation"];
+    return (MacWSProcessGeneration){pid, uid, 1234, recycled ? 43 : 42};
 }
 static int endpointInfo(const char *path, struct stat *info) {
     int result = lstat(path, info);
-    assert(result || info->st_uid == getuid());
+    assert(!result && info->st_uid == getuid());
     info->st_uid = [mode isEqual:@"wrong-endpoint-uid"] ? 0 : 501;
+    if (readReply && [mode hasPrefix:@"changed-socket"]) info->st_ino++;
     return result;
 }
 static int ackInfo(int fd, struct stat *info) {
     int result = fstat(fd, info);
-    assert(result || info->st_uid == getuid());
-    info->st_uid = [mode isEqual:@"wrong-ack-uid"] ? 0 : 501;
+    assert(!result && info->st_uid == getuid());
+    readReply = YES;
+    info->st_uid = [mode hasPrefix:@"wrong-ack-uid"] ? 0 : 501;
     return result;
 }
 #define geteuid() 0
 #define fchown chownProbe
-#define sysctl(mib,count,proc,...) processInfo(mib,count,proc)
+#define MacWSReadProcessGeneration documentGeneration
 #define lstat endpointInfo
 #define fstat ackInfo
 #import "Documents/MacWSDocumentDelivery.m"
+void checkTimeout(void) {
+    DocumentFiles files;
+    assert(OpenDocumentHostPaths(".", getppid(), 1, &files));
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 0.005;
+    assert(WaitForOpenDocumentAck(getppid(), 501, 1, 2, &files, deadline) == DocumentReplyTimeout);
+}
 """
 
 RECEIVER = r"""
@@ -201,27 +249,36 @@ static BOOL SendAppInputRecord(pid_t pid, MacWSInputRecord *record, int *error) 
     NSDictionary *data = [NSDictionary dictionaryWithContentsOfFile:@(path)];
     assert([data[@"target_pid"] intValue] == pid);
     assert([data[@"nonce"] unsignedLongLongValue] == record->sceneID);
-    NSArray *expected = [mode isEqual:@"provider"] ? @[batchFile] : @[@"/sample.txt", @"/other.txt"];
+    NSArray *expected = [mode hasPrefix:@"provider"] ? @[batchFile] : @[@"/sample.txt", @"/other.txt"];
     assert([data[@"paths"] isEqual:expected]);
     if ([mode isEqual:@"send-failed"]) return NO;
     MacWSOpenDocumentAck result = {
         MACWS_OPEN_DOCUMENT_ACK_MAGIC, MACWS_OPEN_DOCUMENT_ACK_VERSION,
         sizeof(result), record->sceneID, pid, (uint32_t)expected.count
     };
-    if ([mode isEqual:@"wrong-nonce"]) result.nonce++;
+    if ([mode hasSuffix:@"decline"]) result.acceptedCount = 0;
+    if ([mode hasPrefix:@"wrong-nonce"]) result.nonce++;
     if ([mode isEqual:@"wrong-count"]) result.acceptedCount++;
-    if ([mode isEqual:@"wrong-pid"]) result.targetPID++;
+    if ([mode isEqual:@"partial"]) result.acceptedCount--;
+    if ([mode hasPrefix:@"wrong-pid"]) result.targetPID++;
+    if ([mode hasPrefix:@"wrong-magic"]) result.magic++;
+    if ([mode hasPrefix:@"wrong-version"]) result.version++;
+    if ([mode hasPrefix:@"wrong-size"]) result.size--;
     int descriptor = open(ack, O_CREAT | O_EXCL | O_WRONLY, 0600);
     assert(descriptor >= 0 && write(descriptor, &result, sizeof(result)) == sizeof(result));
-    if ([mode isEqual:@"public-ack"]) assert(fchmod(descriptor, 0644) == 0);
+    if ([mode hasPrefix:@"public-ack"]) assert(fchmod(descriptor, 0644) == 0);
+    if ([mode hasPrefix:@"short-ack"]) assert(ftruncate(descriptor, sizeof(result) - 1) == 0);
+    if ([mode hasPrefix:@"long-ack"]) assert(write(descriptor, "x", 1) == 1);
     close(descriptor);
     return YES;
 }
 """
 
 RUN = r"""
+void checkTimeout(void);
 int main(int argc, char **argv) { @autoreleasepool {
     mode = @(argv[1]);
+    if ([mode isEqual:@"timeout"]) { checkTimeout(); return 0; }
     NSString *message = nil;
     if ([mode isEqual:@"extension-failure"]) {
         for (int attempt = 0; attempt < 2; ++attempt) {
@@ -253,8 +310,42 @@ int main(int argc, char **argv) { @autoreleasepool {
     snprintf(address.sun_path, sizeof(address.sun_path),
              "./private/tmp/macws_app_input.%d.sock", getppid());
     assert(bind(fd, (struct sockaddr *)&address, sizeof(address)) == 0);
+    if ([mode hasPrefix:@"desktop-"]) {
+        BOOL reuse = [mode isEqual:@"desktop-drop-reuse"];
+        BOOL document = [mode isEqual:@"desktop-drop-doc"];
+        if (reuse) {
+            registeredPID = getppid();
+            image = executable = @(argv[2]);
+            generation = (MacWSProcessGeneration){registeredPID, 0, 1234, 42};
+        }
+        gActiveAppPID = 123;
+        gActiveAppID = @"previous";
+        BOOL success = [mode isEqual:@"desktop-ready"];
+        assert(LaunchRequestedPath(argv[2], document, &message, NULL, NULL) == success);
+        assert(message.length && snapshots == 1 && !retired);
+        if (!success) assert(gActiveAppPID == 123 && [gActiveAppID isEqual:@"previous"]);
+        if (success) {
+            assert(launches == 1 && reapers == 1 && windows == 1 && registeredPID == getppid());
+            assert(gActiveAppPID == registeredPID && [gActiveAppID isEqual:@"custom-path"]);
+        } else if (reuse) {
+            assert(!launches && registeredPID == getppid() && !reapers && windows == 2);
+        } else if ([mode isEqual:@"desktop-exit"]) {
+            assert(launches == 1 && !registeredPID && !reapers);
+            assert([message containsString:@"状态 42"]);
+        } else if (document || [mode isEqual:@"desktop-drop"] ||
+                   [mode isEqual:@"desktop-restart"] || [mode isEqual:@"desktop-no-window"]) {
+            assert(launches == 1 && registeredPID == getppid() && reapers == 1);
+            assert(windows == (document ? 0 : 1));
+        } else {
+            assert(!windows && !launches && !registeredPID && !reapers);
+            assert(prepared == (int)[mode isEqual:@"desktop-drop-preparation"]);
+        }
+        close(fd);
+        unlink(address.sun_path);
+        return 0;
+    }
     xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
-    BOOL imported = [mode isEqual:@"provider"] || [mode isEqual:@"no-handler"];
+    BOOL imported = [mode hasPrefix:@"provider"] || [mode isEqual:@"no-handler"];
     BOOL invalid = [mode hasPrefix:@"invalid-"];
     if (!imported && ![mode isEqual:@"invalid-default"])
         xpc_dictionary_set_string(request, MACWS_CONTROL_KEY_APP_PATH, argv[2]);
@@ -283,7 +374,20 @@ int main(int argc, char **argv) { @autoreleasepool {
         assert(windows == 0 && launches == 1);
         if ([mode isEqual:@"recycled-before-endpoint"] || [mode isEqual:@"wrong-launch-uid"])
             assert(!registeredPID && !transfers && !sent);
-        if (success) assert(sent == iteration + 1 && transfers == sent);
+        NSString *reply = success ? @"appkit-accepted" : @(argv[3]);
+        if (reply.length) {
+            assert(readReply && sent == iteration + 1 && transfers == sent);
+            assert([deliveryLog hasSuffix:[@"result=" stringByAppendingString:reply]]);
+            if ([reply isEqual:@"owner-changed"]) {
+                assert([message containsString:@"变化"]);
+            } else if ([reply isEqual:@"appkit-declined"]) {
+                assert([message containsString:imported ? @"拒绝" : @"部分文稿可能已打开"]);
+            } else if ([reply isEqual:@"ack-invalid"]) {
+                assert([message containsString:@"无效"]);
+            }
+            readReply = NO;
+            deliveryLog = nil;
+        }
         if ([mode isEqual:@"stale"] || [mode isEqual:@"replaced"] ||
             [mode isEqual:@"chown-failed"] || [mode hasSuffix:@"process-uid"] ||
             [mode hasSuffix:@"endpoint-uid"]) assert(sent == 0);
@@ -329,7 +433,8 @@ class DocumentLaunch(unittest.TestCase):
                         applications / "MacWSApplicationPath.m", fixture,
                         "-Werror", "-o", cls.runner], input=probe, text=True, check=True)
 
-    def run_probe(self, mode, path="/Applications/Microsoft Word.app/Contents/MacOS/Microsoft Word"):
+    def run_probe(self, mode, path="/Applications/Microsoft Word.app/Contents/MacOS/Microsoft Word",
+                  *, reply=""):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
             for app in (path,
@@ -347,7 +452,7 @@ class DocumentLaunch(unittest.TestCase):
             (batch / "sample.txt").touch()
             endpoint = base / "private/tmp"
             endpoint.mkdir(parents=True)
-            subprocess.run([self.runner, mode, path], cwd=base, timeout=5, check=True)
+            subprocess.run([self.runner, mode, path, reply], cwd=base, timeout=5, check=True)
             self.assertEqual(list(endpoint.iterdir()), [])
 
     def test_registered_and_private_copies_start_then_reuse_without_reopen(self):
@@ -364,15 +469,34 @@ class DocumentLaunch(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.run_probe(mode, "/Users/mobile/Applications/Editor.app/Contents/MacOS/Editor")
 
+    def test_missing_or_changed_display_never_claims_an_active_app(self):
+        for case in ("no-display", "no-server", "alias", "unknown", "dead-display",
+                     "drop-preparation", "drop", "drop-doc", "restart", "no-window",
+                     "exit", "ready"):
+            with self.subTest(case=case):
+                self.run_probe("desktop-" + case,
+                               "/Users/mobile/Applications/Editor.app/Contents/MacOS/Editor")
+        self.run_probe("desktop-drop-reuse")
+
     def test_default_handler_uses_one_existing_provider_copy(self):
         for mode in ("provider", "no-handler", "invalid-default", "invalid-directory", "invalid-missing"):
             with self.subTest(mode=mode):
                 self.run_probe(mode)
 
     def test_accept_only_private_complete_ack_from_owner(self):
-        for mode in ("wrong-ack-uid", "wrong-nonce", "wrong-count", "wrong-pid", "public-ack"):
+        self.run_probe("timeout")
+        for mode in ("wrong-count", "partial", "decline", "provider-decline"):
             with self.subTest(mode=mode):
-                self.run_probe(mode)
+                self.run_probe(mode, reply="appkit-declined" if mode.endswith("decline") else "ack-invalid")
+
+    def test_positive_and_negative_replies_require_matching_identity_and_live_owner(self):
+        for case in ("wrong-ack-uid", "wrong-nonce", "wrong-pid", "wrong-magic", "wrong-version",
+                     "wrong-size", "public-ack", "short-ack", "long-ack", "changed-generation",
+                     "changed-owner", "changed-socket"):
+            for suffix in ("", "-decline"):
+                with self.subTest(mode=case + suffix):
+                    self.run_probe(case + suffix, "/Users/mobile/Applications/Editor.app/Contents/MacOS/Editor",
+                                   reply="owner-changed" if case.startswith("changed-") else "ack-invalid")
 
     def test_service_timeout_preserves_new_and_reused_window_owner(self):
         self.run_probe("extension-failure")

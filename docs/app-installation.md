@@ -25,7 +25,7 @@
 
 点应用右侧的 **ⓘ** 可以检查那个版本的架构、系统要求、运行框架、直接依赖以及常见位置的辅助程序、XPC 服务和扩展。组件数只表示检查到的文件数。检查只读取文件，不启动应用。打开失败时，请同时查看实际错误。收到信号 9 可能有多种原因。单凭这个信号无法确定系统拒绝的原因。
 
-在 **应用 → 打开文稿…** 选取一个文件，点 **用默认应用** 或 **选择打开方式…** 打开副本。编辑后请在工作区中查看保存的文件。原文件保持不变。详见[真机编辑、保存和重开记录](evidence/macpad-native-import-session-20261215.md)。
+在 **应用 → 打开文稿…** 选取一个文件，点 **用默认应用** 或 **选择打开方式…** 打开副本。编辑后请在工作区中查看保存的文件。原文件保持不变。若提示超时或部分文稿未打开，先查看应用中已打开的窗口，再决定是否重试。详见[跨应用编辑与 PDF 打开记录](evidence/macpad-native-document-routing-20261216.md)。
 
 从“文件”共享文稿时，macPad 会导入一份副本。默认应用打不开时，选择 **选择其他应用…**，再从列表选一个编辑器。声明支持该文件类型的应用优先显示，其他候选项仍可选。只有你选择后才会再次投递。这个选择只针对当前副本，不修改系统默认打开方式。也可以点 **预览** 查看纯文本、图片或 PDF 首页，不会再发一次打开请求。
 
@@ -144,8 +144,9 @@ Mac Catalyst deployment versions and macOS minima use different numbering.
 
 In **Apps → Open Document…**, select a file in Files. Choose **Use Default
 App** or **Open With…**. Edits apply to the workspace copy. Check the
-saved file after closing and reopening it. See the
-[device results](evidence/macpad-native-import-session-20261215.md).
+saved file after closing and reopening it. After a timeout or partial
+failure, check the open windows before retrying. See the
+[editor and PDF results](evidence/macpad-native-document-routing-20261216.md).
 
 If the default handler fails after sharing a document from Files, select
 **Open With…** to choose an app for the imported copy. The library lists

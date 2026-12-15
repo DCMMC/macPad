@@ -14,6 +14,7 @@
 #include <stdatomic.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../../include/macws_user_app_path.h"
 
 // Use runtime strings and a C notification callback. This image is shared
 // with arm64e guests where static observer blocks aren't safe to retain.
@@ -175,26 +176,11 @@ static bool MacWSFontCollect(int folder, NSDictionary *hashes, MacWSPackageFont 
     return true;
 }
 
-static bool MacWSFontAppPath(const char *path, char app[NAME_MAX + 1], const char **executable) {
-    const char prefix[] = "/Users/mobile/Applications/";
-    const char middle[] = "/Contents/MacOS/";
-    path = MacWSFontGuestPath(path);
-    if (strncmp(path, prefix, sizeof(prefix) - 1)) return false;
-    const char *start = path + sizeof(prefix) - 1, *slash = strchr(start, '/');
-    if (!slash || start[0] == '.' || slash - start <= 4 || slash - start > NAME_MAX ||
-        strncasecmp(slash - 4, ".app", 4) || strncmp(slash, middle, sizeof(middle) - 1)) return false;
-    const char *exe = slash + sizeof(middle) - 1;
-    if (!*exe || strchr(exe, '/') || !strcmp(exe, ".") || !strcmp(exe, "..")) return false;
-    memcpy(app, start, slash - start);
-    app[slash - start] = 0;
-    *executable = exe;
-    return true;
-}
-
 static size_t MacWSRegisterPackageFontsAt(const char *homePath, const char *path) {
     char app[NAME_MAX + 1], token[33];
-    const char *exe;
-    if (getuid() != 501 || geteuid() != 501 || !MacWSFontAppPath(path, app, &exe)) return 0;
+    if (getuid() != 501 || geteuid() != 501) return 0;
+    const char *exe = MacWSUserAppExecutable(MacWSFontGuestPath(path), app);
+    if (!exe) return 0;
     MACWS_FONT_FD home = MacWSFontOpen(AT_FDCWD, homePath, true, 0);
     MACWS_FONT_FD store = MacWSFontOpen(home, ".macpad-library", true, 0700);
     if (store < 0) return 0;
@@ -296,10 +282,10 @@ static void MacWSFontWillFinish(CFNotificationCenterRef center, void *observer, 
 // Called once while the regular AppKit endpoint starts. Never create NSApp,
 // and never inspect the library on window, input, or periodic callbacks.
 static inline void MacWSObservePackageFonts(void) {
-    char path[PATH_MAX], app[NAME_MAX + 1];
-    const char *exe;
+    char path[PATH_MAX];
     uint32_t capacity = sizeof(path);
-    if (_NSGetExecutablePath(path, &capacity) || !MacWSFontAppPath(path, app, &exe) ||
+    if (_NSGetExecutablePath(path, &capacity) ||
+        !MacWSUserAppExecutable(MacWSFontGuestPath(path), NULL) ||
         getuid() != 501 || geteuid() != 501 || !MacWSFontNativeMac()) return;
     static atomic_flag armed = ATOMIC_FLAG_INIT;
     if (atomic_flag_test_and_set(&armed)) return;

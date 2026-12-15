@@ -1720,6 +1720,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     NSUInteger _pendingFinderMenuAttempts;
     BOOL _finderMenuRequestInFlight;
     int32_t _pendingApplicationWindowPID;
+    BOOL _pendingApplicationDocument;
     NSString *_pendingApplicationIdentifier;
     NSUInteger _pendingApplicationWindowAttempts;
     BOOL _pendingApplicationWindowRetryScheduled;
@@ -5608,6 +5609,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
 - (void)clearPendingApplicationWindow {
     ++_pendingApplicationRequest;
     _pendingApplicationWindowPID = 0;
+    _pendingApplicationDocument = NO;
     _pendingApplicationIdentifier = nil;
     _pendingApplicationWindowAttempts = 0;
     _pendingApplicationWindowRetryScheduled = NO;
@@ -5696,7 +5698,9 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
                     // after the first had already become visible.
                     self->_pendingApplicationWindowPID = launchedPID;
                     self->_pendingApplicationIdentifier = identifier;
-                    if ([operation isEqualToString:@MACWS_CONTROL_OP_OPEN_DOCUMENTS])
+                    self->_pendingApplicationDocument =
+                        [operation isEqualToString:@MACWS_CONTROL_OP_OPEN_DOCUMENTS];
+                    if (self->_pendingApplicationDocument)
                         [self expirePendingDocumentWindowAfterDelivery];
                     [self schedulePendingApplicationWindowRetry];
                 }
@@ -6602,7 +6606,14 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         _pendingApplicationWindowRetryScheduled) return;
     BOOL waitingForCS2 = [_pendingApplicationIdentifier isEqualToString:@MACWS_CONTROL_APP_CS2] ||
         [_pendingApplicationIdentifier isEqualToString:@MACWS_CONTROL_APP_CS2_ONLINE];
-    if (_pendingApplicationWindowAttempts >= (waitingForCS2 ? 80u : 20u)) {
+    // A late first window may be the only change broadcast after polling
+    // ends. One explicit list request can confirm that candidate after
+    // 500 ms, even when the catalog is otherwise unchanged. Keep the same
+    // request generation, expiry and eligibility checks as ordinary polls.
+    NSUInteger limit = waitingForCS2 ? 80u : 20u;
+    uint32_t confirmation = !waitingForCS2 && _pendingApplicationWindowAttempts == limit
+        ? _pendingApplicationCandidateWindowID : 0;
+    if (_pendingApplicationWindowAttempts >= limit && !confirmation) {
         if (waitingForCS2) {
             [self clearPendingApplicationWindow];
             [self setNotice:MacWSLocalized(
@@ -6622,8 +6633,9 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         if (request != self->_pendingApplicationRequest) return;
         self->_pendingApplicationWindowRetryScheduled = NO;
         if (self->_pendingApplicationWindowPID <= 1) return;
+        if (confirmation && confirmation != self->_pendingApplicationCandidateWindowID) return;
         [self->_metalView requestStreamWindowList];
-        [self schedulePendingApplicationWindowRetry];
+        if (!confirmation) [self schedulePendingApplicationWindowRetry];
     });
 }
 
@@ -6656,8 +6668,10 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
                        window.descriptor.logicalHeight;
         CGFloat targetArea = target ? target.descriptor.logicalWidth *
                                       target.descriptor.logicalHeight : 0.0;
+        // The display catalog is front to back. A larger background
+        // document is not a better match for an explicit file open.
         if (!target || score > targetScore ||
-            (score == targetScore && area > targetArea)) {
+            (!_pendingApplicationDocument && score == targetScore && area > targetArea)) {
             target = window;
             targetScore = score;
         }
@@ -6890,11 +6904,14 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         // before reaching this branch and therefore remain exactly-once.
         MacWSStreamWindow *newTarget = nil;
         NSUInteger newTargetScore = 0;
-        for (NSString *identity in current) {
+        for (MacWSStreamWindow *window in windows) {
+            MacWSStreamWindowDescriptor descriptor = window.descriptor;
+            NSString *identity = MacWSWindowIdentity(descriptor.ownerPID,
+                descriptor.windowID, descriptor.logicalGroupID);
+            if (!identity || current[identity] != window) continue;
             if ([closingGrace containsObject:identity]) continue;
             if ([MacWSObservedWindowIdentities containsObject:identity])
                 continue;
-            MacWSStreamWindow *window = current[identity];
             MacWSStreamWindowFlags flags = window.descriptor.flags;
             if (window.descriptor.ownerPID <= 1 ||
                 (flags & MacWSStreamWindowTransient) != 0) continue;
@@ -6904,6 +6921,25 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
             if (!newTarget || score > newTargetScore) {
                 newTarget = window;
                 newTargetScore = score;
+            }
+        }
+        // A single launch can publish an untitled window and the requested
+        // document before either is key. Activating one here sends an exact
+        // makeKey request that can overtake AppKit's own document completion.
+        // Leave the native desktop in control of this ambiguous transition.
+        if (newTarget && !(newTarget.descriptor.flags & MacWSStreamWindowFocused) &&
+            newTarget.descriptor.ownerPID != _metalView.targetPID) {
+            for (NSString *identity in current) {
+                MacWSStreamWindow *other = current[identity];
+                if (other == newTarget ||
+                    other.descriptor.ownerPID != newTarget.descriptor.ownerPID ||
+                    (other.descriptor.flags & MacWSStreamWindowTransient) ||
+                    [closingGrace containsObject:identity] ||
+                    [MacWSObservedWindowIdentities containsObject:identity]) continue;
+                MacWSLog(@"window-auto-scene native-order pid=%d reason=multiple-new-unfocused",
+                         newTarget.descriptor.ownerPID);
+                newTarget = nil;
+                break;
             }
         }
         [MacWSObservedWindowIdentities setSet:observableIdentities];

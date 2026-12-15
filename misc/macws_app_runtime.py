@@ -39,8 +39,8 @@ def rules(pid):
     web = (log + rf"[^\[\]:]+\[{pid}\]: 0x[0-9a-fA-F]+ - "
            r"\[PID=0\] WebProcessProxy::")
     host = r"[0-9]{10}\.[0-9]{3} "
-    doc = (host + rf"open-documents app=/[^\r\n]+\.app pid={pid} "
-           r"nonce=[0-9a-f]{16} count=[1-9][0-9]* result=")
+    doc = (host + r"open-documents app=/[^\r\n]+\.(?i:app)(?:/Contents/MacOS/[^/\r\n]+)? "
+           rf"pid={pid} " + r"nonce=(?!0{16} )[0-9a-f]{16} count=(?:[1-9][0-9]?|1[01][0-9]|12[0-8]) result=")
     ext = host + rf"system-settings extension owner={pid} result="
     denied = kernel + rf"System Policy: (?:[^\[\]():]|\([A-Za-z -]+\))+\({pid}\) deny\(1\) "
     expressions = {
@@ -54,6 +54,9 @@ def rules(pid):
             r"processDidTerminateOrFailedToLaunch: reason=Crash",
         "window-reported": host + rf"launch-app window-ready id=[\w.-]+ pid={pid} path=DisplayStream",
         "document-accepted": doc + "appkit-accepted",
+        "document-declined": doc + "appkit-declined",
+        "document-ack-invalid": doc + "ack-invalid",
+        "document-owner-changed": doc + "owner-changed",
         "document-ack-timeout": doc + "ack-timeout",
         "extension-observed": ext + r"process-observed pid=[1-9][0-9]* executable=/.+ content=unverified",
         "extension-missing": ext + "missing-process",

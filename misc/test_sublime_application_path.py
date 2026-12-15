@@ -13,7 +13,7 @@ class SublimePathTest(unittest.TestCase):
         code = (repo / "libmachook/Compatibility/MacWSSublimeProcess.m").read_text()
         start = code.index("static bool MacWSSublimeMainPath(")
         end = code.index("\n}", start) + 2
-        source = "#include <stdbool.h>\n#include <string.h>\n" + code[start:end] + r"""
+        source = '#include <stdbool.h>\n#include "macws_user_app_path.h"\n' + code[start:end] + r"""
 int main(int argc, char *argv[]) {
     if (MacWSSublimeMainPath(NULL) || argc < 2) return 2;
     return MacWSSublimeMainPath(argv[1]) ? 0 : 1;
@@ -21,7 +21,7 @@ int main(int argc, char *argv[]) {
 """
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "path-test"
-            subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-x", "c", "-",
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-I", repo / "include", "-x", "c", "-",
                             "-o", str(fixture)], text=True, input=source, check=True)
             user = "/Users/mobile/Applications/"
             suffix = ".app/Contents/MacOS/sublime_text"
@@ -29,6 +29,12 @@ int main(int argc, char *argv[]) {
                 ("/Applications/Sublime Text" + suffix, True),
                 (user + "Sublime Trial" + suffix, True),
                 (user + "编辑器" + suffix, True),
+                (user + "编辑器.App/Contents/MacOS/sublime_text", True),
+                (user + "Other.APP/Contents/MacOS/sublime_text", True),
+                ("/Applications/Sublime Text.App/Contents/MacOS/sublime_text", False),
+                (user + "Copy.App/contents/MacOS/sublime_text", False),
+                (user + "Copy.App/Contents/MacOS/Sublime_Text", False),
+                (user + "Copy.App/Contents/MacOS/plugin_host-3.8", False),
                 ("/Applications/Other" + suffix, False),
                 ("/Users/root/Applications/Sublime Text" + suffix, False),
                 (user + ".staging" + suffix, False),

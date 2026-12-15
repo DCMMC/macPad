@@ -2542,6 +2542,24 @@ static void RetireConfirmedSteamOverlayOrphan(void) {
     gObservedOrphanOverlaySince = 0;
 }
 
+static BOOL CanSeedApplicationSession(NSString *path, uid_t uid) {
+    if (![path containsString:@".app/Contents/MacOS/"]) {
+        char bundle[NAME_MAX + 1];
+        if (uid != 501 || !MacWSUserAppExecutable(path.UTF8String, bundle)) return NO;
+        // Compare only the extension without case for the same exclusions.
+        // Recovery still checks and records the original executable path.
+        path = [NSString stringWithFormat:@"/%@.app/", [@(bundle) stringByDeletingPathExtension]];
+    }
+    return ![path containsString:@"/Dock.app/"] &&
+           ![path containsString:@"/SystemUIServer.app/"] &&
+           ![path containsString:@"/ControlCenter.app/"] &&
+           ![path containsString:@"/NotificationCenter.app/"] &&
+           ![path containsString:@"/loginwindow.app/"] &&
+           ![path containsString:@"/CoreLocationAgent.app/"] &&
+           ![path containsString:@"/UIKitSystem.app/"] &&
+           ![path containsString:@"/Frameworks/"];
+}
+
 static void SeedApplicationSessions(void) {
     // Recover sessions that predate a hostd restart from the authoritative
     // per-process window catalogs.  This is what makes quit convergence a
@@ -2558,15 +2576,7 @@ static void SeedApplicationSessions(void) {
         MacWSProcessGeneration generation = MacWSReadProcessGeneration(pid);
         if (!generation.pid || !ReadWindowMetricsGeneration(pid)) continue;
         NSString *rootPath = RootExecutablePathForPID((pid_t)pid);
-        if (![rootPath containsString:@".app/Contents/MacOS/"]) continue;
-        if ([rootPath containsString:@"/Dock.app/"] ||
-            [rootPath containsString:@"/SystemUIServer.app/"] ||
-            [rootPath containsString:@"/ControlCenter.app/"] ||
-            [rootPath containsString:@"/NotificationCenter.app/"] ||
-            [rootPath containsString:@"/loginwindow.app/"] ||
-            [rootPath containsString:@"/CoreLocationAgent.app/"] ||
-            [rootPath containsString:@"/UIKitSystem.app/"] ||
-            [rootPath containsString:@"/Frameworks/"]) continue;
+        if (!CanSeedApplicationSession(rootPath, generation.uid)) continue;
         // A live AppInput socket and the window catalog must agree before
         // a recovered generic session can participate in workspace stop.
         NSString *identifier = ApplicationSessionIdentifierForPath(rootPath);
@@ -4078,10 +4088,28 @@ static BOOL LaunchRootExecutable(const char *identifier,
                     rootPath];
         return NO;
     }
-    if (!JobHasPID(kWindowServerLabel, NULL)) {
-        *message = @"请先启动 macOS GUI";
+    // Take one fresh snapshot for both jobs before touching any app. A
+    // windowless existing process must not be retired on a broken desktop.
+    MacWSWorkspaceJobs jobs;
+    if (!MacWSReadWorkspaceJobs(kLaunchctl, &jobs) ||
+        jobs.server <= 1 || jobs.display <= 1 || jobs.server == jobs.display) {
+        *message = @"请先启动 macOS GUI 与 DisplayStream";
         return NO;
     }
+    MacWSProcessGeneration server = MacWSReadProcessGeneration(jobs.server);
+    MacWSProcessGeneration display = MacWSReadProcessGeneration(jobs.display);
+    if (!server.pid || !display.pid) {
+        *message = @"无法确认 WindowServer 和 DisplayStream 状态，请稍后重试。";
+        return NO;
+    }
+    // Preparation and AppKit waits can outlive either service. Check the
+    // same process generations at handoff without another launchctl call.
+    BOOL (^presentationLive)(NSString **) = ^BOOL(NSString **error) {
+        if (MacWSSameProcess(server, MacWSReadProcessGeneration(server.pid)) &&
+            MacWSSameProcess(display, MacWSReadProcessGeneration(display.pid))) return YES;
+        *error = @"窗口服务已变化，请等待工作区就绪后重试。";
+        return NO;
+    };
 
     pid_t existingPID = TrackedApplicationOwner(rootPath);
     if (!existingPID) existingPID = FindRunningRootExecutable(rootPath);
@@ -4092,7 +4120,8 @@ static BOOL LaunchRootExecutable(const char *identifier,
         if (documentOpenPending) {
             BOOL endpointReady = WaitForAppInputEndpoint(
                 existingPID, MIN(timeout, 5.0));
-            if (!CheckLaunchIdentity(owner, rootPath, message)) return NO;
+            if (!CheckLaunchIdentity(owner, rootPath, message) || !presentationLive(message))
+                return NO;
             if (!endpointReady) {
                 HostLog(@"launch-document reuse pid=%d executable=%@ "
                         "result=no-appinput-endpoint", existingPID,
@@ -4145,7 +4174,8 @@ static BOOL LaunchRootExecutable(const char *identifier,
             // second never answered during the old 2.5-second grace either;
             // the additional wait only delayed the replacement launch.
             existingWindow = ReopenForPresentation(existingPID, 1.0, workspacePanel, NULL);
-        if (!CheckLaunchIdentity(owner, rootPath, message)) return NO;
+        if (!CheckLaunchIdentity(owner, rootPath, message) || !presentationLive(message))
+            return NO;
         if (!existingWindow && (userLibrary || retiredWindowless)) {
             *message = @"应用仍在运行，未发现独立窗口。请在完整工作区检查，已保留现有进程。";
             return NO;
@@ -4180,7 +4210,7 @@ static BOOL LaunchRootExecutable(const char *identifier,
         }
     }
 
-    if (!PrepareSystemApplicationCode(rootPath, message)) return NO;
+    if (!PrepareSystemApplicationCode(rootPath, message) || !presentationLive(message)) return NO;
 
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
@@ -4281,106 +4311,66 @@ static BOOL LaunchRootExecutable(const char *identifier,
     owner.uid = userLibrary ? 501 : 0;
     HostLog(@"launch-app id=%s pid=%d executable=%@", identifier, pid,
             rootPath);
+    // A document can itself create the first window. Do not send a
+    // reopen event while the caller is waiting to deliver that document.
+    MacWSLaunchExit launch = {.child = pid, .status = -1};
+    BOOL ready;
+    if (documentOpenPending) {
+        ready = WaitForLaunchEndpoint(pid, MIN(timeout, 10.0), &launch);
+    } else if (!strcmp(identifier, "finder")) {
+        ready = RequestFinderBrowserWindow(pid, timeout);
+    } else if (!strcmp(identifier, "system-settings") || !strcmp(identifier, "maps")) {
+        ready = RequestApplicationReopen(pid, timeout);
+    } else if (UsesGenericAppLaunch(identifier, rootPath)) {
+        // Runtime-confirmed with Amadine pid 60156/60398 on 2026-08-11:
+        // the application stayed at entryCount=0 with a live endpoint.
+        // A bare executable launch needs the ordinary AppKit reopen
+        // lifecycle if it does not publish its own initial window.
+        ready = WaitForInitialApplicationWindow(pid, timeout, &launch, workspacePanel);
+    } else {
+        ready = WaitForWindowMetrics(pid, timeout, &launch);
+    }
+
+    // Keep ownership independent from presentation. An exact live child
+    // may still open a document or need to quit with its workspace after
+    // the display service changes. Never publish it as active on failure.
+    BOOL verified = launch.status < 0 && CheckLaunchIdentity(owner, rootPath, message);
+    if (launch.status >= 0 || (!verified && MacWSTryReapLaunch(pid, &launch))) {
+        *message = MacWSLaunchExitMessage(rootPath.lastPathComponent, launch,
+                                          documentOpenPending, userLibrary);
+        return NO;
+    }
+    if (verified) TrackApplicationSession(@(identifier), rootPath, pid);
+    BeginApplicationChildReaper(pid, @(identifier));
+    if (!verified || !presentationLive(message)) return NO;
+    if (!ready) {
+        *message = documentOpenPending ? @"目标应用已启动，但文稿投递端点未就绪" :
+            [NSString stringWithFormat:
+                @"%@ 已启动，但 %.0f 秒内没有发布可捕获的 AppKit 窗口",
+                rootPath.lastPathComponent, timeout];
+        return NO;
+    }
+    if (!documentOpenPending && !strcmp(identifier, "system-settings") &&
+        (!CheckSettingsExtensionProcess(pid, 12.0, message) ||
+         !CheckLaunchIdentity(owner, rootPath, message) || !presentationLive(message)))
+        return NO;
+
     os_unfair_lock_lock(&gStateLock);
     gActiveAppPID = pid;
     gActiveAppID = [@(identifier) copy];
     os_unfair_lock_unlock(&gStateLock);
-    if (JobHasPID(kDisplayLabel, NULL)) {
-        MacWSLaunchExit launch = {.child = pid, .status = -1};
-        if (documentOpenPending) {
-            BOOL endpointReady = WaitForLaunchEndpoint(pid, MIN(timeout, 10.0), &launch);
-            BOOL verified = launch.status < 0 && CheckLaunchIdentity(owner, rootPath, message);
-            if (verified) TrackApplicationSession(@(identifier), rootPath, pid);
-            if (!endpointReady || !verified) {
-                os_unfair_lock_lock(&gStateLock);
-                if (gActiveAppPID == pid) {
-                    gActiveAppPID = 0;
-                    gActiveAppID = @"";
-                }
-                os_unfair_lock_unlock(&gStateLock);
-                if (launch.status >= 0) {
-                    *message = MacWSLaunchExitMessage(rootPath.lastPathComponent, launch, YES, userLibrary);
-                    return NO;
-                }
-                if (verified) *message = @"目标应用已启动，但文稿投递端点未就绪";
-                BeginApplicationChildReaper(pid, @(identifier));
-                return NO;
-            }
-            RefreshUserApplicationRecord(rootPath, owner);
-            HostLog(@"launch-document process-ready id=%s pid=%d "
-                    "executable=%@ endpoint=ready", identifier, pid,
-                    rootPath);
-            *message = @"目标应用与文稿投递端点已就绪";
-            BeginApplicationChildReaper(pid, @(identifier));
-            return YES;
-        }
-        BOOL finder = strcmp(identifier, "finder") == 0;
-        BOOL reopenLifecycle = strcmp(identifier, "system-settings") == 0 ||
-                               strcmp(identifier, "maps") == 0;
-        BOOL customPath = UsesGenericAppLaunch(identifier, rootPath);
-        BOOL windowReady = NO;
-        if (finder) {
-            windowReady = RequestFinderBrowserWindow(pid, timeout);
-        } else if (reopenLifecycle) {
-            windowReady = RequestApplicationReopen(pid, timeout);
-        } else if (customPath) {
-            // Runtime-confirmed with Amadine pid 60156/60398 on 2026-08-11:
-            // the application remained healthy with a live AppInput endpoint,
-            // while its valid metrics catalog stayed at entryCount=0 for more
-            // than one minute.  A bare executable launch has no LaunchServices
-            // AppleEvent to perform the ordinary Dock/open lifecycle.  Give a
-            // third-party app a chance to publish its initial NSWindow while
-            // waiting for its endpoint, then deliver NSApplication reopen
-            // process.  This is the same generic lifecycle used when reusing a
-            // windowless process above, not an app-name exception or a
-            // synthetic window-success witness.
-            windowReady = WaitForInitialApplicationWindow(pid, timeout, &launch, workspacePanel);
-        } else {
-            windowReady = WaitForWindowMetrics(pid, timeout, &launch);
-        }
-        BOOL verified = launch.status < 0 && CheckLaunchIdentity(owner, rootPath, message);
-        if (verified) TrackApplicationSession(@(identifier), rootPath, pid);
-        if (verified && windowReady && strcmp(identifier, "system-settings") == 0 &&
-            !CheckSettingsExtensionProcess(pid, 12.0, message)) {
-            BeginApplicationChildReaper(pid, @(identifier));
-            return NO;
-        }
-        if (!windowReady || !verified) {
-            os_unfair_lock_lock(&gStateLock);
-            if (gActiveAppPID == pid) {
-                gActiveAppPID = 0;
-                gActiveAppID = @"";
-            }
-            os_unfair_lock_unlock(&gStateLock);
-            if (windowReady && !verified) {
-                BeginApplicationChildReaper(pid, @(identifier));
-                return NO;
-            }
-            if (launch.status >= 0) {
-                *message = MacWSLaunchExitMessage(rootPath.lastPathComponent, launch, NO, userLibrary);
-                return NO;
-            }
-            *message = [NSString stringWithFormat:
-                @"%s 已启动，但 %.0f 秒内没有发布可捕获的 AppKit 窗口",
-                identifier, timeout];
-            BeginApplicationChildReaper(pid, @(identifier));
-            return NO;
-        }
-        RefreshUserApplicationRecord(rootPath, owner);
-        if (workspacePanel && *workspacePanel) {
-            HostLog(@"launch-app workspace-panel id=%s pid=%d", identifier, pid);
-            *message = @"应用面板已显示，请在完整工作区中继续";
-        } else {
-            HostLog(@"launch-app window-ready id=%s pid=%d path=DisplayStream",
-                    identifier, pid);
-            *message = [NSString stringWithFormat:@"%@ 窗口已就绪", rootPath.lastPathComponent];
-        }
+    RefreshUserApplicationRecord(rootPath, owner);
+    if (documentOpenPending) {
+        HostLog(@"launch-document process-ready id=%s pid=%d executable=%@ endpoint=ready",
+                identifier, pid, rootPath);
+        *message = @"目标应用与文稿投递端点已就绪";
+    } else if (workspacePanel && *workspacePanel) {
+        HostLog(@"launch-app workspace-panel id=%s pid=%d", identifier, pid);
+        *message = @"应用面板已显示，请在完整工作区中继续";
     } else {
-        *message = @"DisplayStream 服务未运行";
-        BeginApplicationChildReaper(pid, @(identifier));
-        return NO;
+        HostLog(@"launch-app window-ready id=%s pid=%d path=DisplayStream", identifier, pid);
+        *message = [NSString stringWithFormat:@"%@ 窗口已就绪", rootPath.lastPathComponent];
     }
-    BeginApplicationChildReaper(pid, @(identifier));
     return YES;
 }
 

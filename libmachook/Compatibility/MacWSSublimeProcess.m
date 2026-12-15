@@ -9,6 +9,7 @@
 #include <mach-o/getsect.h>
 #include <mach-o/nlist.h>
 #include <spawn.h>
+#include "../../include/macws_user_app_path.h"
 
 // Sublime Text 4200's exec_process(path, argc, argv, cwd) builds a private
 // argv copy and then uses fork -> chdir -> execvp. On this host the child does
@@ -33,14 +34,10 @@
 // exact same build. The basename, UUID and call instruction must all match.
 static bool MacWSSublimeMainPath(const char *path) {
     static const char original[] = "/Applications/Sublime Text.app/Contents/MacOS/sublime_text";
-    static const char prefix[] = "/Users/mobile/Applications/";
-    static const char suffix[] = ".app/Contents/MacOS/sublime_text";
     if (!path) return false;
     if (!strcmp(path, original)) return true;
-    if (strncmp(path, prefix, sizeof(prefix) - 1)) return false;
-    const char *name = path + sizeof(prefix) - 1;
-    const char *slash = strchr(name, '/');
-    return name[0] != '.' && slash && slash - name > 4 && !strcmp(slash - 4, suffix);
+    const char *exe = MacWSUserAppExecutable(path, NULL);
+    return exe && !strcmp(exe, "sublime_text");
 }
 
 static const struct mach_header *sublimeMainImage;

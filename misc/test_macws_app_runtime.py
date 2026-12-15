@@ -101,6 +101,23 @@ class RuntimeEvidence(unittest.TestCase):
                      ["--pid", "2", "--pid", "3"]):
             self.invoke(*args, code=2)
 
+    def test_document_reply_outcomes_are_independent(self):
+        declined = DOC.replace("appkit-accepted", "appkit-declined")
+        invalid = DOC.replace("appkit-accepted", "ack-invalid")
+        changed = DOC.replace("appkit-accepted", "owner-changed")
+        records = [
+            DOC, declined, invalid, changed, DOC.replace("appkit-accepted", "ack-timeout"),
+            declined.replace(".app ", ".App/Contents/MacOS/Editor ").replace("count=1", "count=128"),
+            invalid.replace("42183", "421830"), declined + " appkit-accepted",
+            declined.replace("count=1", "count=0"), declined.replace("count=1", "count=129"),
+            invalid.replace("84c4d50578de9639", "0" * 16), changed.replace(".app", ".apps"),
+        ]
+        self.assertEqual(runtime.summarize(42183, "\n".join(records).encode()),
+                         dict(acceptance="untested", truncated=False, counts={
+                             "document-accepted": 1, "document-declined": 2,
+                             "document-ack-timeout": 1, "document-ack-invalid": 1,
+                             "document-owner-changed": 1}))
+
     def test_limits_do_not_count_partial_records(self):
         with mock.patch.object(runtime, "MAX_LINES", 1):
             result = runtime.summarize(54723, ("\n" + FAILED).encode())

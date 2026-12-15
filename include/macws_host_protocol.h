@@ -214,8 +214,8 @@ enum {
     // sceneID is a nonzero hostd-generated nonce naming a mode-0600 sidecar
     // that contains only already-validated absolute document paths.  This is
     // version 6's replacement for the missing cross-process AppleEvent
-    // endpoint; the receiver constructs kAEOpenDocuments and passes it to
-    // NSApplication's normal Ventura open-event handler.
+    // endpoint. The receiver uses the owning application’s document
+    // controller, delegate or AppKit handler for each file once.
     MacWSInputKindOpenDocuments = 24,
     // Deliver the standard application-quit lifecycle inside the exact
     // directly-exec'd AppKit process. Dock's ordinary aevt/quit AppleEvent
@@ -305,6 +305,7 @@ static inline uint16_t MacWSInputWireVersionForKind(MacWSInputKind kind) {
     "/private/tmp/macws_open_documents"
 #define MACWS_OPEN_DOCUMENT_ACK_MAGIC 0x4d574f41u /* "MWOA" */
 #define MACWS_OPEN_DOCUMENT_ACK_VERSION 1u
+#define MACWS_DOCUMENT_REPLY_SECONDS 30.0
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -312,6 +313,9 @@ typedef struct __attribute__((packed)) {
     uint16_t size;
     uint64_t nonce;
     int32_t targetPID;
+    // The full requested count acknowledges the batch. Zero declines it,
+    // including a possible partial open. Never replay a failed batch.
+    // No other count is valid for this transaction.
     uint32_t acceptedCount;
 } MacWSOpenDocumentAck;
 

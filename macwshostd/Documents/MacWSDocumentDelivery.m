@@ -1,5 +1,6 @@
 #import "MacWSDocumentDelivery.h"
 #import "../MacWSHostLog.h"
+#import "../Applications/MacWSProcessGeneration.h"
 #import "../../include/macws_app_bundle.h"
 #include "../../include/macws_control_protocol.h"
 
@@ -12,7 +13,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/sysctl.h>
 #include <unistd.h>
 
 static NSArray<NSString *> *ValidatedDocumentPaths(
@@ -154,52 +154,79 @@ static BOOL PublishOpenDocumentSidecar(pid_t targetPID, uid_t owner, uint64_t no
     return written;
 }
 
-static BOOL WaitForOpenDocumentAck(pid_t targetPID, uid_t owner, uint64_t nonce,
-                                   uint32_t expectedCount,
-                                   const DocumentFiles *files, NSTimeInterval timeout) {
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
-    BOOL accepted = NO;
-    while (deadline.timeIntervalSinceNow > 0) {
+typedef NS_ENUM(NSInteger, DocumentReply) {
+    DocumentReplyTimeout,
+    DocumentReplyInvalid,
+    DocumentReplyOwnerChanged,
+    DocumentReplyDeclined,
+    DocumentReplyAccepted,
+};
+
+static DocumentReply WaitForOpenDocumentAck(pid_t targetPID, uid_t owner, uint64_t nonce,
+                                            uint32_t expectedCount, const DocumentFiles *files,
+                                            NSTimeInterval deadline) {
+    NSProcessInfo *clock = NSProcessInfo.processInfo;
+    DocumentReply result = DocumentReplyTimeout;
+    // A reply can be published while the final poll sleeps. Always look
+    // once on wake before expiring and removing the transaction files.
+    for (;;) {
         int descriptor = open(files->ack, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
         if (descriptor >= 0) {
             MacWSOpenDocumentAck ack = {0};
             struct stat status = {0};
-            ssize_t count = read(descriptor, &ack, sizeof(ack));
+            ssize_t count;
+            do {
+                count = read(descriptor, &ack, sizeof(ack));
+            } while (count < 0 && errno == EINTR);
             BOOL complete = fstat(descriptor, &status) == 0 &&
                 count == (ssize_t)sizeof(ack) &&
                 status.st_size == (off_t)sizeof(ack) &&
                 S_ISREG(status.st_mode) && status.st_nlink == 1 &&
                 status.st_uid == owner && (status.st_mode & 077) == 0;
             close(descriptor);
+            // The receiver atomically publishes one terminal reply. Validate
+            // its full identity before interpreting either possible count.
+            result = DocumentReplyInvalid;
             if (complete && ack.magic == MACWS_OPEN_DOCUMENT_ACK_MAGIC &&
                 ack.version == MACWS_OPEN_DOCUMENT_ACK_VERSION &&
                 ack.size == sizeof(ack) && ack.nonce == nonce &&
-                ack.targetPID == targetPID &&
-                ack.acceptedCount == expectedCount) {
-                accepted = YES;
-                break;
+                ack.targetPID == targetPID) {
+                if (ack.acceptedCount == 0) result = DocumentReplyDeclined;
+                else if (ack.acceptedCount == expectedCount) result = DocumentReplyAccepted;
             }
-            // The receiver publishes the complete ack with an atomic rename.
-            // A malformed record is final for this nonce.
             break;
         }
-        if (kill(targetPID, 0) != 0 && errno == ESRCH) break;
-        usleep(20000);
+        int error = errno;
+        if (error != ENOENT && error != EINTR) {
+            result = DocumentReplyInvalid;
+            break;
+        }
+        NSTimeInterval remaining = deadline - clock.systemUptime;
+        if (remaining <= 0) break;
+        if (error == EINTR) continue;
+        if (kill(targetPID, 0) != 0 && errno == ESRCH) {
+            result = DocumentReplyOwnerChanged;
+            break;
+        }
+        usleep((useconds_t)MIN(20000.0, remaining * 1e6));
     }
     (void)unlink(files->ack);
     (void)unlink(files->sidecar);
-    return accepted;
+    return result;
 }
 
+typedef struct {
+    MacWSProcessGeneration process;
+    dev_t device;
+    ino_t inode;
+} DocumentEndpoint;
+
 static BOOL DocumentEndpointOwner(const MacWSDocumentServices *services,
-                                  pid_t pid, NSString *rootPath, uid_t *owner) {
+                                  pid_t pid, NSString *rootPath, DocumentEndpoint *owner) {
     if (pid <= 1 || services->owner(rootPath) != pid) return NO;
-    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
-    struct kinfo_proc process = {0};
-    size_t size = sizeof(process);
-    if (sysctl(mib, 4, &process, &size, NULL, 0) != 0 ||
-        size != sizeof(process) || process.kp_proc.p_pid != pid) return NO;
-    uid_t uid = process.kp_eproc.e_ucred.cr_uid;
+    MacWSProcessGeneration process = MacWSReadProcessGeneration(pid);
+    if (process.pid != pid) return NO;
+    uid_t uid = process.uid;
     if ((uid != 0 && uid != 501) ||
         (uid != 501 && [rootPath hasPrefix:@MACWS_USER_APP_ROOT])) return NO;
     char path[PATH_MAX];
@@ -209,8 +236,16 @@ static BOOL DocumentEndpointOwner(const MacWSDocumentServices *services,
     struct stat st = {0};
     if (lstat(path, &st) != 0 || !S_ISSOCK(st.st_mode) || st.st_uid != uid)
         return NO;
-    *owner = uid;
+    *owner = (DocumentEndpoint){process, st.st_dev, st.st_ino};
     return YES;
+}
+
+static BOOL SameDocumentEndpoint(const MacWSDocumentServices *services, NSString *rootPath,
+                                 DocumentEndpoint owner) {
+    DocumentEndpoint current;
+    return DocumentEndpointOwner(services, owner.process.pid, rootPath, &current) &&
+        MacWSSameProcess(owner.process, current.process) &&
+        owner.device == current.device && owner.inode == current.inode;
 }
 
 BOOL MacWSDeliverDocuments(xpc_object_t request, const MacWSDocumentServices *services,
@@ -239,7 +274,7 @@ BOOL MacWSDeliverDocuments(xpc_object_t request, const MacWSDocumentServices *se
     NSString *rootPath = nil;
     if (!services->launch(applicationPath, &rootPath, message)) return NO;
     pid_t targetPID = services->owner(rootPath);
-    uid_t owner = 0;
+    DocumentEndpoint owner;
     if (!services->waitForEndpoint(targetPID, 2.0) ||
         !DocumentEndpointOwner(services, targetPID, rootPath, &owner)) {
         if (message) *message = @"目标应用没有可用的 AppKit 文稿端点";
@@ -254,7 +289,7 @@ BOOL MacWSDeliverDocuments(xpc_object_t request, const MacWSDocumentServices *se
         if (message) *message = @"文稿投递路径过长";
         return NO;
     }
-    if (!PublishOpenDocumentSidecar(targetPID, owner, nonce, paths, &files, message))
+    if (!PublishOpenDocumentSidecar(targetPID, owner.process.uid, nonce, paths, &files, message))
         return NO;
     static _Atomic uint32_t sequence = 0;
     MacWSInputRecord record = {
@@ -270,13 +305,12 @@ BOOL MacWSDeliverDocuments(xpc_object_t request, const MacWSDocumentServices *se
         .source = MacWSInputSourceUnknown,
         .sampleSequence = atomic_fetch_add(&sequence, 1) + 1,
     };
-    uid_t currentOwner = 0;
-    if (!DocumentEndpointOwner(services, targetPID, rootPath, &currentOwner) ||
-        currentOwner != owner) {
+    if (!SameDocumentEndpoint(services, rootPath, owner)) {
         (void)unlink(files.sidecar);
         if (message) *message = @"文稿投递前目标应用的身份已变化";
         return NO;
     }
+    record.timestamp = NSProcessInfo.processInfo.systemUptime;
     int sendError = 0;
     if (!services->send(targetPID, &record, &sendError)) {
         (void)unlink(files.sidecar);
@@ -284,22 +318,44 @@ BOOL MacWSDeliverDocuments(xpc_object_t request, const MacWSDocumentServices *se
             @"无法投递 AppKit 文稿事件（errno=%d）", sendError];
         return NO;
     }
-    // The acknowledgement is written only after the target's real AppKit
-    // delegate returns. Runtime witness 1788787445.832..1788787453.912 showed
+    // Reply after the actual AppKit handler or document completion. Runtime witness 1788787445.832..1788787453.912 showed
     // Preview opening the document while the former eight-second deadline
     // expired first; the subsequent window was published at 1788787468.522.
     // Keep the success criterion unchanged and wait for that real handler
     // completion through a cold-launch-sized bounded interval.
-    BOOL accepted = WaitForOpenDocumentAck(
-        targetPID, owner, nonce, (uint32_t)paths.count, &files, 30.0);
+    DocumentReply reply = WaitForOpenDocumentAck(
+        targetPID, owner.process.uid, nonce, (uint32_t)paths.count, &files,
+        record.timestamp + MACWS_DOCUMENT_REPLY_SECONDS);
+    if ((reply == DocumentReplyAccepted || reply == DocumentReplyDeclined) &&
+        !SameDocumentEndpoint(services, rootPath, owner))
+        reply = DocumentReplyOwnerChanged;
+    NSString *outcome;
+    switch (reply) {
+        case DocumentReplyAccepted:
+            outcome = @"appkit-accepted";
+            break;
+        case DocumentReplyDeclined:
+            outcome = @"appkit-declined";
+            if (message) *message = paths.count == 1 ? @"目标应用拒绝了本次打开请求"
+                : @"目标应用未接受全部文稿，部分文稿可能已打开";
+            break;
+        case DocumentReplyInvalid:
+            outcome = @"ack-invalid";
+            if (message) *message = @"应用返回的文稿确认信息无效，请先检查文稿是否已打开";
+            break;
+        case DocumentReplyOwnerChanged:
+            outcome = @"owner-changed";
+            if (message) *message = @"文稿投递后目标应用或其接收端点已变化，无法确认打开结果";
+            break;
+        case DocumentReplyTimeout:
+            outcome = @"ack-timeout";
+            if (message) *message = @"等待应用确认文稿超时，请先检查文稿是否已打开";
+            break;
+    }
     HostLog(@"open-documents app=%s pid=%d nonce=%016llx count=%lu "
             "result=%@", applicationPath ?: "(nil)", targetPID,
-            (unsigned long long)nonce, (unsigned long)paths.count,
-            accepted ? @"appkit-accepted" : @"ack-timeout");
-    if (!accepted) {
-        if (message) *message = @"目标应用没有确认 AppKit 文稿事件";
-        return NO;
-    }
+            (unsigned long long)nonce, (unsigned long)paths.count, outcome);
+    if (reply != DocumentReplyAccepted) return NO;
     if (targetPIDOut) *targetPIDOut = targetPID;
     if (message) *message = [NSString stringWithFormat:
         @"已由目标应用接收 %lu 个文稿", (unsigned long)paths.count];

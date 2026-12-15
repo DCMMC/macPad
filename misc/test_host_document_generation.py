@@ -19,7 +19,10 @@ def method(name):
 DRIVER = r'''
 #import <Foundation/Foundation.h>
 #import "macws_control_protocol.h"
+#import "macws_stream_protocol.h"
 #include <assert.h>
+#include <signal.h>
+#include <unistd.h>
 
 // Drive the main-queue blocks one at a time, without wall-clock delays.
 typedef void (^Reply)(NSDictionary *);
@@ -35,6 +38,22 @@ static void schedule(uint64_t delay, dispatch_block_t block) {
 #define dispatch_time(start, delta) (delta)
 #define MacWSLocalized(cn, en) (en)
 #define MacWSInspectApp(...) abort()
+#define MacWSLog(...) ((void)0)
+#define MacWSRequestNewScene(...) abort()
+// WINDOW_IDENTITY
+static NSMutableSet *MacWSObservedWindowIdentities, *MacWSPendingWindowSceneIdentities;
+static NSMutableSet *MacWSPreviouslyFrontmostWindowIdentities;
+static NSMutableDictionary<NSString *, NSNumber *> *MacWSClosingWindowIdentities;
+static CFTimeInterval clockTime;
+#define CACurrentMediaTime() clockTime
+
+@interface MacWSStreamWindow : NSObject
+@property MacWSStreamWindowDescriptor descriptor;
+@property (nonatomic, copy) NSString *title;
+@end
+@implementation MacWSStreamWindow
+@end
+static uint32_t presented, activated;
 
 @interface Controller : NSObject {
 @public
@@ -42,9 +61,10 @@ static void schedule(uint64_t delay, dispatch_block_t block) {
     int _streamMode, _windowID;
     uint64_t _operationRevision;
     NSObject *_openRequest;
-    BOOL bootstrap;
+    BOOL bootstrap, _bootstrapWindowReplacementPending;
     // PENDING_FIELDS
 }
+@property int32_t targetPID;
 @end
 @implementation Controller
 - (void)setControlsEnabled:(BOOL)value {}
@@ -56,6 +76,15 @@ static void schedule(uint64_t delay, dispatch_block_t block) {
 - (void)configureStreamMode:(int)mode windowID:(int)window {}
 - (void)refreshSemanticMenuWithCompletion:(id)done {}
 - (void)requestStreamWindowList { ++catalogs; }
+- (BOOL)hasForegroundFullscreenWorkspace { return YES; }
+- (void)activateMacWindow:(MacWSStreamWindow *)window {
+    assert(!activated);
+    activated = window.descriptor.windowID;
+}
+- (void)openWindowInCurrentScene:(MacWSStreamWindow *)window reason:(NSString *)reason {
+    assert(!presented);
+    presented = window.descriptor.windowID;
+}
 - (void)offerDocumentHandler:(NSDictionary *)arguments failure:(NSString *)failure { ++failures; }
 - (void)performOperation:(NSString *)op arguments:(NSDictionary *)args completion:(Reply)done {
     assert(submitted < 16);
@@ -83,6 +112,59 @@ static void runRetries(int count, uint64_t expected) {
         block();
     }
     assert(!retry);
+}
+
+static void lateDocument(Controller *host) {
+    [host runOperation:@MACWS_CONTROL_OP_OPEN_DOCUMENTS arguments:@{}];
+    replies[submitted - 1](accepted(getpid()));
+    runRetries(20, 500 * NSEC_PER_MSEC);
+    assert(deadline && host->_pendingApplicationWindowPID == getpid());
+}
+
+static MacWSStreamWindow *itemFor(pid_t owner, uint32_t window, uint32_t flags, int width) {
+    MacWSStreamWindow *item = [MacWSStreamWindow new];
+    item.descriptor = (MacWSStreamWindowDescriptor){
+        .ownerPID = owner, .windowID = window, .flags = flags,
+        .logicalWidth = width, .logicalHeight = 300,
+    };
+    return item;
+}
+
+static void publish(Controller *host, pid_t owner, uint32_t window, uint32_t flags) {
+    [host openPendingApplicationWindowFromCatalog:@[itemFor(owner, window, flags, 400)]];
+}
+
+static void windowOrder(Controller *host) {
+    uint32_t visible = MacWSStreamWindowVisible | MacWSStreamWindowOnScreen;
+    MacWSStreamWindow *blank = itemFor(getpid(), 528, visible, 900);
+    MacWSStreamWindow *file = itemFor(getpid(), 529, visible, 300);
+    MacWSStreamWindow *key = itemFor(getpid(), 529, visible | MacWSStreamWindowFocused, 300);
+    MacWSStreamWindow *panel = itemFor(getpid(), 530, visible | MacWSStreamWindowTransient, 600);
+    for (NSArray *batch in @[@[blank, file], @[file, blank]]) {
+        MacWSObservedWindowIdentities = nil;
+        [host openNewMacWindowsFromCatalog:batch];
+        assert(!activated && MacWSObservedWindowIdentities.count == 2);
+    }
+    MacWSObservedWindowIdentities = nil;
+    [host openNewMacWindowsFromCatalog:@[blank, key]];
+    assert(activated == 529);
+    activated = 0;
+    [host openNewMacWindowsFromCatalog:@[blank, key]];
+    assert(!activated);
+    MacWSObservedWindowIdentities = nil;
+    [host openNewMacWindowsFromCatalog:@[panel, file]];
+    assert(activated == 529);
+    activated = 0;
+    host->_metalView.targetPID = getpid();
+    [host openNewMacWindowsFromCatalog:@[blank, file]];
+    assert(!activated);
+    host->_metalView.targetPID = 0;
+
+    lateDocument(host);
+    [host openPendingApplicationWindowFromCatalog:@[file, blank]];
+    assert(host->_pendingApplicationCandidateWindowID == 529);
+    deadline();
+    runRetries(1, 500 * NSEC_PER_MSEC);
 }
 
 int main(void) { @autoreleasepool {
@@ -134,6 +216,67 @@ int main(void) { @autoreleasepool {
     runRetries(80, 3 * NSEC_PER_SEC);
     assert(!deadline && !host->_pendingApplicationWindowPID);
     assert(submitted == 7);
+
+    // A quiet, late document may produce only one unsolicited catalog.
+    // Explicit list requests are the only way to get an unchanged second
+    // catalog from MacWSStreamClient. No clock advance alone is evidence.
+    uint32_t visible = MacWSStreamWindowVisible;
+    lateDocument(host);
+    clockTime = 23;
+    unsigned before = catalogs;
+    publish(host, getpid() + 1, 9, visible);
+    publish(host, getpid(), 0, visible);
+    publish(host, getpid(), 9, visible | MacWSStreamWindowTransient);
+    assert(!retry && !presented);
+    publish(host, getpid(), 42, visible);
+    assert(!presented);
+    clockTime += 0.5;
+    if (retry) runRetries(1, 500 * NSEC_PER_MSEC);
+    assert(!presented);
+    if (catalogs > before) publish(host, getpid(), 42, visible);
+    printf("late-window polls=20 extra=%u presented=%u pending=%d\n",
+           catalogs - before, presented, !!host->_pendingApplicationWindowPID);
+    fflush(stdout);
+    assert(catalogs == before + 1 && presented == 42 && !host->_pendingApplicationWindowPID);
+    presented = 0;
+
+    // A changed catalog must not authorize a stale candidate. The one
+    // fresh query cannot become a new polling loop.
+    lateDocument(host);
+    publish(host, getpid(), 42, visible);
+    clockTime += 0.5;
+    runRetries(1, 500 * NSEC_PER_MSEC);
+    publish(host, getpid(), 43, visible);
+    assert(!retry && !presented);
+    deadline();
+    assert(!host->_pendingApplicationWindowPID);
+
+    // Losing the candidate before the resample retires the extra query.
+    lateDocument(host);
+    before = catalogs;
+    publish(host, getpid(), 42, visible);
+    [host openPendingApplicationWindowFromCatalog:@[]];
+    runRetries(1, 500 * NSEC_PER_MSEC);
+    assert(catalogs == before && !presented);
+    deadline();
+    windowOrder(host);
+
+    // Never issue a stale list request after expiry or a same-PID reopen.
+    lateDocument(host);
+    publish(host, getpid(), 42, visible);
+    before = catalogs;
+    deadline();
+    runRetries(1, 500 * NSEC_PER_MSEC);
+    assert(catalogs == before && !presented);
+    lateDocument(host);
+    publish(host, getpid(), 42, visible);
+    oldRetry = retry;
+    assert(oldRetry);
+    lateDocument(host);
+    before = catalogs;
+    oldRetry();
+    assert(catalogs == before && !presented);
+    deadline();
 } }
 '''
 
@@ -146,8 +289,15 @@ class DocumentGeneration(unittest.TestCase):
         methods = "\n".join(map(method, ["clearPendingApplicationWindow {",
                                          "expirePendingDocumentWindowAfterDelivery {",
                                          "schedulePendingApplicationWindowRetry {",
+                                         "openPendingApplicationWindowFromCatalog:",
                                          "runOperation:"]))
+        start = HOST.index("- (void)openNewMacWindowsFromCatalog:")
+        stop = HOST.index("if (![self isWindowDiscoveryCoordinator]) return;", start)
+        methods += "\n" + HOST[start:stop] + "}"
+        start = HOST.rindex("static NSString *MacWSWindowIdentity(")
+        identity = HOST[start:HOST.index("\n}", start) + 2]
         code = DRIVER.replace("// HOST_METHODS", methods).replace("// PENDING_FIELDS", fields)
+        code = code.replace("// WINDOW_IDENTITY", identity)
         with tempfile.TemporaryDirectory() as folder:
             replay = Path(folder) / "replay"
             subprocess.run(["clang", "-fobjc-arc", "-framework", "Foundation", "-I", ROOT / "include",
