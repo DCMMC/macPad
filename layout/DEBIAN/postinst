@@ -815,11 +815,13 @@ if [ -d "$ROOTFS/System/Library" ]; then
     # `register-settings-extensions`, then every automatic retry repeated the
     # complete LaunchServices scan.  Refuse that split package at install time
     # instead of publishing a runtime which can only fail after boot.
-    if ! /var/jb/usr/bin/grep -aFq 'register-settings-extensions' \
-            /var/jb/usr/macOS/bin/macwsworkspacectl 2>/dev/null; then
-        echo 'ERROR: packaged macwsworkspacectl lacks the all-settings startup contract.' >&2
-        exit 1
-    fi
+    for operation in register-settings-extensions verify-image-filter verify-file-icon; do
+        if ! /var/jb/usr/bin/grep -aFq "$operation" \
+                /var/jb/usr/macOS/bin/macwsworkspacectl 2>/dev/null; then
+            echo "ERROR: packaged macwsworkspacectl lacks $operation." >&2
+            exit 1
+        fi
+    done
     install_chroot_runtime "$LIBMACHOOK" \
         "$ROOTFS/usr/local/lib/libmachook.dylib" || exit 1
     install_chroot_runtime "$LIBMACHOOK_ARM64" \

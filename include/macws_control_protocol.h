@@ -48,6 +48,8 @@
 #define MACWS_CONTROL_KEY_PROVIDER_DESTINATION_PATH "provider_destination_path"
 #define MACWS_CONTROL_KEY_WEB_URL "web_url"
 #define MACWS_CONTROL_KEY_CHECK_MODE "check_mode"
+// Optional boolean. Only callers that request it can receive an image row.
+#define MACWS_CONTROL_KEY_CHECK_IMAGE "check_image"
 
 #define MACWS_CONTROL_OP_STATUS "status"
 #define MACWS_CONTROL_OP_START "start"

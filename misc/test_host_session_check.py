@@ -41,7 +41,8 @@ static unsigned checks;
 - (void)fetchStatus:(MacWSControlCompletion)done { assert(!status); status = done; }
 - (void)performOperation:(NSString *)operation arguments:(NSDictionary *)args
               completion:(MacWSControlCompletion)done {
-    assert([operation isEqual:@MACWS_CONTROL_OP_CHECK_SESSION] && args.count == 1);
+    assert([operation isEqual:@MACWS_CONTROL_OP_CHECK_SESSION] && args.count == 2);
+    assert([args[@MACWS_CONTROL_KEY_CHECK_IMAGE] isEqual:@YES]);
     mode = args[@MACWS_CONTROL_KEY_CHECK_MODE];
     ++checks;
     answer = done;
@@ -107,8 +108,21 @@ int main(void) { @autoreleasepool {
     respond(&answer, @{@"ok":@YES, @"message":@"login=timeout\nlocal=terminated\nnetwork=pass\nweb=fail"});
     assert([summary(YES) isEqual:@"User session · Timed out\nLocal page · Web process exited\nHTTPS · Passed\nWeb page · Failed"]);
 
+    begin(NO);
+    respond(&status, ready);
+    respond(&answer, @{@"ok":@YES, @"message":@"login=pass\nlocal=fail\nimage=pass"});
+    assert([summary(NO) isEqual:@"用户会话 · 通过\n本地网页 · 未通过\n图像模糊 · 通过"]);
+    assert([summary(YES) hasSuffix:@"Image blur · Passed"]);
+    begin(YES);
+    respond(&status, ready);
+    respond(&answer, @{@"ok":@YES, @"message":@"login=pass\nlocal=terminated\nnetwork=timeout\nweb=pass\nimage=unavailable"});
+    assert([summary(YES) hasSuffix:@"HTTPS · Timed out\nWeb page · Passed\nImage blur · Unavailable"]);
+    assert([summary(NO) hasSuffix:@"在线网页 · 通过\n图像模糊 · 无法检查"]);
+
     for (NSString *message in @[@"login=pass", @"login=pass\nlogin=pass", @"local=pass\nlogin=pass",
                                @"login=pass\nlocal=pass\n", @"login=terminated\nlocal=fail",
+                               @"login=pass\nlocal=pass\nimage=terminated", @"login=unavailable\nlocal=pass",
+                               @"login=pass\nlocal=pass\nweb=pass", @"login=pass\nlocal=pass\nimage=pass\nimage=pass",
                                @"login=fail\nlocal=private", @"login=pass\nlocal=pass\nnetwork=pass\nweb=pass"]) {
         begin(NO);
         respond(&status, ready);
@@ -150,6 +164,8 @@ class HostSessionCheck(unittest.TestCase):
         action = host.split('- (void)checkSessionAction {')[1].split('\n}')[0]
         self.assertEqual(host.count('[MacWSSessionCheck startWithClient:'), 1)
         self.assertEqual(action.count('https://example.com/'), 2)
+        self.assertIn('图像模糊', action)
+        self.assertIn('blurred image', action)
         self.assertEqual(action.count('start(NO);'), 1)
         self.assertEqual(action.count('start(YES);'), 1)
         self.assertIn('UIAlertActionStyleCancel handler:nil', action)

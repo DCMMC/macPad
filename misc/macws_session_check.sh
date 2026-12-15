@@ -42,7 +42,7 @@ probe() {
     env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/Users/mobile USER=mobile LOGNAME=mobile \
         TMPDIR=/var/folders/zz/macws_uid501/T/ MACWS_APP_MOUNT_COMPAT=1 \
         MACWS_SYNTHETIC_MOBILE_USER=1 "$host_timeout" -k 2 15 \
-        "$bin/launchdchrootexec" 501 501 "$root" /usr/local/bin/macwsworkspacectl "$1" ||
+        "$bin/launchdchrootexec" 501 501 "$root" /usr/local/bin/macwsworkspacectl "$@" ||
         status=$?
     printf 'session-check probe=%s result=%s\n' "$1" "$status"
     if [ "$status" != 0 ]; then failed=1; fi
@@ -55,4 +55,5 @@ if [ "$online" = yes ]; then
     probe verify-network
     probe verify-web-network
 fi
+probe verify-image-filter 16
 exit "$failed"

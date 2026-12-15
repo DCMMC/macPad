@@ -69,6 +69,13 @@ class MetalBootStamp(unittest.TestCase):
         self.create(Path(self.values["OFFICE_PROVISIONER"]), b"updated helper")
         self.assertNotEqual(installed, self.stamp())
 
+    def test_changing_the_consumer_check_invalidates_the_stamp(self):
+        first = self.stamp()
+        reader = self.base / "jb/bin/metal2metal_reader.py"
+        self.assertTrue(reader.exists())
+        self.create(reader, b"updated consumer")
+        self.assertNotEqual(first, self.stamp())
+
     def test_output_manifest_replacement_and_removal_invalidate(self):
         first = self.stamp()
         output = Path(self.values["ROOTFS"]) / "usr/local/share/macws/metal2metal/office/hash/output.metallib"
@@ -141,6 +148,56 @@ class MetalOutputIdentity(unittest.TestCase):
 
     def test_unpinned_route_accepts_manifest_verified_output(self):
         self.assertTrue(self.allowed(""))
+
+    def test_rejected_output_is_rebuilt_and_a_failed_rebuild_preserves_old_pair(self):
+        folder = self.output.parent
+        source = folder / "source"
+        source.write_bytes(b"ventura")
+        manifest = folder / "manifest"
+        manifest.write_bytes(b"old")
+        script = SCRIPT.read_text()
+        route = script[script.index("provision_route() {"):].split("\nprovision_route ", 1)[0]
+        fake = folder / "translate.py"
+        fake.write_text("""import os, pathlib, sys
+op, *args = sys.argv[1:]
+if op == "verify-runtime-manifest":
+    assert "--device-reader" in args
+    assert args[args.index("--runtime-source-path")+1] == "/in"
+    assert args[args.index("--runtime-output-path")+1] == "/out"
+    output = pathlib.Path(args[args.index("--output")+1])
+    sys.exit(0 if output.read_bytes() == b"fresh" and not os.environ.get("FAIL") else 1)
+assert op == "translate"
+assert args[args.index("--llvm-as")+1] == "native-as"
+pathlib.Path(args[1]).write_bytes(b"fresh")
+pathlib.Path(args[args.index("--runtime-manifest")+1]).write_bytes(b"new")
+""")
+        command = self.functions + "\n" + route + """
+METAL2METAL=$1
+ROUTE_DIR=$2
+provision_route test "$3" "$4" "$5" "$6" /in /out "$7" 1 native-dis native-as
+"""
+        args = ["/bin/bash", "-c", command, "bash", fake, folder, source,
+                hashlib.sha256(source.read_bytes()).hexdigest(), self.output, manifest,
+                hashlib.sha256(b"fresh").hexdigest() + " " +
+                hashlib.sha256(self.output.read_bytes()).hexdigest()]
+        failed = subprocess.run(args, env=dict(os.environ, FAIL="1"), capture_output=True, timeout=10)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(self.output.read_bytes(), b"stable translator output")
+        self.assertEqual(manifest.read_bytes(), b"old")
+        self.assertFalse(list(folder.glob("*.new.*")))
+        subprocess.run(args, check=True, capture_output=True, timeout=10)
+        self.assertEqual(self.output.read_bytes(), b"fresh")
+        self.assertEqual(manifest.read_bytes(), b"new")
+        inode = self.output.stat().st_ino
+        subprocess.run(args, check=True, capture_output=True, timeout=10)
+        self.assertEqual(self.output.stat().st_ino, inode)
+
+    def test_deep_install_uses_the_same_device_reader_as_preflight(self):
+        deep = SCRIPT.with_name("postinst.sh").read_text()
+        self.assertIn("bash /var/jb/usr/macOS/bin/ensure_metal2metal_compat.sh", deep)
+        self.assertNotIn("MPSIMAGE_COMPAT_TMP", deep)
+        self.assertIn("342738608c912eab663879868288299e38147ea64d45b74f57bc0dd12761b2de", SCRIPT.read_text())
+        self.assertIn("84973060c51620471389178f7f00d6bde68f3fdf1609cda48072db46f7663916", SCRIPT.read_text())
 
     def test_validated_ios_native_llvm_outputs_remain_pinned(self):
         source = SCRIPT.read_text()

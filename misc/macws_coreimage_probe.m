@@ -1,5 +1,7 @@
-// Isolated 16x16 native-Metal CoreImage producer witness. No application UI,
+// Isolated native-Metal CoreImage producer witness. No application UI,
 // injection, service restart, software fallback or validation bypass.
+// --blur [2|8|16] checks one radius or the full set in a bounded Metal context.
+// CI_PRINT_TREE=4 shows the actual processor and pixel format Core Image chose.
 // The optional --fresh-dag changes lexer whitespace only in this probe's
 // own request, avoiding an existing compiler-cache entry for this experiment.
 #import <Foundation/Foundation.h>
@@ -7,7 +9,9 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -30,14 +34,28 @@ static id ObserveDAG(id device, SEL command, NSString *dag, NSArray *functions,
     return result;
 }
 
+#import "../macwsworkspacectl/MacWSImageCheck.h"
+
 int main(int argc, const char **argv) {
     BOOL validateReply = argc == 3 && !strcmp(argv[1], "--compiled-reply") && argv[2][0] == '/';
     BOOL gamma = argc == 2 && !strcmp(argv[1], "--gamma");
     BOOL coreUI = argc == 2 && !strcmp(argv[1], "--coreui");
-    if (!validateReply && !gamma && !coreUI && argc != 1 && (argc != 2 || strcmp(argv[1], "--fresh-dag"))) return 64;
-    alarm(15);
+    BOOL blur = (argc == 2 || argc == 3) && !strcmp(argv[1], "--blur");
     FreshDAG = argc == 2 && !strcmp(argv[1], "--fresh-dag");
+    if (argc != 1 && !validateReply && !gamma && !coreUI && !blur && !FreshDAG) return 64;
+    alarm(15);
     @autoreleasepool {
+        NSArray<NSNumber *> *radii = nil;
+        if (blur) {
+            radii = @[@2, @8, @16];
+            if (argc == 3) {
+                NSNumber *selected = nil;
+                for (NSNumber *radius in radii)
+                    if (!strcmp(argv[2], radius.stringValue.UTF8String)) selected = radius;
+                if (!selected) return 64;
+                radii = @[selected];
+            }
+        }
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         if (!device) return 2;
         fprintf(stderr, "CI-PROBE device=%s class=%s\n", device.name.UTF8String,
@@ -72,6 +90,13 @@ int main(int argc, const char **argv) {
             kCIContextCacheIntermediates:@NO, kCIContextName:@"MacWS bounded CI probe"
         }];
         if (!context) return 3;
+        if (blur) {
+            for (NSNumber *radius in radii) {
+                int status = MacWSCheckBlurPixels(context, radius.unsignedIntValue);
+                if (status) return status;
+            }
+            return 0;
+        }
         uint8_t source[16 * 16 * 4], output[sizeof(source)];
         for (unsigned y = 0; y < 16; ++y) {
             for (unsigned x = 0; x < 16; ++x) {

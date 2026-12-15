@@ -6054,8 +6054,8 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     UIAlertController *options = [UIAlertController alertControllerWithTitle:
         MacWSLocalized(@"macOS 兼容性自检", @"macOS Compatibility Check")
         message:MacWSLocalized(
-            @"本地检查会验证用户会话与本地网页。包含联网检查还会访问 https://example.com/，验证 HTTPS 连接和网页显示。检查可能需要一分钟。",
-            @"The local check tests the user session and a local page. The network option also visits https://example.com/ to test HTTPS and page rendering. Allow up to a minute.")
+            @"本地检查会验证用户会话、本地网页和图像模糊后的像素。联网检查还会访问 https://example.com/，验证 HTTPS 连接和网页显示。最多需要 90 秒。",
+            @"The local check tests the user session, a local page and the pixels in a blurred image. The network option also visits https://example.com/ to test HTTPS and page rendering. Allow up to 90 seconds.")
         preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
     uint64_t operation = _operationRevision;

@@ -1888,6 +1888,18 @@ ensure_locationd_dirhelper_tree() {
         "$location_root/C" "$location_root/T" || return 1
 }
 
+# A restored snapshot can change a shader independently of the executables.
+# Use the same boot-scoped input and output checks for startup and repair.
+ensure_desktop_metal_routes() {
+    if [ ! -f "$METAL2METAL_COMPAT_PROVISIONER" ] ||
+       ! bash "$METAL2METAL_COMPAT_PROVISIONER" \
+            > "$LOGDIR/quartzcore-compat.log" 2>&1; then
+        log "ERROR: native Metal runtime verification failed."
+        tail -n 20 "$LOGDIR/quartzcore-compat.log" 2>/dev/null || true
+        return 1
+    fi
+}
+
 # Self-heal both post-reboot failure classes before starting WindowServer.
 # One postinst pass restores the base chroot plus every persistent executable
 # signature in VS Code's nested frameworks; both witnesses must pass afterward.
@@ -1915,17 +1927,7 @@ ensure_chroot_works() {
         tail -n 10 "$LOGDIR/mountdevfs.log" 2>/dev/null || true
         return 1
     fi
-    # A restored/rootfs snapshot can regress only the data-only shader artifact
-    # while every executable trust sentinel remains valid. Hash-check the
-    # focused provisioner on every cold start; its matching path is one 1-MiB
-    # read and performs no compiler or signing work.
-    if [ ! -f "$METAL2METAL_COMPAT_PROVISIONER" ] ||
-       ! bash "$METAL2METAL_COMPAT_PROVISIONER" \
-            > "$LOGDIR/quartzcore-compat.log" 2>&1; then
-        log "ERROR: exact QuartzCore native-AGX compatibility library is unavailable."
-        tail -n 20 "$LOGDIR/quartzcore-compat.log" 2>/dev/null || true
-        return 1
-    fi
+    ensure_desktop_metal_routes || return 1
     chroot_works && chroot_ok=1
     vscode_bundle_trusted && vscode_ok=1
     macos_cfprefsd_trusted && cfprefs_ok=1
@@ -4179,6 +4181,36 @@ wait_for_fresh_final_composite() {
     return 1
 }
 
+# Explicit repair only. Run the consumer as the desktop user, bound its
+# lifetime even when IconServices blocks, and never escalate a probe error
+# (including status 2 for missing Metal) into a display-session rebuild.
+probe_desktop_graphics() {
+    local status=0
+    if [ -e "$ROOTFS/private/tmp/macws_workspace_sleeping" ] ||
+       ! thermal_snapshot || [ "$THERMAL_STATE" != nominal ]; then
+        log "Desktop graphics check requires an awake workspace and nominal temperature."
+        return 1
+    fi
+    env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/Users/mobile USER=mobile LOGNAME=mobile \
+        TMPDIR=/var/folders/zz/macws_uid501/T/ MACWS_APP_MOUNT_COMPAT=1 \
+        MACWS_SYNTHETIC_MOBILE_USER=1 /var/jb/usr/bin/timeout -k 2 15 \
+        "$CHROOTEXEC" 501 501 "$ROOTFS" "$WORKSPACECTL_BIN" "$@" || status=$?
+    if [ "$status" -ne 0 ]; then
+        log "ERROR: desktop graphics check $1 failed (status=$status)."
+        return 1
+    fi
+}
+
+verify_desktop_file_icon() {
+    local before="" after=""
+    before=$(launchd_job_pid "$ICONSERVICESAGENT_LABEL") || return 1
+    case "$before" in ''|0|1|*[!0-9]*) return 1 ;; esac
+    probe_desktop_graphics verify-file-icon || return 1
+    after=$(launchd_job_pid "$ICONSERVICESAGENT_LABEL") || return 1
+    [ "$before" = "$after" ] && kill -0 "$after" 2>/dev/null || return 1
+    log "macOS document icon rendered with a live IconServices agent (pid=$after)."
+}
+
 repair_desktop() {
     local original_ws="" final_ws=""
     local composite_marker="$LOGDIR/macws-desktop-repair-composite.$$"
@@ -4249,6 +4281,10 @@ repair_desktop() {
         log "ERROR: SharedFileList repair failed. Existing services were preserved."
         return 1
     }
+    # A registered launch job can be in a crash loop. Check the upstream
+    # image processor before retiring any desktop agents.
+    ensure_desktop_metal_routes || return 1
+    probe_desktop_graphics verify-image-filter 16 || return 1
     ensure_desktop_job "$PBOARD_PLIST" "$PBOARD_LABEL" \
         "macOS pasteboard service" || return 1
     publish_desktop_operation_services || return 1
@@ -4336,6 +4372,10 @@ repair_desktop() {
             log "ERROR: IconServices/Quick Look/named-data did not survive its readiness window."
             return 1
         }
+    verify_desktop_file_icon || {
+        log "ERROR: document icon pixels or IconServices generation could not be confirmed."
+        return 1
+    }
     log "TIMING desktop-repair detail=iconservices-nameddata-survival seconds=$((SECONDS - icon_stage_started))"
     log "TIMING desktop-repair stage=icons-nameddata seconds=$((SECONDS - stage_started)) total=$((SECONDS - repair_started))"
     stage_started=$SECONDS

@@ -26,6 +26,20 @@ P_INPUTD=input
 P_DISPLAYD=display
 P_FINDER=finder
 CHROOTEXEC=client
+WORKSPACECTL_BIN=/usr/local/bin/macwsworkspacectl
+THERMAL_STATE=nominal
+thermal_snapshot() { [ "$mode" != thermal ]; }
+ensure_desktop_metal_routes() { [ "$mode" != routes-failed ]; }
+env() {
+    printf 'graphics %s\n' "$*" >>events
+    case "$mode:$*" in
+        image-failed:*verify-image-filter*) return 2 ;;
+        icon-timeout:*verify-file-icon) return 124 ;;
+        icon-changed:*verify-file-icon) icon=36 ;;
+    esac
+    return 0
+}
+icon=35
 mode=$1
 disk=31
 list=32
@@ -48,7 +62,7 @@ tail() { :; }
 kill() {
     if [ "$1" != -0 ]; then echo "forbidden signal $*" >>events; return 1; fi
     case "$2" in
-        30|31) return 0 ;;
+        30|31|35) return 0 ;;
         32) [ "$mode" != dead ] ;;
         *) builtin kill -0 "$2" ;;
     esac
@@ -65,6 +79,7 @@ launchctl() {
             if [ "$#" = 2 ]; then
                 case "$2" in
                     "$SHAREDFILELISTD_LABEL") pid=$list ;;
+                    "$ICONSERVICESAGENT_LABEL") pid=$icon ;;
                     "$MACOS_DISKARBITRATIOND_LABEL") pid=$disk ;;
                     *) echo "forbidden list $*" >>events; return 1 ;;
                 esac
@@ -122,7 +137,8 @@ wait_for_fresh_final_composite() { [ "$mode" != no-composite ]; }
 """
 REPAIR = function("repair_desktop")
 NAMES = ("launchd_job_pid", "wait_for_desktop_job_pid", "probe_sharedfilelistd",
-         "ensure_desktop_file_job", "repair_sharedfilelistd")
+         "ensure_desktop_file_job", "repair_sharedfilelistd",
+         "probe_desktop_graphics", "verify_desktop_file_icon")
 SETUP = "".join(function(name) for name in NAMES)
 VARIABLES = set(re.findall(r'\$([A-Z_]+_(?:PLIST|LABEL))', REPAIR + SETUP))
 SETUP += "".join(f"{var}={var}\n" for var in sorted(VARIABLES))
@@ -152,7 +168,16 @@ class SharedFileListRepair(unittest.TestCase):
         ):
             with self.subTest(mode=mode):
                 events = self.replay(mode, 0)
-                self.assertEqual(events[:events.index("retirement")], operations + [
+                graphics = [row for row in events if row.startswith("graphics ")]
+                self.assertEqual(len(graphics), 2)
+                for event, suffix in zip(graphics, ("verify-image-filter 16", "verify-file-icon")):
+                    self.assertIn("-i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/Users/mobile", event)
+                    self.assertTrue(event.endswith("/var/jb/usr/bin/timeout -k 2 15 client "
+                        "501 501 ./rootfs /usr/local/bin/macwsworkspacectl " + suffix), event)
+                self.assertLess(events.index(graphics[0]), events.index("retirement"))
+                self.assertLess(events.index("loading"), events.index(graphics[1]))
+                self.assertLess(events.index(graphics[1]), events.index("reload"))
+                self.assertEqual(events[:events.index(graphics[0])], operations + [
                     "probe 0 0 ./rootfs /usr/local/bin/macwsworkspacectl shared-file-list-ready"])
 
     def test_unconfirmed_state_prevents_agent_restarts_and_rebuild(self):
@@ -170,6 +195,16 @@ class SharedFileListRepair(unittest.TestCase):
                     self.assertEqual(events, ["start SHAREDFILELISTD_LABEL"])
                 else:
                     self.assertEqual(events, [])
+
+    def test_unhealthy_graphics_never_request_a_session_rebuild(self):
+        for mode in ("thermal", "routes-failed", "image-failed", "icon-timeout", "icon-changed"):
+            with self.subTest(mode=mode):
+                events = self.replay(mode, 1)
+                if mode in ("thermal", "routes-failed"):
+                    self.assertFalse(any(row.startswith("graphics ") for row in events))
+                if not mode.startswith("icon-"):
+                    self.assertNotIn("retirement", events)
+                self.assertNotIn("reload", events)
 
     def test_only_later_composite_failure_requests_session_rebuild(self):
         self.assertIn("reload", self.replay("no-composite", 2))

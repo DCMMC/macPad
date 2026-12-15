@@ -186,7 +186,7 @@ def cache_valid(root: Path, digest: str, route: Path, args: argparse.Namespace) 
         if hashlib.sha256(read_regular(source, MAX_ARTIFACT)).hexdigest() != digest:
             return False
         read_regular(output, MAX_ARTIFACT)
-        run_tool(args, ["verify-runtime-manifest", str(route), "--source", str(source), "--output", str(output)])
+        run_tool(args, ["verify-runtime-manifest", str(route), "--source", str(source), "--output", str(output), "--device-reader"])
         return True
     except (FileNotFoundError, ValueError, plistlib.InvalidFileException, subprocess.CalledProcessError):
         return False
@@ -249,7 +249,7 @@ def provision(root: Path, digest: str, source_data: bytes, args: argparse.Namesp
             raise ProvisionError("converter manifest has unexpected runtime identities")
         details["requires_source_identity"] = True
         manifest.write_bytes(plistlib.dumps(details))
-        run_tool(args, ["verify-runtime-manifest", str(manifest), "--source", str(source), "--output", str(output)])
+        run_tool(args, ["verify-runtime-manifest", str(manifest), "--source", str(source), "--output", str(output), "--device-reader"])
         for path in (source, output, manifest):
             path.chmod(0o644)
             sync_file(path)

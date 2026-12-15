@@ -67,6 +67,7 @@ after-stage::
 		misc/ensure_office_metal2metal.py \
 		misc/metal2metal_manifest.py \
 		misc/metal2metal_profiles.py \
+		misc/metal2metal_reader.py \
 		misc/repack_metallib_macabi.py \
 		$(THEOS_STAGING_DIR)/usr/macOS/bin/
 	@install -m 0644 misc/install_stray_exact_metallib.py \

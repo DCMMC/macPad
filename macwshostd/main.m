@@ -5268,13 +5268,16 @@ static void ServeHostGPURecoveryRequest(xpc_object_t request) {
 static void ServeSessionCheck(xpc_object_t request) {
     MacWSProcessGeneration owner = MacWSReadProcessGeneration(ControlRequestPeerPID(request));
     xpc_object_t mode = xpc_dictionary_get_value(request, MACWS_CONTROL_KEY_CHECK_MODE);
+    xpc_object_t image = xpc_dictionary_get_value(request, MACWS_CONTROL_KEY_CHECK_IMAGE);
     if (owner.uid != 501 || !CheckLaunchIdentity(owner, @(kMacWSHostExecutable), NULL) ||
+        (image && xpc_get_type(image) != XPC_TYPE_BOOL) ||
         !mode || xpc_get_type(mode) != XPC_TYPE_STRING) {
         ReplyResult(request, NO, @"invalid", nil);
         return;
     }
     const char *choice = xpc_string_get_string_ptr(mode);
     BOOL online = choice && strcmp(choice, "network") == 0;
+    BOOL checkImage = image && xpc_bool_get_value(image);
     if (!choice || strlen(choice) != xpc_string_get_length(mode) ||
             (!online && strcmp(choice, "local"))) {
         ReplyResult(request, NO, @"invalid", nil);
@@ -5290,7 +5293,7 @@ static void ServeSessionCheck(xpc_object_t request) {
         @autoreleasepool {
             __block MacWSProcessGeneration server = {0};
             BOOL complete = NO;
-            NSString *summary = MacWSRunSessionChecks(online, ^NSString *{
+            NSString *summary = MacWSRunSessionChecks(online, checkImage, ^NSString *{
                 if (!CheckLaunchIdentity(owner, @(kMacWSHostExecutable), NULL)) return @"unavailable";
                 if (atomic_load(&gWorkspaceSleeping) || !access(kWorkspaceSleepState, F_OK))
                     return @"sleeping";
@@ -5314,8 +5317,8 @@ static void ServeSessionCheck(xpc_object_t request) {
                 if (!server.pid) return @"unavailable";
                 nextStart = now + 30;
                 return nil;
-            }, ^int(const char *operation) {
-                return RunUserWorkspaceTask(operation, nil, nil);
+            }, ^int(const char *operation, NSString *argument) {
+                return RunUserWorkspaceTask(operation, argument, nil);
             }, &complete);
             atomic_store(&running, false);
             ReplyResult(request, complete, summary, nil);

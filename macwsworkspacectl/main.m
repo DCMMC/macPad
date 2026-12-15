@@ -19,6 +19,8 @@
 #import "MacWSAddressSpace.h"
 #import "MacWSNetworkCheck.h"
 #import "MacWSWebContent.h"
+#import "MacWSImageCheck.h"
+#import "MacWSApplicationCheck.h"
 #import "../include/macws_settings_paths.h"
 
 extern char **environ;
@@ -1109,6 +1111,36 @@ static int InspectUIKitMac(void) {
     return 0;
 }
 
+// Request the same NSWorkspace representation used for document windows.
+// Use a fixed system document and render in memory. A valid catalog entry
+// or a non-nil NSImage can still produce completely empty pixels.
+static int VerifyFileIcon(void) {
+    NSString *path = @"/System/Library/CoreServices/SystemVersion.plist";
+    if (![NSFileManager.defaultManager fileExistsAtPath:path]) return 66;
+    NSImage *icon = [NSWorkspace.sharedWorkspace iconForFile:path];
+    CGImageRef image = [icon CGImageForProposedRect:NULL context:nil hints:nil];
+    if (!image || !CGImageGetWidth(image) || !CGImageGetHeight(image)) return 1;
+
+    enum { side = 64 };
+    uint8_t pixels[side * side][4] = {0};
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    if (!space) return 1;
+    CGContextRef context = CGBitmapContextCreate(pixels, side, side, 8, side * 4,
+        space, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (!context) return 1;
+    CGContextDrawImage(context, CGRectMake(0, 0, side, side), image);
+    CGContextRelease(context);
+    unsigned visible = 0, different = 0;
+    for (unsigned i = 0; i < side * side; ++i) {
+        visible += pixels[i][3] != 0;
+        different += memcmp(pixels[i], pixels[0], 4) != 0;
+    }
+    fprintf(stdout, "file-icon-check visible=%u different=%u total=%u\n",
+            visible, different, side * side);
+    return visible && different ? 0 : 1;
+}
+
 static int WriteFileIcon(const char *pathBytes, const char *outputBytes) {
     NSString *path = [NSString stringWithUTF8String:pathBytes ?: ""];
     NSString *output = [NSString stringWithUTF8String:outputBytes ?: ""];
@@ -1239,6 +1271,12 @@ int main(int argc, const char *argv[]) {
             strcmp(argv[1], "configure-airplay-power") == 0) {
             return ConfigureAirPlayPowerDefaults();
         }
+        if (argc == 2 && !strcmp(argv[1], "verify-file-icon"))
+            return VerifyFileIcon();
+        if (argc == 3 && !strcmp(argv[1], "verify-image-filter"))
+            return MacWSVerifyImageFilter(argv[2]);
+        if (argc == 3 && !strcmp(argv[1], "verify-open-application"))
+            return MacWSVerifyOpenApplication(argv[2]);
         if (argc == 2 && !strcmp(argv[1], "verify-network"))
             return MacWSVerifyNetwork();
         if (argc == 2 && (!strcmp(argv[1], "verify-web-content") ||
@@ -1330,6 +1368,7 @@ int main(int argc, const char *argv[]) {
                 "ensure-navigation-spaces | create-space | "
                 "repair-launchservices-catalog | "
                 "register-settings-extensions | "
+                "verify-file-icon | verify-image-filter 2|8|16 | "
                 "verify-network | verify-web-content | verify-web-network | "
                 "inspect-address-space | verify-user-session | verify-user-application PATH | register-user-application PATH | "
                 "verify-launchservices-catalog | "
@@ -1338,6 +1377,7 @@ int main(int argc, const char *argv[]) {
                 "bookmark-path-inspect | "
                 "configure-airplay-power | "
                 "open-application /absolute/App.app | "
+                "verify-open-application /absolute/App.app | "
                 "session-status | activate-process PID | list-windows PID | "
                 "reopen-process PID | inspect-appkit-reopen | "
                 "inspect-uikitmac | file-icon PATH OUTPUT.png | "

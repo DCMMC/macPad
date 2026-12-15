@@ -27,6 +27,7 @@ PACKAGE_PATHS = (
     'var/jb/Library/MobileSubstrate/DynamicLibraries/MacWSCatalystLaunch.dylib',
     'var/jb/usr/macOS/bin/macwshostd',
     'var/jb/usr/macOS/bin/macws_control_probe',
+    'var/jb/usr/macOS/bin/macwsworkspacectl',
     'var/jb/usr/macOS/bin/macwsaudiooutd',
     'var/jb/usr/macOS/bin/macos_gui.sh',
     'var/jb/usr/macOS/bin/macws_dense_grid.sh',
@@ -61,6 +62,8 @@ SOURCE_PAYLOADS = {
         'layout/usr/macOS/bin/macws_refresh_managed_job.py',
     'var/jb/usr/macOS/bin/ensure_settings_extensions_runtime.sh':
         'layout/usr/macOS/bin/ensure_settings_extensions_runtime.sh',
+    'var/jb/usr/macOS/bin/ensure_quartzcore_compat.sh':
+        'layout/usr/macOS/bin/ensure_quartzcore_compat.sh',
     'var/jb/usr/macOS/bin/ensure_metal2metal_compat.sh':
         'layout/usr/macOS/bin/ensure_metal2metal_compat.sh',
     'var/jb/usr/macOS/bin/ensure_office_metal2metal.py':
@@ -68,6 +71,7 @@ SOURCE_PAYLOADS = {
     'var/jb/usr/macOS/bin/metal2metal.py': 'misc/metal2metal.py',
     'var/jb/usr/macOS/bin/metal2metal_manifest.py': 'misc/metal2metal_manifest.py',
     'var/jb/usr/macOS/bin/metal2metal_profiles.py': 'misc/metal2metal_profiles.py',
+    'var/jb/usr/macOS/bin/metal2metal_reader.py': 'misc/metal2metal_reader.py',
     'var/jb/usr/macOS/bin/repack_metallib_macabi.py': 'misc/repack_metallib_macabi.py',
     'var/jb/usr/macOS/gui-launchd/com.macwsguide.coreaudiod.plist':
         'misc/com.macwsguide.coreaudiod.plist',

@@ -26,8 +26,8 @@ Usage: bash misc/device_pipeline.sh [options]
 
   --sync-only                  Sync source and prove no content drift (default)
   --verify-only                Do not copy; fail if local/device source differs
-  --component NAME             runtime | display | input | input-only | workspace | catalog | host | hostd | hostd-only | apps | app-tools | compiler | libmachook | hooks-only | metal | full
-  input-only, catalog, hostd-only, apps, app-tools and hooks-only verify just the artifacts they install.
+  --component NAME             runtime | display | input | input-only | workspace | catalog | host | hostd | hostd-only | apps | app-tools | shaders | compiler | libmachook | hooks-only | metal | full
+  input-only, catalog, hostd-only, apps, app-tools, shaders and hooks-only verify just the artifacts they install.
   Use input or workspace for the additional runtime script comparison.
   --no-sync                    Build current device tree without synchronizing
   --restart-workspace          Rebuild the live GUI session after deployment and verify it
@@ -71,7 +71,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$COMPONENT" in
-    sync|verify|runtime|display|input|input-only|workspace|catalog|host|hostd|hostd-only|apps|app-tools|compiler|libmachook|hooks-only|metal|full) ;;
+    sync|verify|runtime|display|input|input-only|workspace|catalog|host|hostd|hostd-only|apps|app-tools|shaders|compiler|libmachook|hooks-only|metal|full) ;;
     *) echo "Unsupported component: $COMPONENT" >&2; exit 2 ;;
 esac
 
@@ -158,9 +158,15 @@ sync_source() {
         "${RSYNC_EXCLUDES[@]}" "$PROJECT_DIR/" "$DEVICE:$REMOTE_PROJECT/"
     verify_source_sync
 
-    local head dirty
-    head=$(git -C "$PROJECT_DIR" rev-parse HEAD 2>/dev/null || printf unknown)
-    dirty=$(git -C "$PROJECT_DIR" status --porcelain=v1 2>/dev/null | wc -l | tr -d ' ')
+    # An archive can sit inside an unrelated checkout. Only use the
+    # project's own .git directory or worktree file, never walk upwards.
+    local head=unknown dirty=unknown
+    if [ -e "$PROJECT_DIR/.git" ]; then
+        local repo=(git -C "$PROJECT_DIR" --git-dir=.git --work-tree=.)
+        # A new checkout can lack a commit. Its index must still be readable.
+        head=$("${repo[@]}" rev-parse --verify --quiet HEAD) || head=unknown
+        dirty=$("${repo[@]}" status --porcelain=v1 | wc -l | tr -d ' ')
+    fi
     device_ssh "printf '%s\\n' 'schema=1' 'local_head=$head' 'dirty_paths=$dirty' > '$REMOTE_PROJECT/.macws-source-sync'"
     echo "==> Source identity recorded: head=$head dirty_paths=$dirty"
 }
@@ -290,7 +296,9 @@ THEOS="\$THEOS" THEOS_PROJECT_DIR="\$PROJECT" THEOS_BUILD_DIR="\$PROJECT" \
     THEOS_PACKAGE_SCHEME=rootless GO_EASY_ON_ME=1
 BUILT=.theos/obj/macosx/macwsworkspacectl
 [ -n "\$BUILT" ] && [ -x "\$BUILT" ]
-grep -Fqa 'register-settings-extensions' "\$BUILT"
+for operation in register-settings-extensions verify-image-filter verify-file-icon; do
+    grep -Fqa "\$operation" "\$BUILT"
+done
 sudo install -o root -g wheel -m 0755 "\$BUILT" \
     /var/jb/usr/macOS/bin/macwsworkspacectl
 sudo install -o root -g wheel -m 0755 "\$BUILT" \
@@ -486,9 +494,6 @@ grep -Fqa 'metal-retarget source=' "\$PROBE"
 grep -Fqa 'steam-sem-timed-wait protocol=' "\$PROBE"
 if [ '$COMPONENT' != apps ] && [ '$COMPONENT' != hostd-only ]; then
 sudo install -o root -g wheel -m 0644 \
-    "\$PROJECT/misc/repack_metallib_macabi.py" \
-    /var/jb/usr/macOS/bin/repack_metallib_macabi.py
-sudo install -o root -g wheel -m 0644 \
     "\$PROJECT/misc/install_stray_exact_metallib.py" \
     /var/jb/usr/macOS/bin/install_stray_exact_metallib.py
 sudo install -o root -g wheel -m 0644 \
@@ -572,7 +577,42 @@ fi
 REMOTE
 }
 
+deploy_shader_tools() {
+    echo "==> Verifying device Metal libraries and their compiler inputs"
+    run_privileged_device_script <<REMOTE
+set -euo pipefail
+cd '$REMOTE_PROJECT'
+dest=/var/jb/usr/macOS/bin
+for name in metal2metal_reader.py metal2metal_profiles.py metal2metal_manifest.py \
+            repack_metallib_macabi.py metal2metal.py ensure_office_metal2metal.py; do
+    if ! cmp -s "misc/\$name" "\$dest/\$name"; then
+        sudo install -o root -g wheel -m 0644 "misc/\$name" "\$dest/\$name"
+        cmp -s "misc/\$name" "\$dest/\$name"
+    fi
+done
+for name in ensure_quartzcore_compat.sh ensure_metal2metal_compat.sh; do
+    from="layout/usr/macOS/bin/\$name"
+    if ! cmp -s "\$from" "\$dest/\$name"; then
+        sudo install -o root -g wheel -m 0755 "\$from" "\$dest/\$name"
+        cmp -s "\$from" "\$dest/\$name"
+    fi
+done
+sudo bash "\$dest/ensure_metal2metal_compat.sh"
+REMOTE
+}
+
 deploy_runtime_assets() {
+    # A partial scripts-only upgrade must not break an existing repair path.
+    device_ssh "set -e; \
+        ctl=/var/jb/usr/macOS/bin/macwsworkspacectl; \
+        for operation in register-settings-extensions verify-image-filter verify-file-icon; do \
+            grep -Fqa \"\$operation\" \"\$ctl\"; \
+        done; \
+        cmp -s \"\$ctl\" /var/mnt/rootfs/usr/local/bin/macwsworkspacectl" || {
+        echo "Workspace tool pair could not be verified. Run --component catalog before updating scripts." >&2
+        return 1
+    }
+    deploy_shader_tools
     echo "==> Deploying scripts/plists only (no compiler or package install)"
     run_privileged_device_script <<REMOTE
 set -euo pipefail
@@ -599,22 +639,12 @@ sudo install -o root -g wheel -m 0755 \
     "\$PROJECT/layout/usr/macOS/bin/macws_verify_code_signature.py" \
     "\$PROJECT/layout/usr/macOS/bin/sign_installed.sh" \
     /var/jb/usr/macOS/bin/
-sudo install -o root -g wheel -m 0755 \
-    "\$PROJECT/layout/usr/macOS/bin/ensure_metal2metal_compat.sh" \
-    /var/jb/usr/macOS/bin/ensure_metal2metal_compat.sh
-sudo install -o root -g wheel -m 0644 \
-    "\$PROJECT/misc/metal2metal.py" \
-    "\$PROJECT/misc/metal2metal_manifest.py" \
-    "\$PROJECT/misc/metal2metal_profiles.py" \
-    "\$PROJECT/misc/repack_metallib_macabi.py" \
-    /var/jb/usr/macOS/bin/
 sudo install -o root -g wheel -m 0644 \
     "\$PROJECT/misc/com.macwsguide.steam.runtime.plist" \
     /var/jb/usr/macOS/gui-launchd/com.macwsguide.steam.runtime.plist
 sudo install -o root -g wheel -m 0644 \
     "\$PROJECT/misc/com.macwsguide.vscode.plist" \
     /var/jb/usr/macOS/gui-launchd/com.macwsguide.vscode.plist
-sudo bash /var/jb/usr/macOS/bin/ensure_metal2metal_compat.sh
 cmp -s "\$PROJECT/layout/usr/macOS/bin/ensure_steam_trust.sh" \
     /var/jb/usr/macOS/bin/ensure_steam_trust.sh
 cmp -s "\$PROJECT/layout/usr/macOS/bin/prepare_steam_runtime.sh" \
@@ -731,23 +761,24 @@ case "$COMPONENT" in
     runtime) deploy_runtime_assets; deploy_app_installer ;;
     display) build_display ;;
     input|input-only) build_input ;;
-    workspace) deploy_runtime_assets; build_workspace ;;
+    workspace) build_workspace; deploy_runtime_assets ;;
     catalog) build_workspace ;;
     host) build_host ;;
     apps) deploy_app_installer; build_hostd; build_host ;;
     app-tools) deploy_app_installer ;;
+    shaders) deploy_shader_tools ;;
     hostd) deploy_runtime_assets; build_hostd ;;
     hostd-only) build_hostd ;;
     compiler) build_compiler ;;
     libmachook|hooks-only) build_libmachook ;;
-    metal) build_hostd; build_libmachook ;;
+    metal) deploy_shader_tools; build_hostd; build_libmachook ;;
     full) build_full ;;
 esac
 
 # Keep the normal runtime contract on every original deployment route.
 # Narrow updates compare their own output and leave unrelated scripts intact.
 case "$COMPONENT" in
-    sync|verify|input-only|catalog|hostd-only|apps|app-tools|hooks-only) ;;
+    sync|verify|input-only|catalog|hostd-only|apps|app-tools|shaders|hooks-only) ;;
     *) verify_runtime_artifacts ;;
 esac
 if [ "$RESTART_WORKSPACE" -eq 1 ]; then

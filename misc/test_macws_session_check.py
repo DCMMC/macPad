@@ -21,18 +21,33 @@ class SessionChecks(unittest.TestCase):
         text = text.replace("root=/var/mnt/rootfs", f"root='{self.root}'")
         self.script.write_text(text)
         self.command("id", 'echo "${TEST_UID:-0}"')
-        self.command("timeout", 'if [ "$1" = -k ]; then shift 2; fi\nshift\nexec "$@"')
+        self.command("timeout", r"""
+case "$1:$2:$3" in
+    -k:1:3) ;;
+    -k:2:15) test "$4" = "${0%/*}/launchdchrootexec" ;;
+    *) exit 25 ;;
+esac
+shift 3
+exec "$@"
+""")
         self.command("macwsthermal", 'echo "thermal-state=${STATE:-nominal} raw=0"')
         self.command("macws_control_probe", """
 echo 'ok=yes launched-pid=0'
 echo "protocol=12 rootfs=yes windowserver=yes busy=${BUSY:-no} startup-retry=no phase=ready"
 """)
         self.command("launchdchrootexec", r"""
-test "$#" = 5 && test "$1:$2" = 501:501 || exit 21
+test "$1:$2" = 501:501 || exit 21
 test "$3" = "${0%/*}" && test "$4" = /usr/local/bin/macwsworkspacectl || exit 22
 test -z "${PRIVATE_VALUE-}" && test "$HOME" = /Users/mobile || exit 23
 test "$PATH" = /usr/bin:/bin:/usr/sbin:/sbin || exit 24
-echo "$5" >> "$3/trace"
+if [ "$5" = verify-image-filter ]; then
+    test "$#" = 6 && test "$6" = 16 || exit 26
+    echo "$5 $6" >> "$3/trace"
+    if [ -f "$3/image-exit" ]; then exit "$(cat "$3/image-exit")"; fi
+else
+    test "$#" = 5 || exit 27
+    echo "$5" >> "$3/trace"
+fi
 if [ -f "$3/heat" ]; then echo 'echo thermal-state=serious' > "$3/macwsthermal"; fi
 if [ -f "$3/fail" ] && [ "$5" = verify-web-content ]; then exit 1; fi
 """)
@@ -46,16 +61,23 @@ if [ -f "$3/fail" ] && [ "$5" = verify-web-content ]; then exit 1; fi
         result = subprocess.run(["/bin/sh", self.script, *args], timeout=5, capture_output=True,
                                 text=True, env=dict(os.environ, PRIVATE_VALUE="private", **env))
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result.stdout
 
     def test_default_is_offline_and_network_is_independent(self):
         local = ["verify-user-session", "inspect-address-space", "verify-web-content"]
         self.check(0)
-        self.assertEqual(self.trace.read_text().splitlines(), local)
+        self.assertEqual(self.trace.read_text().splitlines(), [*local, "verify-image-filter 16"])
         self.trace.unlink()
         (self.root / "fail").touch()
         self.check(1, "--network")
         self.assertEqual(self.trace.read_text().splitlines(),
-                         [*local, "verify-network", "verify-web-network"])
+                         [*local, "verify-network", "verify-web-network", "verify-image-filter 16"])
+
+    def test_image_probe_failure_timeout_and_signal(self):
+        for status in (4, 64, 124, 134):
+            with self.subTest(status=status):
+                (self.root / "image-exit").write_text(str(status))
+                self.assertIn(f"probe=verify-image-filter result={status}\n", self.check(1))
 
     def test_usage_sleep_busy_and_heat_stop_before_the_next_probe(self):
         self.check(64, "verify-web-network")

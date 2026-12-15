@@ -32,10 +32,14 @@ metal2metal_runtime_stamp() {
 		/var/jb/usr/bin/tr -d '[:space:]')
 	[ -n "$boot_id" ] || return 1
 	{
-		printf 'schema=3 boot=%s\n' "$boot_id"
+		printf 'schema=4 boot=%s\n' "$boot_id"
 		for path in \
 			/var/jb/usr/macOS/bin/ensure_metal2metal_compat.sh \
 			/var/jb/usr/macOS/bin/ensure_quartzcore_compat.sh \
+			/var/jb/usr/macOS/bin/metal2metal_reader.py \
+			/var/jb/usr/macOS/bin/metal2metal_manifest.py \
+			/var/jb/usr/macOS/bin/metal2metal_profiles.py \
+			/var/jb/usr/macOS/bin/repack_metallib_macabi.py \
 			"$METAL2METAL" \
 			"$OFFICE_PROVISIONER" \
 			"$APPLE_LLVM_DIS" "$APPLE_LLVM_AS" \
@@ -123,15 +127,16 @@ provision_route() {
 	auto_lower="$9"
 	local route_dis="${10:-$LLVM_DIS}" route_as="${11:-$LLVM_AS}"
 
-	if python3 "$METAL2METAL" verify-runtime-manifest "$manifest" \
-	     --source "$source" --output "$output" >/dev/null 2>&1 &&
-	   metal2metal_hash_allowed "$output" "$expected_output_sha256"; then
-		echo "[INFO] complete $name metal2metal route already installed"
-		return 0
-	fi
 	if [ "$(metal2metal_sha256 "$source")" != "$expected_source_sha256" ]; then
 		echo "[ERROR] $name source metallib is not the supported macOS 13.4 library." >&2
 		return 1
+	fi
+	if metal2metal_hash_allowed "$output" "$expected_output_sha256" &&
+	   python3 "$METAL2METAL" verify-runtime-manifest --device-reader "$manifest" \
+	     --source "$source" --output "$output" \
+	     --runtime-source-path "$runtime_source" --runtime-output-path "$runtime_output" >/dev/null 2>&1; then
+		echo "[INFO] complete $name metal2metal route already installed"
+		return 0
 	fi
 
 	mkdir -p "$(dirname "$output")" "$ROUTE_DIR" || return 1
@@ -149,8 +154,9 @@ provision_route() {
 		rm -f "$output_tmp" "$manifest_tmp"
 		return 1
 	}
-	python3 "$METAL2METAL" verify-runtime-manifest "$manifest_tmp" \
-		--source "$source" --output "$output_tmp" || {
+	python3 "$METAL2METAL" verify-runtime-manifest --device-reader "$manifest_tmp" \
+		--source "$source" --output "$output_tmp" \
+		--runtime-source-path "$runtime_source" --runtime-output-path "$runtime_output" || {
 		rm -f "$output_tmp" "$manifest_tmp"
 		return 1
 	}
@@ -176,6 +182,9 @@ provision_route \
 	bfe93e8146325a912a0db9fc1ed28a2de32aa9ccb4065148398be12ac0644df1 \
 	0 || exit 1
 
+# Preserve both historical identities. The M1 reader rejected the second
+# one despite a valid manifest, so neither identity alone proves usability.
+# Verify every candidate with the actual reader before reuse or publication.
 provision_route \
 	MPSImage \
 	"$ROOTFS/System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Frameworks/MPSImage.framework/Versions/A/Resources/default.metallib" \
@@ -202,7 +211,7 @@ provision_route \
 	"/System/Library/Frameworks/MetalFX.framework/Versions/A/Resources/default.metallib" \
 	"/usr/local/share/macws/metalfx/default-temporal-macabi.metallib" \
 	"" \
-	1 || exit 1
+	1 "$APPLE_LLVM_DIS" "$APPLE_LLVM_AS" || exit 1
 
 # MPS DAG input must retain the installed Apple compiler's AIR dialect.
 # Runtime: upstream LLVM16 writes bitcode rejected as Invalid value / Unknown

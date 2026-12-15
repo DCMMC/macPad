@@ -19,33 +19,55 @@ int main(void) { @autoreleasepool {
     int *codes = results;
     const char **names = expected;
     __block unsigned calls = 0;
-    int (^run)(const char *) = ^int(const char *command) {
-        assert(calls < 4 && !strcmp(names[calls], command));
+    __block unsigned images = 0;
+    __block int imageStatus = 0;
+    int (^run)(const char *, NSString *) = ^int(const char *command, NSString *argument) {
+        if (!strcmp(command, "verify-image-filter")) {
+            assert([argument isEqual:@"16"] && (calls == 2 || calls == 4));
+            ++images;
+            return imageStatus;
+        }
+        assert(!argument && calls < 4 && !strcmp(names[calls], command));
         return codes[calls++];
     };
     NSString *(^ready)(void) = ^NSString *{ return nil; };
     BOOL complete = NO;
-    NSString *report = MacWSRunSessionChecks(NO, ready, run, &complete);
+    NSString *report = MacWSRunSessionChecks(NO, NO, ready, run, &complete);
     assert(complete && calls == 2 && [report isEqual:@"login=pass\nlocal=terminated"]);
     calls = 0;
-    report = MacWSRunSessionChecks(YES, ready, run, &complete);
+    report = MacWSRunSessionChecks(YES, NO, ready, run, &complete);
     assert(complete && calls == 4 &&
            [report isEqual:@"login=pass\nlocal=terminated\nnetwork=pass\nweb=terminated"]);
+    assert(!images);
+    calls = 0;
+    report = MacWSRunSessionChecks(YES, YES, ready, run, &complete);
+    assert(complete && calls == 4 && images == 1 &&
+           [report isEqual:@"login=pass\nlocal=terminated\nnetwork=pass\nweb=terminated\nimage=pass"]);
+    NSDictionary *outcomes = @{@0:@"pass", @2:@"fail", @3:@"fail", @4:@"fail", @8:@"fail",
+        @124:@"timeout", @1:@"unavailable", @42:@"unavailable", @64:@"unavailable",
+        @134:@"unavailable", @137:@"unavailable", @(-1):@"unavailable"};
+    for (NSNumber *code in outcomes) {
+        calls = images = 0;
+        imageStatus = code.intValue;
+        report = MacWSRunSessionChecks(NO, YES, ready, run, &complete);
+        assert(complete && calls == 2 && images == 1);
+        assert([report isEqual:[@"login=pass\nlocal=terminated\nimage=" stringByAppendingString:outcomes[code]]]);
+    }
     calls = 0;
     results[0] = 1; results[1] = 124;
-    report = MacWSRunSessionChecks(NO, ready, run, &complete);
+    report = MacWSRunSessionChecks(NO, NO, ready, run, &complete);
     assert(complete && [report isEqual:@"login=fail\nlocal=timeout"]);
-    for (unsigned limit = 0; limit < 4; limit++) {
-        calls = 0;
-        report = MacWSRunSessionChecks(YES, ^NSString *{
+    for (unsigned limit = 0; limit <= 4; limit++) {
+        calls = images = 0;
+        report = MacWSRunSessionChecks(YES, YES, ^NSString *{
             return calls < limit ? nil : @"sleeping";
         }, run, &complete);
-        assert(!complete && calls == limit && [report isEqual:@"sleeping"]);
+        assert(!complete && calls == limit && !images && [report isEqual:@"sleeping"]);
     }
     for (NSNumber *failure in @[@42, @64, @127, @(-1)]) {
         calls = 0;
         results[0] = failure.intValue;
-        report = MacWSRunSessionChecks(YES, ready, run, &complete);
+        report = MacWSRunSessionChecks(YES, YES, ready, run, &complete);
         assert(!complete && calls == 1 && [report isEqual:@"unavailable"]);
     }
     return 0;

@@ -48,9 +48,10 @@ static int MacWSCheckUserCatalog(int library, NSString *path, BOOL write) {
     }
     if (write) {
         NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
-        // Request registration even when an older copy had the same ID and
-        // path. LaunchServices can reuse its entry if the bundle is unchanged.
-        OSStatus status = LSRegisterURL((__bridge CFURLRef)url, false);
+        // LSInfo.h: inUpdate=false skips a known path with unchanged mtime.
+        // A replacement or restore can keep both and change its document
+        // types. Refresh just this URL in hostd's per-launch registration.
+        OSStatus status = LSRegisterURL((__bridge CFURLRef)url, true);
         if (status) {
             fprintf(stderr, "user-application: registration failed status=%d\n", (int)status);
             return 1;

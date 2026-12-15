@@ -342,17 +342,18 @@ def _components(source, heap, entries, guest, review):
 
 
 @dataclass
-class _Budget:
+class PackageBudget:
+    """Bound work across a wrapped image and its optional CPIO payloads."""
     entries: int
     remaining: int
     fonts: int = 0
     font_bytes: int = 0
 
-    def charge(self, size):
-        self.entries -= 1
+    def charge(self, size, entries=1):
+        self.entries -= entries
         self.remaining -= size
         if self.entries < 0 or self.remaining < 0:
-            raise ValueError("PKG 解压后过大或文件过多，请改用较小的安装包")
+            raise ValueError("解压后过大或文件过多，请改用较小的安装包")
 
 
 def _header(stream):
@@ -489,10 +490,12 @@ def _payload_blocks(stream):
     yield from blocks
 
 
-def extract_pkg(source: Path, dest: Path, guest_version: str | None = None, *, review=None) -> None:
+def extract_pkg(source: Path, dest: Path, guest_version: str | None = None, *,
+                review=None, budget: PackageBudget | None = None) -> None:
     """Extract into the importer's staging area. No script or file is run."""
     tree = Tree(dest)
-    budget = _Budget(MAX_ENTRIES, MAX_BYTES)
+    if budget is None:
+        budget = PackageBudget(MAX_ENTRIES, MAX_BYTES)
     try:
         with source.open("rb") as package:
             heap, entries = _index(package)

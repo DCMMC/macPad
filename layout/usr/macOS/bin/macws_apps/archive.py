@@ -8,10 +8,11 @@ import os
 import stat
 import struct
 import subprocess
+import tempfile
 import threading
 import zipfile
 
-from .pkg import extract_pkg
+from .pkg import PackageBudget, extract_pkg
 from .tree import Tree, MAX_BYTES, MAX_ENTRIES, bundle_root, check_space, copy_exact, copy_bundle, parts_of
 
 READER = Path("/var/jb/usr/macOS/bin/macpad-7zz")
@@ -22,6 +23,11 @@ FORMAT_ERROR = "无法读取磁盘映像，请使用未加密的 HFS+ 或 APFS �
 def _wanted(path: str) -> bool:
     return (not path.startswith("__MACOSX/") and not path.split("/")[-1].startswith("._")
             and (bool(bundle_root(path)) or path.lower().endswith(".pkg")))
+
+
+def _zip_image(path: str) -> bool:
+    return (path.lower().endswith(".dmg") and not path.startswith("__MACOSX/")
+            and not path.split("/")[-1].startswith("._") and not bundle_root(path))
 
 
 def _write(tree, name, kind, stream, size, mode, symlink=None):
@@ -47,7 +53,7 @@ def _write(tree, name, kind, stream, size, mode, symlink=None):
         raise ValueError("安装包包含不支持的文件类型")
 
 
-def _zip(source, dest):
+def _zip(source, dest, reader):
     tree = Tree(dest)
     with source.open("rb") as stream:
         # ZipFile allocates the complete central directory in its constructor.
@@ -56,9 +62,9 @@ def _zip(source, dest):
         if not end or end[zipfile._ECD_SIZE] > 32 << 20 or end[zipfile._ECD_ENTRIES_TOTAL] > MAX_ENTRIES:
             raise ValueError("ZIP 目录过大、文件过多或数据不完整")
         with zipfile.ZipFile(stream) as archive:
-            missing_modes = _unpack_zip(archive, tree)
+            result = _unpack_zip(archive, tree, reader)
     tree.finish()
-    return missing_modes
+    return result
 
 
 def _zip_unicode_path(item):
@@ -113,6 +119,7 @@ def _zip_member_name(item):
         if (item.flag_bits & 0x800 or original.endswith("/") != name.endswith("/")
                 or original.startswith("./") != name.startswith("./")
                 or len(left) != len(right) or _wanted(old) != _wanted(new)
+                or _zip_image(old) != _zip_image(new)
                 or not all(_same_zip_component(a, b) for a, b in zip(left, right))):
             raise ValueError("ZIP Unicode 路径与原始文件名冲突")
     # macOS ditto and zip can store UTF-8 names without setting bit 11.
@@ -129,14 +136,18 @@ def _zip_member_name(item):
     return name.removeprefix("./").removesuffix("/")
 
 
-def _unpack_zip(archive, tree):
+def _unpack_zip(archive, tree, reader):
     missing_modes = set()
     items = archive.infolist()
-    if len(items) > MAX_ENTRIES or sum(i.file_size for i in items) > MAX_BYTES:
+    total = sum(i.file_size for i in items)
+    if len(items) > MAX_ENTRIES or total > MAX_BYTES:
         raise ValueError("ZIP 解压后过大或文件过多")
+    images = []
     for item in items:
         name = _zip_member_name(item)
         if not _wanted(name):
+            if _zip_image(name):
+                images.append((item, name))
             continue
         parts_of(name)
         mode = item.external_attr >> 16 if item.create_system == 3 else 0
@@ -149,7 +160,31 @@ def _unpack_zip(archive, tree):
         # permissions from a staged 0644 mode, which may be intentional.
         if item.create_system == 0 and not item.external_attr >> 16 and not item.is_dir():
             missing_modes.add(name)
-    return missing_modes
+    # Preserve direct apps (including their own .dmg resources) and flat
+    # installers regardless of ZIP order. Never open an unrelated disk image.
+    if tree.entries or not images:
+        return missing_modes, None
+    if len(images) != 1:
+        raise ValueError("ZIP 中有多个磁盘映像，请先解压并选择要安装的 DMG")
+    item, name = images[0]
+    parts_of(name)
+    mode = item.external_attr >> 16
+    if (item.is_dir() or item.external_attr & 0x10
+            or (stat.S_IFMT(mode) and not stat.S_ISREG(mode)) or not item.file_size):
+        raise ValueError("ZIP 中的磁盘映像必须是普通文件")
+
+    # The outer file is temporary, never part of a choice or a receipt.
+    # Keep the original image paths and use its own modes, not those of
+    # the ZIP wrapper. _dmg does not follow further nested disk images.
+    budget = PackageBudget(MAX_ENTRIES - len(items), MAX_BYTES - total)
+    with tempfile.TemporaryDirectory(prefix=".macpad-image-", dir=tree.dest) as scratch:
+        image = Path(scratch) / "Installer.dmg"
+        with archive.open(item) as f:
+            Tree(image.parent).file(image.name, f, item.file_size, mode)
+            if f.read(1):
+                raise ValueError("ZIP 文件大小与目录不匹配")
+        _dmg(image, tree, reader, budget)
+    return None, budget
 
 
 @contextmanager
@@ -176,6 +211,8 @@ def _seven(reader, operation, source):
 def _listing(data):
     header, sep, body = data.decode("utf-8").partition("\n----------\n")
     types = [line[7:] for line in header.split("\n") if line.startswith("Type = ")]
+    if "Encrypted = +" in header.splitlines():
+        raise ValueError(FORMAT_ERROR)
     if not sep or types not in (["Dmg", "APFS"], ["Dmg", "HFS"], ["HFS"], ["APFS"]):
         if "Dmg" in types and "APFS" in header:
             raise ValueError("此映像需要新版 APFS 读取器，请更新 macPad 或下载 ZIP 版")
@@ -191,7 +228,8 @@ def _listing(data):
             fields[key] = value
         name, mode = fields.get("Path"), fields.get("Mode", "")
         if (not name or not mode or "Size" not in fields or
-                fields.get("Alternate Stream") == "+" or fields.get("Hard Link")):
+                fields.get("Encrypted") == "+" or fields.get("Alternate Stream") == "+"
+                or fields.get("Hard Link")):
             raise ValueError(FORMAT_ERROR)
         size = int(fields["Size"] or "0")
         total += size
@@ -205,7 +243,9 @@ def _listing(data):
     return entries, total
 
 
-def _dmg(source, dest, reader):
+def _dmg(source, tree, reader, budget=None):
+    if reader is None:
+        reader = READER if READER.is_file() else READER_FALLBACK
     if not reader.is_file():
         raise ValueError("未安装磁盘映像读取器，请安装 macPad 的 7zz 组件或改用 ZIP")
     with _seven(reader, "l", source) as listing:
@@ -213,14 +253,14 @@ def _dmg(source, dest, reader):
         if len(data) > 32 << 20:
             raise ValueError("磁盘映像目录过大")
     entries, total = _listing(data)
-    check_space(dest, total)
-    tree = Tree(dest)
+    if budget is not None:
+        budget.charge(total, len(entries))
+    check_space(tree.dest, total)
     with _seven(reader, "x", source) as stream:
         for name, mode, size, target in entries:
             _write(tree, name, mode[0], stream, size, 0o755 if "x" in mode else 0o644, target)
         if stream.read(1):
             raise ValueError("磁盘映像数据与目录不匹配")
-    tree.finish()
 
 
 def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=None, *, review=None):
@@ -236,11 +276,13 @@ def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=
     if suffix == ".pkg":
         extract_pkg(source, dest, guest_version=guest_version, review=review)
         return
-    missing_modes = None
+    missing_modes = budget = None
     if suffix == ".zip":
-        missing_modes = _zip(source, dest)
+        missing_modes, budget = _zip(source, dest, reader)
     elif suffix == ".dmg":
-        _dmg(source, dest, reader or (READER if READER.is_file() else READER_FALLBACK))
+        tree = Tree(dest)
+        _dmg(source, tree, reader)
+        tree.finish()
     else:
         raise ValueError("请选择 DMG、PKG、ZIP 或 .app")
     # Some vendors ship a single flat installer inside a disk image.
@@ -249,7 +291,7 @@ def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=
         if len(packages) == 1:
             payload = dest / ".payload"
             payload.mkdir()
-            extract_pkg(packages[0], payload, guest_version=guest_version, review=review)
+            extract_pkg(packages[0], payload, guest_version=guest_version, review=review, budget=budget)
             return None  # The inner PKG carries its own mode information.
     return missing_modes
 

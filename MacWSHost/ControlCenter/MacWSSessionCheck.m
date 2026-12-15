@@ -11,16 +11,20 @@ static NSArray<NSString *> *outcomes;
 static NSString *issue;
 
 static NSArray<NSString *> *ParseOutcomes(NSString *message, BOOL network) {
-    NSArray *keys = @[@"login", @"local", @"network", @"web"];
+    NSArray *keys = network ? @[@"login", @"local", @"network", @"web"] : @[@"login", @"local"];
     NSArray<NSString *> *lines = [message componentsSeparatedByString:@"\n"];
-    if (lines.count != (network ? 4u : 2u)) return nil;
+    // Older hostd versions return only the original local or network rows.
+    if (lines.count == keys.count + 1) keys = [keys arrayByAddingObject:@"image"];
+    if (lines.count != keys.count) return nil;
     NSMutableArray *result = [NSMutableArray array];
     for (NSUInteger i = 0; i < lines.count; ++i) {
         NSArray<NSString *> *fields = [lines[i] componentsSeparatedByString:@"="];
         if (fields.count != 2 || ![fields.firstObject isEqual:keys[i]]) return nil;
         NSString *value = fields.lastObject;
-        BOOL terminated = (i == 1 || i == 3) && [value isEqual:@"terminated"];
-        if (!terminated && ![@[@"pass", @"fail", @"timeout"] containsObject:value]) return nil;
+        BOOL terminated = ([keys[i] isEqual:@"local"] || [keys[i] isEqual:@"web"]) &&
+            [value isEqual:@"terminated"];
+        BOOL unavailable = [keys[i] isEqual:@"image"] && [value isEqual:@"unavailable"];
+        if (!terminated && !unavailable && ![@[@"pass", @"fail", @"timeout"] containsObject:value]) return nil;
         [result addObject:value];
     }
     return result;
@@ -78,7 +82,8 @@ static void Finish(NSObject *request, NSString *error) {
             return;
         }
         [client performOperation:@MACWS_CONTROL_OP_CHECK_SESSION
-            arguments:@{@MACWS_CONTROL_KEY_CHECK_MODE: network ? @"network" : @"local"}
+            arguments:@{@MACWS_CONTROL_KEY_CHECK_MODE: network ? @"network" : @"local",
+                        @MACWS_CONTROL_KEY_CHECK_IMAGE: @YES}
             completion:^(NSDictionary *reply) {
                 if (active != request) return;
                 NSString *message = reply[@"message"];
@@ -99,8 +104,8 @@ static void Finish(NSObject *request, NSString *error) {
 }
 
 + (NSString *)summaryForEnglish:(BOOL)english {
-    if (active) return english ? @"Checking macOS… This may take a minute."
-                              : @"正在检查 macOS，可能需要一分钟。";
+    if (active) return english ? @"Checking macOS… Allow up to 90 seconds."
+                              : @"正在检查 macOS，最多需要 90 秒。";
     if (issue) {
         NSDictionary *messages = @{
             @"thermal": english ? @"Let the iPad cool down first." : @"请等待 iPad 降温后再试。",
@@ -114,11 +119,15 @@ static void Finish(NSObject *request, NSString *error) {
         return messages[issue] ?: (english ? @"Couldn’t complete the check." : @"未能完成自检。");
     }
     if (!outcomes) return nil;
-    NSArray *names = english ? @[@"User session", @"Local page", @"HTTPS", @"Web page"]
-                             : @[@"用户会话", @"本地网页", @"HTTPS 连接", @"在线网页"];
+    NSMutableArray *names = [NSMutableArray arrayWithArray:english ?
+        @[@"User session", @"Local page"] : @[@"用户会话", @"本地网页"]];
+    if (outcomes.count >= 4)
+        [names addObjectsFromArray:english ? @[@"HTTPS", @"Web page"] : @[@"HTTPS 连接", @"在线网页"]];
+    [names addObject:english ? @"Image blur" : @"图像模糊"];
     NSDictionary *labels = @{
         @"pass": english ? @"Passed" : @"通过", @"fail": english ? @"Failed" : @"未通过",
         @"timeout": english ? @"Timed out" : @"超时",
+        @"unavailable": english ? @"Unavailable" : @"无法检查",
         @"terminated": english ? @"Web process exited" : @"网页进程已退出",
     };
     NSMutableArray *lines = [NSMutableArray array];

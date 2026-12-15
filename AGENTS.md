@@ -577,6 +577,17 @@ Application-specific memory:
   runtime, and a successful new artifact must be promoted and hash checked
   before calling it deployed. See
   `docs/evidence/ipad14-5-cs2-native-20261206/README.md`.
+- On M1, an AppKit document ACK preceded a synchronous IconServices wait.
+  Runtime-confirmed via sample1.txt, iconservicesagent.log and blurA2.log.
+  The MPSImage manifest covered 1825 functions, yet the installed Apple
+  reader rejected the LLVM 16 F11H bitcode. Keep both historic output
+  identities conditional on device decoding. Deep installation, upgrades and
+  preflight share one provisioner. Verify the guest paths and every module,
+  then check real pixels with `verify-image-filter 16`. No per-launch scan.
+  The repaired agent produced an icon and two editors exchanged saved text.
+  Stock NSWorkspace launch, original Bean execution and macOS WebKit still
+  failed independently. Keep desktop WebKit tests on Ventura. See
+  `docs/evidence/macpad-air-runtime-20261216.md`.
 - VS Code/Electron has exact adapters for address-space/JIT/W^X constraints,
   GPU rendering, audio and lifecycle. The current Code Mode host V8 crash is
   fixed at the exec boundary by injecting the existing page-granular W^X

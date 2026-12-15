@@ -19,7 +19,7 @@ macwsworkspacectl_USE_MODULES = 0
 # the same synchronous PID/PSN semantics used here.
 macwsworkspacectl_CFLAGS = -fobjc-arc -Wall -Wextra \
 	-Wno-deprecated-declarations
-macwsworkspacectl_FRAMEWORKS = AppKit ApplicationServices Foundation CoreGraphics QuickLookThumbnailing
+macwsworkspacectl_FRAMEWORKS = AppKit ApplicationServices Foundation CoreGraphics QuickLookThumbnailing CoreImage Metal
 macwsworkspacectl_CODESIGN_FLAGS = -S../layout/usr/macOS/bin/entitlements.plist
 macwsworkspacectl_INSTALL_PATH = /usr/macOS/bin
 

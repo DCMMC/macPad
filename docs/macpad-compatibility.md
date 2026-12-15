@@ -12,6 +12,8 @@
 
 [同一会话的命令与启动对照](evidence/macpad-package-service-runtime-20261216.md#guest-command-lookup)发现，用户应用按名称调用系统命令时可能选中 iPadOS 管理工具。用户应用、文稿服务和会话检查现使用 Ventura 命令路径。直接调用 `NSWorkspace` 启动应用仍会失败。检查 `macws_app_runtime.py` 的 `launchservices-open-failed` 和 `launchservices-missing-attribute` 时，传入请求进程的 PID。前者记录特定的启动失败，后者要求同一调用方实际输出属性缺失信息。两者均按日志行计数。
 
+[图形库与应用冷启动对照](evidence/macpad-air-runtime-20261216.md)记录了一次文稿已经送达、窗口仍迟迟不出现的故障。修复共享图像处理链路后，图标服务恢复，预置 Sublime 和通过 ZIP 内 APFS 映像安装的 TextEdit 能互相读写同一文稿。原厂 Bean 在首窗前退出。Safari 和独立 macOS WebKit 仍未显示正文。
+
 维护时先问“哪个跨进程操作没有完成”。Safari、系统设置、Dock 和第三方安装包是复现场景。修复要在共享模块中检验同一能力的正例和反例，再选第二个独立使用者交叉验证。仅有某个版本的特例时，要保留具体适用范围和撤销条件。
 
 | 能力 | 必须同时观察 | 要排除的误判 |
@@ -81,9 +83,13 @@ python3 -I -B misc/macws_app_matrix.py \
 
 在 **系统 → 兼容性自检…** 选择 **仅检查本地**，先验证 UID 501 的用户信息、文件协调读取和六个标准目录，再让独立的 macOS WebKit 进程加载本地页面、点击按钮并验证截图。选择 **包含联网检查** 才会访问 `https://example.com/`。普通 HTTPS 请求要读到预期正文。网页渲染还要核对最终地址、HTTP 200、标题、正文、布局和截图。
 
+新版自检还会让 macOS Core Image 用 Metal 模糊一张测试图，逐像素对照计算结果。旧版服务可能没有这一项。图像通过后，网页和应用交互仍须各自验收。
+
 两次启动自检至少间隔 30 秒。工作区休眠、忙碌或设备温度状态异常时暂停测试。自检不修改应用、不重启工作区。
 
 本次 M1 的用户会话和网络正文通过。两个 macOS WebKit 测试都停在 `last=request`，返回 42，表示收到内容进程终止通知，其中包括未成功启动的情况。124 表示超时。Safari 还需独立验证页面内容和操作。详见[真机记录和复测步骤](evidence/macpad-native-import-session-20261215.md)。
+
+桌面图标异常时，显式“修复桌面”会先检查图形库和模糊结果，再检查图标服务进程是否稳定、能否实际渲染系统文稿图标。仅在手动修复中检查图标，不会打开个人文稿。文稿缩略图仍需单独验收。
 
 #### 按能力定位故障
 
@@ -99,6 +105,7 @@ sudo /var/jb/usr/bin/sh misc/macws_session_check.sh
 | --- | --- |
 | `verify-user-session` | 普通及可重入查询应返回相同的用户名、UID、GID 和主目录。文件协调读取须回调一次且字节相符，六个标准目录须归当前用户所有且可写。 |
 | `inspect-address-space` | 逐档查看 `mapped` 和 `released`。退出 0 表示采样完成。未触碰预留页，不能据此估算可用物理内存。 |
+| `verify-image-filter 16` | 在独立进程检查 128×128 图像的不透明像素数和颜色误差。也可用半径 2 或 8 单独复测。 |
 | `verify-web-content` | 在本地页面触发按钮，检查文字变化和快照。 |
 | `verify-network` | HTTP 200 且匹配标题和正文才通过。不能由此推断网页已经渲染。 |
 | `verify-web-network` | 同时验证页面地址、正文、布局和快照。仍须单独核对应用窗口和用户交互。 |
@@ -152,13 +159,13 @@ python3 -I -B misc/macws_app_runtime.py --pid 123 --services-from framework.json
 
 1. 在 macPad 控制中心搜索 Safari。若应用列表没有显示，先核对工作区内的实际安装路径，再在搜索框中输入绝对路径。也可在 iPad 端使用 `macws_control_probe launch-path`。当前 `open-web-url` 会转给 VS Code Simple Browser，不能用来验证 Safari。
 2. 确认窗口属于 macOS Safari。用 ⌘L 在地址栏分别打开 `https://example.com/` 和 `https://www.apple.com/`。核对最终地址、正文及图片，滚动页面，点开站内链接，再返回和刷新。分别在窗口模式、完整工作区验证。只出现地址栏、空白页、错误页或跳到 iPadOS 浏览器均不通过。
-3. 保存包含地址栏与正文的前后画面，核对 WebContent、Networking、GPU 的进程归属和同期崩溃记录。若网络异常，在同网络下用另一台设备打开同一地址作对照。历史问题见 [Safari 进程启动实验](evidence/settings-system-apps-safari-20260913.md)。新版本须重新取证。
+3. 保存包含地址栏与正文的前后画面，核对 WebContent、Networking、GPU 的进程归属和同期崩溃记录。若网络异常，在同网络下用另一台设备打开同一地址作对照。历史问题见 [Safari 进程启动实验](https://github.com/DCMMC/MacWSBootingGuide/blob/9a8dca1f2000b65e0879f39a891ff000173e8018/docs/evidence/settings-system-apps-safari-20260913.md)。新版本须重新取证。
 
 #### macOS Dock 快速动画与单击
 
 在完整工作区启用 Dock 图标放大。分别用触控和触控板快速横扫图标、折返、离开 Dock，随后短按一个未激活的应用，再点桌面空白处。补测短滑后立即单击、切换应用后再次单击。记录点击目标、实际激活窗口、图标与指针恢复原状的时间。
 
-正常悬停应保留放大动画，快速扫动时放大中心跟随输入。一次单击只激活一次目标。手指抬起或真实指针移出后，图标、标签和指针应恢复正常，无滞留放大、拖动或残影。用连续录像对照离开前、离开时及动画结束后的画面，同时检查 Host 可见帧间隔和最长停顿。保留[短滑后点按的回归场景](evidence/dock-touch-hover-20260920.md)。
+正常悬停应保留放大动画，快速扫动时放大中心跟随输入。一次单击只激活一次目标。手指抬起或真实指针移出后，图标、标签和指针应恢复正常，无滞留放大、拖动或残影。用连续录像对照离开前、离开时及动画结束后的画面，同时检查 Host 可见帧间隔和最长停顿。保留[短滑后点按的回归场景](https://github.com/DCMMC/MacWSBootingGuide/blob/9a8dca1f2000b65e0879f39a891ff000173e8018/docs/evidence/dock-touch-hover-20260920.md)。
 
 #### 系统设置与 M1 MacBook Air 对照
 
