@@ -80,7 +80,8 @@ def guest_version(root):
         return None
 
 
-def _bundle_image(contents, guest, app, *, child_name=None, loader=None, budget=None):
+@contextmanager
+def _open_image(contents, *, child_name=None):
     info = _plist(contents, "Info.plist")
     # Some helper bundles omit the key and use the exact bundle stem.
     # This fallback is advisory only. Main app resolution stays strict.
@@ -89,12 +90,13 @@ def _bundle_image(contents, guest, app, *, child_name=None, loader=None, budget=
         raise ValueError("invalid executable")
     with _directory(contents, "MacOS") as folder:
         with _file(folder, executable, 4 << 30) as (stream, st):
-            return _scan_image(stream, st, guest, info, app, loader=loader, budget=budget), st
+            yield stream, st, info, executable
 
 
 def _scan_bundle(app, guest, *, check_imports):
     with _directory(app, "Contents") as contents:
-        result, st = _bundle_image(contents, guest, app)
+        with _open_image(contents) as (stream, st, info, _):
+            result = _scan_image(stream, st, guest, info, app)
         if "diagnostics" in result:
             children = result["components"] = _components(contents, guest, st, app if check_imports else None)
             if result["preflight"] == "unknown" and (children["attention"] or children["truncated"]):
@@ -160,6 +162,14 @@ def _scan_image(stream, st, guest, info, app, *, loader=None, budget=None):
 def _components(contents, guest, main, app):
     budget = ProbeBudget()
 
+    def scan(stream, st, info, loader, name):
+        return _scan_image(stream, st, guest, info or {}, app, loader=loader, budget=budget)
+
+    return visit_component_images(contents, main, scan)
+
+
+def visit_component_images(contents, main, visit, *, stable=False):
+    """Visit already-opened images. The caller chooses the work per descriptor."""
     def check(parent, name, loader, loose):
         known_image = not loose
         try:
@@ -169,12 +179,11 @@ def _components(contents, guest, main, app):
                         return None
                     known_image = True
                     stream.seek(0)
-                    return _scan_image(stream, st, guest, {}, app, loader=loader, budget=budget)
+                    return visit(stream, st, None, loader, name)
             with _directory(parent, name, "Contents") as child:
                 stem = os.path.splitext(name)[0]
-                result, _ = _bundle_image(child, guest, app, child_name=stem,
-                                          loader=loader, budget=budget)
-                return result
+                with _open_image(child, child_name=stem) as (stream, st, info, executable):
+                    return visit(stream, st, info, loader, executable)
         except InterruptedError:
             raise
         except FileNotFoundError:
@@ -182,7 +191,7 @@ def _components(contents, guest, main, app):
         except _ERRORS:
             return dict(reason="unverified-image") if known_image else None
 
-    return inspect_components(contents, main, check)
+    return inspect_components(contents, main, check, stable=stable)
 
 
 def inspect_row(root, guest, path, *, matrix=False):

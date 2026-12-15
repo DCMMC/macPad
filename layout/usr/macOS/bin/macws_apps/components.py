@@ -6,6 +6,7 @@ or unused helpers can coexist. No child is assumed to be used at runtime.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from itertools import islice
 import os
 import stat
 import struct
@@ -63,7 +64,7 @@ def executable_header(stream, size):
             struct.unpack_from("<I", header, 12)[0] == 2)
 
 
-def inspect_components(contents, main, check):
+def inspect_components(contents, main, check, *, stable=False):
     kinds = dict.fromkeys(_KINDS.values(), 0)
     report = dict(count=0, kinds=kinds, attention=0, samples=[], truncated=False)
     remaining = _MAX_ENTRIES
@@ -74,6 +75,13 @@ def inspect_components(contents, main, check):
         try:
             parts = tuple(folder.split("/"))
             with directory(base, *parts) as fd, os.scandir(fd) as items:
+                if stable:
+                    # The import budget can affect a staged ZIP's helper modes.
+                    # Never choose a random subset of an oversized directory.
+                    ordered = list(islice(items, remaining + 1))
+                    if len(ordered) > remaining:
+                        raise _LimitReached
+                    items = sorted(ordered, key=lambda entry: entry.name)
                 for item in items:
                     if not remaining:
                         raise _LimitReached

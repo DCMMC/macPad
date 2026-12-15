@@ -1,196 +1,200 @@
-"""Verify that every Mach-O slice's CodeDirectory matches its code bytes.
+"""Check embedded Mach-O code pages using bounded reads on one descriptor.
 
-This intentionally validates only the executable code slots used to decide
-whether a file must be re-signed.  Entitlement/profile policy remains owned by
-sign_installed.sh.  Unknown signature layouts fail closed so the caller signs
-the file again instead of trusting a stale CodeDirectory hash.
+This checks file consistency only. It cannot identify the publisher, verify
+bundle resources or predict whether the OS will allow execution.
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
 import struct
 import sys
 from pathlib import Path
 
-
 LC_CODE_SIGNATURE = 0x1D
 CSMAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0
 CSMAGIC_CODEDIRECTORY = 0xFADE0C02
+_BLOCK = 256 << 10
+_HASHES = {1: (hashlib.sha1, 20), 2: (hashlib.sha256, 32),
+           3: (hashlib.sha256, 20), 4: (hashlib.sha384, 48)}
 
 
 class InvalidSignature(ValueError):
-    pass
+    """The input does not describe a supported set of code pages."""
 
 
-def _u32(data: bytes, offset: int, endian: str) -> int:
-    if offset < 0 or offset + 4 > len(data):
-        raise InvalidSignature("truncated integer")
-    return struct.unpack_from(endian + "I", data, offset)[0]
+class PageMismatch(InvalidSignature):
+    """A supported code slot disagrees with the actual file bytes."""
 
 
-def _u64(data: bytes, offset: int, endian: str) -> int:
-    if offset < 0 or offset + 8 > len(data):
-        raise InvalidSignature("truncated integer")
-    return struct.unpack_from(endian + "Q", data, offset)[0]
+class _Region:
+    """Offsets in load commands, embedded containers and slices have distinct bases."""
+
+    def __init__(self, stream, base, size):
+        self.stream = stream
+        self.base = base
+        self.size = size
+
+    def part(self, offset, size):
+        if offset < 0 or size <= 0 or offset + size > self.size:
+            raise InvalidSignature("range outside container")
+        return _Region(self.stream, self.base + offset, size)
+
+    def read(self, offset, size):
+        if offset < 0 or size < 0 or size > _BLOCK or offset + size > self.size:
+            raise InvalidSignature("read outside container")
+        self.stream.seek(self.base + offset)
+        data = self.stream.read(size)
+        if len(data) != size:
+            raise InvalidSignature("short read")
+        return data
+
+    def unpack(self, fmt, offset=0):
+        return struct.unpack(fmt, self.read(offset, struct.calcsize(fmt)))
 
 
-def _slices(data: bytes) -> list[tuple[int, int]]:
-    if len(data) < 4:
-        raise InvalidSignature("file is too short")
-    magic = data[:4]
-    fat_formats = {
+def _slices(file):
+    magic = file.read(0, 4)
+    formats = {
         b"\xca\xfe\xba\xbe": (">", False),
         b"\xbe\xba\xfe\xca": ("<", False),
         b"\xca\xfe\xba\xbf": (">", True),
         b"\xbf\xba\xfe\xca": ("<", True),
     }
-    if magic not in fat_formats:
-        return [(0, len(data))]
-    endian, is_64 = fat_formats[magic]
-    count = _u32(data, 4, endian)
-    entry_size = 32 if is_64 else 20
-    if count == 0 or count > 64 or 8 + count * entry_size > len(data):
-        raise InvalidSignature("invalid fat architecture table")
-    result: list[tuple[int, int]] = []
+    if magic not in formats:
+        yield file
+        return
+    endian, wide = formats[magic]
+    count, = file.unpack(endian + "I", 4)
+    stride = 32 if wide else 20
+    if not 1 <= count <= 64:
+        raise InvalidSignature("invalid architecture count")
+    table_end = 8 + count * stride
+    ranges = []
     for index in range(count):
-        entry = 8 + index * entry_size
-        if is_64:
-            offset = _u64(data, entry + 8, endian)
-            size = _u64(data, entry + 16, endian)
-        else:
-            offset = _u32(data, entry + 8, endian)
-            size = _u32(data, entry + 12, endian)
-        if size == 0 or offset > len(data) or size > len(data) - offset:
-            raise InvalidSignature("fat slice is outside the file")
-        result.append((offset, size))
-    return result
+        offset, size = file.unpack(endian + ("QQ" if wide else "II"), 16 + index * stride)
+        ranges.append((offset, size))
+    end = table_end
+    for offset, size in sorted(ranges):
+        if offset < end:
+            raise InvalidSignature("overlapping slices")
+        yield file.part(offset, size)
+        end = offset + size
 
 
-def _code_directory_hash(data: bytes, hash_type: int) -> bytes:
-    if hash_type == 1:
-        return hashlib.sha1(data).digest()
-    if hash_type in (2, 3):
-        return hashlib.sha256(data).digest()
-    if hash_type == 4:
-        return hashlib.sha384(data).digest()
-    raise InvalidSignature(f"unsupported CodeDirectory hash type {hash_type}")
-
-
-def _verify_code_directory(
-    whole_file: bytes, slice_offset: int, slice_size: int, blob: bytes
-) -> None:
-    if len(blob) < 44 or _u32(blob, 0, ">") != CSMAGIC_CODEDIRECTORY:
+def _verify_code_directory(image, blob):
+    (magic, length, version, _, hash_offset, _, _, slots, limit,
+     hash_size, hash_type, _, shift) = blob.unpack(">9I4B")
+    if magic != CSMAGIC_CODEDIRECTORY or length < 44 or length != blob.size:
         raise InvalidSignature("invalid CodeDirectory")
-    length = _u32(blob, 4, ">")
-    if length < 44 or length > len(blob):
-        raise InvalidSignature("invalid CodeDirectory length")
-    version = _u32(blob, 8, ">")
-    hash_offset = _u32(blob, 16, ">")
-    code_slots = _u32(blob, 28, ">")
-    code_limit = _u32(blob, 32, ">")
-    hash_size = blob[36]
-    hash_type = blob[37]
-    page_shift = blob[39]
     if version >= 0x20300:
-        if length < 64:
-            raise InvalidSignature("truncated CodeDirectory v0x20300")
-        code_limit_64 = _u64(blob, 56, ">")
-        if code_limit_64:
-            code_limit = code_limit_64
-    if code_limit == 0 or code_limit > slice_size:
-        raise InvalidSignature("CodeDirectory code limit is outside slice")
-    if hash_size == 0 or hash_size > 64:
-        raise InvalidSignature("invalid CodeDirectory hash size")
-    page_size = code_limit if page_shift == 0 else 1 << page_shift
-    if page_size <= 0 or page_size > (1 << 30):
-        raise InvalidSignature("invalid CodeDirectory page size")
-    expected_slots = (code_limit + page_size - 1) // page_size
-    if code_slots != expected_slots or code_slots == 0:
-        raise InvalidSignature("CodeDirectory code-slot count mismatch")
-    if hash_offset > length or code_slots > (length - hash_offset) // hash_size:
-        raise InvalidSignature("CodeDirectory code hashes are truncated")
+        large_limit, = blob.unpack(">Q", 56)
+        limit = large_limit or limit
+    if not 0 < limit <= image.size or shift > 30:
+        raise InvalidSignature("invalid code limit or page size")
+    algorithm, expected_size = _HASHES.get(hash_type, (None, None))
+    if hash_size != expected_size:
+        raise InvalidSignature("unsupported code hash format")
+    page = 1 << shift if shift else limit
+    if slots != (limit + page - 1) // page:
+        raise InvalidSignature("code-slot count mismatch")
+    hashes = blob.part(hash_offset, slots * hash_size)
 
-    for index in range(code_slots):
-        begin = index * page_size
-        end = min(begin + page_size, code_limit)
-        page = whole_file[slice_offset + begin:slice_offset + end]
-        digest = _code_directory_hash(page, hash_type)[:hash_size]
-        stored_offset = hash_offset + index * hash_size
-        stored = blob[stored_offset:stored_offset + hash_size]
-        if digest != stored:
-            raise InvalidSignature(f"code-slot {index} hash mismatch")
+    # Read a run of slot digests and pages together. Repeatedly seeking
+    # between the file's start and signature for every 4 KiB page is costly.
+    batch = min(_BLOCK // hash_size, max(1, _BLOCK // page))
+    for first in range(0, slots, batch):
+        count = min(batch, slots - first)
+        expected = hashes.read(first * hash_size, count * hash_size)
+        start = first * page
+        length = min(limit - start, count * page)
+        if length > _BLOCK:
+            # A large page (including a single unpaged image) is one digest.
+            digest = algorithm()
+            for off in range(0, length, _BLOCK):
+                digest.update(image.read(start + off, min(_BLOCK, length - off)))
+            actual = digest.digest()[:hash_size]
+        else:
+            data = memoryview(image.read(start, length))
+            actual = b"".join(algorithm(data[i:i + page]).digest()[:hash_size]
+                              for i in range(0, length, page))
+        if expected != actual:
+            raise PageMismatch("code page hash mismatch")
 
 
-def _verify_slice(data: bytes, slice_offset: int, slice_size: int) -> None:
-    image = data[slice_offset:slice_offset + slice_size]
-    if len(image) < 28:
-        raise InvalidSignature("Mach-O slice is too short")
-    thin_formats = {
-        b"\xcf\xfa\xed\xfe": ("<", 32),
-        b"\xfe\xed\xfa\xcf": (">", 32),
-        b"\xce\xfa\xed\xfe": ("<", 28),
-        b"\xfe\xed\xfa\xce": (">", 28),
+def _verify_slice(image):
+    formats = {
+        b"\xcf\xfa\xed\xfe": ("<", 32), b"\xfe\xed\xfa\xcf": (">", 32),
+        b"\xce\xfa\xed\xfe": ("<", 28), b"\xfe\xed\xfa\xce": (">", 28),
     }
-    if image[:4] not in thin_formats:
+    magic = image.read(0, 4)
+    if magic not in formats:
         raise InvalidSignature("slice is not Mach-O")
-    endian, header_size = thin_formats[image[:4]]
-    command_count = _u32(image, 16, endian)
-    command_bytes = _u32(image, 20, endian)
-    if command_count > 4096 or header_size + command_bytes > len(image):
-        raise InvalidSignature("invalid Mach-O load commands")
-    cursor = header_size
-    signature: tuple[int, int] | None = None
-    for _ in range(command_count):
-        command = _u32(image, cursor, endian)
-        command_size = _u32(image, cursor + 4, endian)
-        if command_size < 8 or cursor + command_size > header_size + command_bytes:
-            raise InvalidSignature("invalid Mach-O load command")
-        if command == LC_CODE_SIGNATURE:
-            if command_size < 16 or signature is not None:
+    endian, header_size = formats[magic]
+    count, size = image.unpack(endian + "II", 16)
+    if count > 4096:
+        raise InvalidSignature("invalid load command count")
+    commands = image.part(header_size, size)
+    cursor = 0
+    signature = None
+    for _ in range(count):
+        tag, length = commands.unpack(endian + "II", cursor)
+        if length < 8 or cursor + length > size:
+            raise InvalidSignature("invalid load command")
+        if tag == LC_CODE_SIGNATURE:
+            if length < 16 or signature is not None:
                 raise InvalidSignature("invalid LC_CODE_SIGNATURE")
-            signature = (
-                _u32(image, cursor + 8, endian),
-                _u32(image, cursor + 12, endian),
-            )
-        cursor += command_size
-    if signature is None:
-        raise InvalidSignature("missing LC_CODE_SIGNATURE")
-    data_offset, data_size = signature
-    if data_size < 12 or data_offset > len(image) or data_size > len(image) - data_offset:
-        raise InvalidSignature("code signature is outside slice")
-    superblob = image[data_offset:data_offset + data_size]
-    if _u32(superblob, 0, ">") != CSMAGIC_EMBEDDED_SIGNATURE:
-        raise InvalidSignature("unsupported embedded-signature container")
-    super_length = _u32(superblob, 4, ">")
-    blob_count = _u32(superblob, 8, ">")
-    if (super_length < 12 or super_length > len(superblob) or blob_count > 64 or
-            12 + blob_count * 8 > super_length):
+            signature = image.part(*commands.unpack(endian + "II", cursor + 8))
+        cursor += length
+    if signature is None or cursor != size:
+        raise InvalidSignature("missing signature or invalid command size")
+    magic, length, count = signature.unpack(">III")
+    if magic != CSMAGIC_EMBEDDED_SIGNATURE or count > 64 or 12 + count * 8 > length:
         raise InvalidSignature("invalid embedded-signature index")
-    directories = 0
-    for index in range(blob_count):
-        blob_offset = _u32(superblob, 12 + index * 8 + 4, ">")
-        if blob_offset + 8 > super_length:
-            raise InvalidSignature("signature blob is outside container")
-        blob_length = _u32(superblob, blob_offset + 4, ">")
-        if blob_length < 8 or blob_length > super_length - blob_offset:
-            raise InvalidSignature("invalid signature blob length")
-        blob = superblob[blob_offset:blob_offset + blob_length]
-        if _u32(blob, 0, ">") != CSMAGIC_CODEDIRECTORY:
-            continue
-        _verify_code_directory(data, slice_offset, slice_size, blob)
-        directories += 1
-    if directories == 0:
-        raise InvalidSignature("missing CodeDirectory")
+    container = signature.part(0, length)
+    directories = []
+    for index in range(count):
+        offset, = container.unpack(">I", 16 + index * 8)
+        kind, size = container.unpack(">II", offset)
+        if size < 8:
+            raise InvalidSignature("invalid embedded blob")
+        blob = container.part(offset, size)
+        if kind == CSMAGIC_CODEDIRECTORY:
+            directories.append(blob)
+    if not 1 <= len(directories) <= 6:  # Primary plus up to five alternate slots.
+        raise InvalidSignature("unsupported CodeDirectory count")
+    for blob in directories:
+        _verify_code_directory(image, blob)
+
+
+def verify_stream(stream, before):
+    """True for matching pages, False for a mismatch, None for unverifiable data."""
+    if not stat.S_ISREG(before.st_mode):
+        return None
+    try:
+        for image in _slices(_Region(stream, 0, before.st_size)):
+            _verify_slice(image)
+        result = True
+    except PageMismatch:
+        result = False
+    except (InvalidSignature, OverflowError, struct.error):
+        return None
+    after = os.fstat(stream.fileno())
+    if (not os.path.samestat(before, after) or before.st_size != after.st_size
+            or before.st_ctime_ns != after.st_ctime_ns):
+        return None
+    return result
 
 
 def verify_file(path: Path) -> bool:
     try:
-        data = path.read_bytes()
-        for slice_offset, slice_size in _slices(data):
-            _verify_slice(data, slice_offset, slice_size)
-        return True
-    except (OSError, InvalidSignature, OverflowError, struct.error):
+        with path.open("rb") as stream:
+            return verify_stream(stream, os.fstat(stream.fileno())) is True
+    except InterruptedError:
+        raise
+    except OSError:
         return False
 
 

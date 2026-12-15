@@ -9,6 +9,10 @@
 5. **更新**前保存文稿并退出应用及其辅助程序。选择同名、同标识符的新包，核对来源和版本，点 **备份并安装**。应用主程序和清单都相同但资源不同的包仍会保留原副本。
 6. **移除**时，点应用右侧的 **ⓘ → 移至备份**。需要回退时，直接在 **备份** 里选择旧版。目标位置空闲时点 **恢复**，已有匹配的受管副本时点 **备份并恢复**。文稿和偏好设置会保留。手动复制和旧版安装器留下的应用仍需在 Finder 中管理。
 
+**如何看安装结果**　“代码页一致”表示程序内容与包内记录相符，无法证明发布者身份或保证 iPadOS 允许启动。安装器还会检查常见位置的辅助程序、XPC 服务和扩展。如果提示“不一致”，请先向发布者重新获取完整安装包。标为“未核对”的组件可能超出检查范围或使用了无法识别的格式。
+
+部分 ZIP 缺少 Unix 权限信息。导入时，macPad 会为符合条件的原生辅助程序补回当前用户的执行权限。原 ZIP 和程序签名保持不变。这个修复不改变系统对 Developer ID 签名的判断。详见[真机对照和检查范围](evidence/macpad-import-integrity-20261215.md)。
+
 **如果打开失败**，先看提示里的路径。有匹配的本地副本时，点 **选择其他副本…**。用户目录的副本可以直接点选打开。工作区 `/Applications` 下的副本可通过 **复制到我的应用…** 导入，检查来源并确认安装，再单独点 **打开应用**。也可以从 **已安装应用 → ⓘ** 进入复制流程。版本和标识符相同不能证明发布者身份或可用性。若刚更新过，可从失败提示进入 **查看此应用的备份…**。
 
 例如，测试设备上原有 `/Applications/Sublime Text (4200).app`。选中它并复制到用户目录后，实测可以输入和撤销。原厂同版本的下载件仍被系统拒绝。没有其他副本和备份时，这个流程不会变出一个可运行版本。详见[真机对照](evidence/macpad-app-recovery-20261215.md)。
@@ -72,6 +76,18 @@ the main executable's CodeDirectory pages does **not** authenticate the publishe
 verify the whole bundle, or provide macOS Gatekeeper. The kernel can still refuse
 execution. A signal alone cannot distinguish a policy rejection from memory
 pressure. Preserve the exact device log before diagnosing it.
+
+During import the installer checks up to 32 helpers, XPC services and app
+extensions across 256 directory entries. It budgets 64 MiB of component
+file sizes. A mismatch means the bytes differ from the stored page hashes.
+Get a fresh copy before opening it. Unsupported or over-budget components
+remain unchecked. The inspector can also skip a directory that exceeds the
+remaining entry budget. A partial scan is labeled explicitly.
+
+If a DOS ZIP member lacks Unix mode metadata, the importer can restore
+owner execute permission on a matching native helper in the staged copy.
+Explicit helper permissions stay intact. The original ZIP and signatures
+are unchanged. See the [device comparison](evidence/macpad-import-integrity-20261215.md).
 
 The installer uses private staging, checks links before creating them, locks
 the destination, and publishes by exclusive rename. The current budgets are

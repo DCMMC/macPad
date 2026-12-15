@@ -103,6 +103,30 @@ static void TestLibrary(void) {
 
 int main(void) { @autoreleasepool {
     TestLibrary();
+    NSDictionary *clean = @{@"main":@"matched", @"launch":@"untested",
+        @"components":@{@"matched":@4, @"failed":@0, @"unchecked":@0, @"truncated":@NO}};
+    assert([CodePageSummary(clean, NO) containsString:@"主程序代码页一致"]);
+    assert([CodePageSummary(clean, YES) containsString:@"4 matched"]);
+    NSString *zipSummary = MacWSInstallationSummary(@{@"codePages":clean, @"restoredExecutables":@1});
+    assert([zipSummary containsString:@"ZIP"]);
+    assert(![MacWSInstallationSummary(@{@"codePages":clean}) containsString:@"ZIP"]);
+    assert(![CodePageSummary(clean, YES) containsString:@"Review"]);
+    NSMutableDictionary *partial = [clean mutableCopy];
+    partial[@"components"] = @{@"matched":@2, @"failed":@1, @"unchecked":@1,
+        @"truncated":@YES, @"samples":@[@"Helper.xpc", NSNull.null, @"a/b", @"beyond"]};
+    NSString *warning = CodePageSummary(partial, YES);
+    assert([warning containsString:@"1 mismatched, 1 unchecked"]);
+    assert([warning containsString:@"Partial component scan"]);
+    assert([warning containsString:@"Helper.xpc"]);
+    assert(![warning containsString:@"a/b"] && ![warning containsString:@"beyond"]);
+    assert([CodePageSummary(partial, NO) containsString:@"重新获取"]);
+    assert([MacWSInstallationSummary(@{@"codePages":partial}) containsString:@"Helper.xpc"]);
+    assert(!CodePageSummary(nil, YES).length && !CodePageSummary((id)NSNull.null, NO).length);
+    partial[@"components"] = @{@"matched":NSNull.null};
+    assert(!CodePageSummary(partial, NO).length);
+    partial[@"components"] = @{@"matched":@32, @"failed":@1, @"unchecked":@1, @"truncated":@NO};
+    assert(!CodePageSummary(partial, NO).length);
+    assert(MacWSInstallationSummary(@{}).length);
     NSString *path = @"/Applications/Two Words.app";
     NSURL *source = [NSURL fileURLWithPath:@"/input/Archive.zip"];
     assert(!RunHelper(@[@"arg", @"arg", @"arg", @"arg", @"arg", @"arg", @"arg"], 1));
@@ -175,6 +199,8 @@ int main(void) { @autoreleasepool {
         success = picker.split("- (void)offerOpenRestoredPath:")[1].split("didSelectRowAtIndexPath:")[0]
         self.assertLess(success.index("handler:^"), success.index("openSelectedPath:path"))
         self.assertIn('result[@"alreadyInstalled"]', installer)
+        self.assertIn("MacWSInstallationSummary(result)", installer.split("NSString *proposal =")[1]
+                      .split("UIAlertController *sheet")[0])
         self.assertIn("MacWSInstalledResultPath(result)", installer)
         self.assertNotIn("open(path)", installer.split("- (void)showResult:")[1])
 

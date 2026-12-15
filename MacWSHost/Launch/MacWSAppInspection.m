@@ -221,10 +221,66 @@ void MacWSMoveLibraryApp(NSString *path, NSString *receipt, BOOL restore, NSStri
     });
 }
 
+static NSString *CodePageSummary(NSDictionary *pages, BOOL english) {
+    if (![pages isKindOfClass:NSDictionary.class] || ![pages[@"main"] isEqual:@"matched"] ||
+        ![pages[@"launch"] isEqual:@"untested"]) return @"";
+    NSDictionary *parts = pages[@"components"];
+    if (![parts isKindOfClass:NSDictionary.class]) return @"";
+    for (NSString *key in @[@"matched", @"failed", @"unchecked"]) {
+        NSNumber *value = parts[key];
+        if (![value isKindOfClass:NSNumber.class] || value.unsignedIntegerValue > 32 ||
+            ![value isEqualToNumber:@(value.unsignedIntegerValue)]) return @"";
+    }
+    NSUInteger matched = [parts[@"matched"] unsignedIntegerValue];
+    NSUInteger failed = [parts[@"failed"] unsignedIntegerValue];
+    NSUInteger unchecked = [parts[@"unchecked"] unsignedIntegerValue];
+    if (matched + failed + unchecked > 32 || ![parts[@"truncated"] isKindOfClass:NSNumber.class])
+        return @"";
+    NSMutableArray *lines = [NSMutableArray arrayWithObject:
+        english ? @"Main executable code pages match." : @"主程序代码页一致"];
+    if (matched + failed + unchecked) {
+        [lines addObject:[NSString stringWithFormat:english
+            ? @"Components · %lu matched, %lu mismatched, %lu unchecked"
+            : @"辅助组件 · %lu 个一致，%lu 个不一致，%lu 个未核对",
+            (unsigned long)matched, (unsigned long)failed, (unsigned long)unchecked]];
+    }
+    if ([parts[@"truncated"] boolValue])
+        [lines addObject:english ? @"Partial component scan" : @"仅检查了部分组件"];
+    NSArray *samples = parts[@"samples"];
+    if ((failed || unchecked) && [samples isKindOfClass:NSArray.class]) {
+        NSMutableArray *names = [NSMutableArray array];
+        for (NSUInteger i = 0; i < MIN(samples.count, 3u); i++) {
+            NSString *name = samples[i];
+            if (![name isKindOfClass:NSString.class] || !name.length || name.length > 128 ||
+                [name containsString:@"/"] || [name containsString:@"\\"] ||
+                [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound)
+                continue;
+            [names addObject:name];
+        }
+        if (names.count) [lines addObject:[(english ? @"Review · " : @"请核对 · ")
+            stringByAppendingString:[names componentsJoinedByString:english ? @", " : @"、"]]];
+    }
+    if (failed) [lines addObject:english
+        ? @"Get a fresh copy from the publisher before opening."
+        : @"请先从发布者处重新获取完整安装包，再打开应用。"];
+    return [lines componentsJoinedByString:@"\n"];
+}
+
 NSString *MacWSInstallationSummary(NSDictionary *result) {
-    NSString *details = DependencySummary(result, English());
-    return [NSString stringWithFormat:@"%@%@%@", details, details.length ? @"\n" : @"",
-            Text(@"尚未验证启动", @"Launch untested")];
+    BOOL english = English();
+    NSMutableArray *lines = [NSMutableArray array];
+    NSString *pages = CodePageSummary(result[@"codePages"], english);
+    NSString *details = DependencySummary(result, english);
+    if (pages.length) [lines addObject:pages];
+    NSNumber *restored = result[@"restoredExecutables"];
+    if (pages.length && [restored isKindOfClass:NSNumber.class] && restored.integerValue > 0 &&
+        restored.unsignedIntegerValue <= [result[@"codePages"][@"components"][@"matched"] unsignedIntegerValue])
+        [lines addObject:[NSString stringWithFormat:english
+            ? @"Restored missing ZIP permissions for %lu helpers."
+            : @"已为 %lu 个辅助程序补回 ZIP 缺失的执行权限", (unsigned long)restored.unsignedIntegerValue]];
+    if (details.length) [lines addObject:details];
+    [lines addObject:english ? @"Publisher and launch unverified." : @"尚未验证发布者身份和能否启动"];
+    return [lines componentsJoinedByString:@"\n"];
 }
 
 static NSString *ComponentDependencies(NSDictionary *children, BOOL english) {

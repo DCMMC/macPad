@@ -18,7 +18,7 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "layout/usr/macOS/bin"))
-from macws_apps import archive, bundle, install, maintenance, tree
+from macws_apps import archive, bundle, components, install, maintenance, tree
 sys.path.pop(0)
 
 
@@ -272,7 +272,164 @@ class SignedAppInstall(Guest):
         result = install.install(self.source, self.root, preview=True)
         self.assertFalse(result["installed"])
         self.assertEqual(list(self.apps.iterdir()), [])
+        self.assertEqual(result["codePages"], {
+            "main": "matched", "launch": "untested",
+            "components": dict(matched=0, failed=0, unchecked=0, truncated=False, samples=[])})
         self.verify_copy(install.install(self.source, self.root))
+
+    def add_component(self, relative):
+        path = self.source / "Contents" / relative
+        if path.suffix in (".xpc", ".appex", ".app"):
+            contents = path / "Contents"
+            contents.mkdir(parents=True)
+            (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": path.stem}))
+            path = contents / "MacOS" / path.stem
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(self.fixture / self.executable, path)
+        path.chmod(0o755)
+        return path
+
+    def change_code_page(self, binary):
+        data = bytearray(binary.read_bytes())
+        start, _ = next(bundle.native_slices(io.BytesIO(data), len(data)))
+        data[start + 28] ^= 1  # Reserved header byte inside the signed first code page.
+        binary.write_bytes(data)
+
+    def test_component_code_pages_are_advisory_and_preserve_input(self):
+        paths = [self.add_component(name) for name in (
+            "MacOS/Worker", "XPCServices/Index.xpc", "PlugIns/Reader.appex")]
+        good = install.install(self.source, self.root, preview=True)["codePages"]
+        self.assertEqual(good["components"], dict(matched=3, failed=0, unchecked=0,
+                                                  truncated=False, samples=[]))
+        self.assertEqual(good["launch"], "untested")
+        for path in paths:
+            self.change_code_page(path)
+        paths.append(self.add_component("Helpers/Other.app"))
+        paths.append(self.source / self.executable)
+        before = {path: (path.read_bytes(), stat.S_IMODE(path.stat().st_mode)) for path in paths}
+        preview = install.install(self.source, self.root, preview=True)
+        self.assertFalse(list(self.apps.iterdir()))
+        report = preview["codePages"]
+        self.assertEqual((report["main"], report["launch"]), ("matched", "untested"))
+        children = report["components"]
+        self.assertEqual((children["matched"], children["failed"], children["unchecked"]), (1, 3, 0))
+        self.assertFalse(children["truncated"])
+        self.assertCountEqual(children["samples"], ["Worker", "Index.xpc", "Reader.appex"])
+        result = self.cli("--offer-update", "--", self.source)
+        self.assertTrue(result["installed"])
+        self.assertEqual(result["codePages"], report)
+        for source, expected in before.items():
+            for path in (source, self.target / source.relative_to(self.source)):
+                self.assertEqual((path.read_bytes(), stat.S_IMODE(path.stat().st_mode)), expected)
+
+    def test_component_code_page_budget_and_samples_are_bounded(self):
+        names = [f"Tool{i}" for i in range(5)]
+        for name in names:
+            self.add_component("Helpers/" + name)
+        with patch.object(components, "_MAX_COMPONENTS", 2):
+            limited = install.install(self.source, self.root, preview=True)["codePages"]["components"]
+        self.assertTrue(limited["truncated"])
+        self.assertEqual(limited["matched"], 2)
+        with patch.object(install, "COMPONENT_BYTES", 0), \
+                patch.object(install, "verify_stream", side_effect=AssertionError("over budget")):
+            report = install.install(self.source, self.root, preview=True)["codePages"]
+        self.assertEqual(report["main"], "matched")
+        children = report["components"]
+        self.assertEqual((children["matched"], children["failed"], children["unchecked"]), (0, 0, 5))
+        self.assertEqual(len(children["samples"]), 3)
+        self.assertTrue(set(children["samples"]).issubset(names))
+        with patch.object(install, "COMPONENT_BYTES", (self.source / self.executable).stat().st_size):
+            result = install.install(self.source, self.root)
+        self.assertTrue(result["installed"])
+        children = result["codePages"]["components"]
+        self.assertEqual((children["matched"], children["failed"], children["unchecked"]), (1, 0, 4))
+
+    def test_component_check_cancellation_cleans_stage_before_publication(self):
+        child = self.add_component("Helpers/Worker")
+        original = child.read_bytes()
+        with patch.object(install, "verify_stream", side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                install.install(self.source, self.root, offer_update=True)
+        self.assertEqual(child.read_bytes(), original)
+        self.assertEqual(list(self.apps.iterdir()), [])
+        self.assertFalse((self.apps.parent / maintenance.STORE).exists())
+
+    def test_unreadable_component_layout_is_not_a_confirmed_page_mismatch(self):
+        helper = self.add_component("XPCServices/Legacy.xpc")
+        helper.write_bytes(b"#!/bin/sh\nexit 0\n")
+        alias = self.add_component("PlugIns/Alias.appex")
+        alias.unlink()
+        alias.symlink_to(os.path.relpath(self.source / self.executable, alias.parent))
+        result = install.install(self.source, self.root)
+        self.assertTrue(result["installed"])
+        children = result["codePages"]["components"]
+        self.assertEqual((children["matched"], children["failed"], children["unchecked"]), (0, 0, 2))
+        self.assertCountEqual(children["samples"], ["Legacy.xpc", "Alias.appex"])
+
+    def test_zip_missing_unix_mode_only_repairs_checked_native_helpers_in_staging(self):
+        worker = self.add_component("Helpers/Worker")
+        service = self.add_component("XPCServices/Read.xpc")
+        explicit = self.add_component("Helpers/IntentionallyOff")
+        bad = self.add_component("Helpers/Changed")
+        self.change_code_page(bad)
+        resource = self.add_component("Resources/Example")
+        with zipfile.ZipFile(self.zip, "w") as archive_file:
+            for path in self.source.rglob("*"):
+                if not path.is_file() or path.is_symlink():
+                    continue
+                name = "Folder/" + path.relative_to(self.source.parent).as_posix()
+                entry = zipfile.ZipInfo(name)
+                entry.create_system = 3 if path == explicit else 0
+                entry.external_attr = ((stat.S_IFREG | 0o644) << 16) if path == explicit else 32
+                archive_file.writestr(entry, path.read_bytes())
+        original = self.zip.read_bytes()
+        with patch.object(install, "COMPONENT_BYTES", 0):
+            preview = install.install(self.zip, self.root, preview=True)
+            self.assertNotIn("restoredExecutables", preview)
+        installed = install.install(self.zip, self.root)
+        self.assertEqual(installed["restoredExecutables"], 2)
+        self.assertEqual(installed["codePages"]["components"]["failed"], 1)
+        self.assertEqual(self.zip.read_bytes(), original)
+        for path in (worker, service, explicit, bad, resource):
+            dest = self.target / path.relative_to(self.source)
+            self.assertEqual(stat.S_IMODE(dest.stat().st_mode),
+                             0o744 if path in (worker, service) else 0o644)
+            self.assertEqual(dest.read_bytes(), path.read_bytes())
+        duplicate = install.install(self.zip, self.root, offer_update=True)
+        self.assertTrue(duplicate["alreadyInstalled"])
+
+    def test_direct_bundle_without_helper_execute_permission_stays_unchanged(self):
+        helper = self.add_component("Helpers/Worker")
+        helper.chmod(0o644)
+        result = install.install(self.source, self.root)
+        self.assertNotIn("restoredExecutables", result)
+        self.assertEqual(result["codePages"]["components"]["matched"], 1)
+        for path in (helper, self.target / helper.relative_to(self.source)):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+
+    def test_budget_limited_zip_review_and_install_choose_the_same_helpers(self):
+        def write_zip(names):
+            with zipfile.ZipFile(self.zip, "w") as archive_file:
+                for rel in ("Contents/Info.plist", self.executable):
+                    archive_file.write(self.source / rel, self.fixture.name + "/" + str(rel))
+                for name in names:
+                    entry = zipfile.ZipInfo(self.fixture.name + "/Contents/Helpers/" + name)
+                    entry.create_system, entry.external_attr = 0, 32
+                    archive_file.writestr(entry, (self.source / self.executable).read_bytes())
+
+        write_zip(["Z", "A"])
+        with patch.object(components, "_MAX_ENTRIES", 1):
+            preview = install.install(self.zip, self.root, preview=True)
+            self.assertTrue(preview["codePages"]["components"]["truncated"])
+            self.assertNotIn("restoredExecutables", preview)
+        with patch.object(install, "COMPONENT_BYTES", (self.source / self.executable).stat().st_size):
+            initial = install.install(self.zip, self.root)
+            self.assertEqual(initial["restoredExecutables"], 1)
+            self.assertEqual(initial["codePages"]["components"]["samples"], ["Z"])
+            write_zip(["A", "Z"])
+            repeat = install.install(self.zip, self.root, offer_update=True)
+            self.assertTrue(repeat["alreadyInstalled"])
+            self.assertEqual(initial["codePages"], repeat["codePages"])
 
     def cli(self, *args, success=True):
         # Use the production parser and output contract with a disposable guest.
@@ -325,7 +482,7 @@ class SignedAppInstall(Guest):
         self.assertTrue(repeat["alreadyInstalled"])
         self.assertFalse(repeat["installed"])
         self.assertNotIn("update", repeat)
-        for key in ("path", "name", "version", "receipt", "diagnostics", "minimum", "architecture"):
+        for key in ("path", "name", "version", "receipt", "diagnostics", "minimum", "architecture", "codePages"):
             self.assertEqual(repeat[key], first[key])
         self.assertEqual(self.target.stat().st_ino, inode)
         self.assertEqual(self.cli("--list-removed")["backups"], [])
@@ -459,6 +616,7 @@ class SignedAppInstall(Guest):
         offer = install.install(self.source, self.root, offer_update=True)
         self.assertEqual(offer["previous"], "1.0")
         self.assertFalse(offer["installed"])
+        self.assertEqual(offer["codePages"]["launch"], "untested")
         self.verify_copy(first)
         return first, offer["update"]
 
@@ -615,17 +773,14 @@ class SignedAppInstall(Guest):
         manifest.write_bytes(plistlib.dumps(info))
         self.reject(self.source, "14.0.0")
         manifest.write_bytes(original)
-        binary = self.source / self.executable
-        data = bytearray(binary.read_bytes())
-        start, _ = next(bundle.native_slices(io.BytesIO(data), len(data)))
-        data[start + 28] ^= 1  # Reserved header byte inside the signed first code page.
-        binary.write_bytes(data)
+        self.change_code_page(self.source / self.executable)
         self.reject(self.source, "代码页")
 
     def test_multi_zip_requires_exact_choice_and_excludes_nested_apps(self):
         with zipfile.ZipFile(self.zip, "w", compression=zipfile.ZIP_DEFLATED) as z:
             z.writestr("Readme", "ignored")
             z.writestr("Other.app/Contents/Helpers/Nested.app/data", b"not a standalone app")
+            z.write(self.source / self.executable, "Other.app/Contents/Helpers/Worker")
             for path in self.source.rglob("*"):
                 name = "Install/" + path.relative_to(self.source.parent).as_posix()
                 if path.is_symlink():
@@ -636,10 +791,11 @@ class SignedAppInstall(Guest):
                 elif path.is_file():
                     z.writestr(name, path.read_bytes())  # No executable bits.
         selected = "Install/" + self.fixture.name
-        self.assertEqual(install.install(self.zip, self.root), {"choices": [selected, "Other.app"]})
-        self.assertEqual(list(self.apps.iterdir()), [])
-        self.reject(self.zip, selected="../" + selected)
-        self.verify_copy(install.install(self.zip, self.root, selected=selected))
+        with patch.object(install, "verify_stream", side_effect=AssertionError("unselected helper")):
+            self.assertEqual(install.install(self.zip, self.root), {"choices": [selected, "Other.app"]})
+            self.assertEqual(list(self.apps.iterdir()), [])
+            self.reject(self.zip, selected="../" + selected)
+            self.verify_copy(install.install(self.zip, self.root, selected=selected))
 
     @unittest.skipUnless(shutil.which("ditto"), "Apple ditto unavailable")
     def test_real_mac_zip_preserves_framework_links_and_signature(self):

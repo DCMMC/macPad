@@ -197,8 +197,8 @@ static NSString *Text(NSString *zh, NSString *en) {
         NSString *note = Text(
             @"请先保存文稿并退出应用。仅在信任新版本来源时继续。名称和标识符相同不能验证发布者。原版本将保存在「已安装应用」的「备份」中，仍占用储存空间。",
             @"Save your work and quit the app. Only continue if you trust the source. The same name and ID do not verify the publisher. Installed Apps → Backups keeps the previous version on disk.");
-        NSString *message = [NSString stringWithFormat:@"%@\n%@ → %@\n\n%@", path,
-            result[@"previous"] ?: @"", result[@"version"] ?: @"", note];
+        NSString *message = [NSString stringWithFormat:@"%@\n%@ → %@\n\n%@\n\n%@", path,
+            result[@"previous"] ?: @"", result[@"version"] ?: @"", MacWSInstallationSummary(result), note];
         UIAlertController *sheet = [UIAlertController alertControllerWithTitle:
             Text(@"安装这个版本？", @"Install This Version?") message:message
             preferredStyle:UIAlertControllerStyleAlert];

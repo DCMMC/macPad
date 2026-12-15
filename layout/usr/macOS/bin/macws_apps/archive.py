@@ -54,11 +54,13 @@ def _zip(source, dest):
         if not end or end[zipfile._ECD_SIZE] > 32 << 20 or end[zipfile._ECD_ENTRIES_TOTAL] > MAX_ENTRIES:
             raise ValueError("ZIP 目录过大、文件过多或数据不完整")
         with zipfile.ZipFile(stream) as archive:
-            _unpack_zip(archive, tree)
+            missing_modes = _unpack_zip(archive, tree)
     tree.finish()
+    return missing_modes
 
 
 def _unpack_zip(archive, tree):
+    missing_modes = set()
     items = archive.infolist()
     if len(items) > MAX_ENTRIES or sum(i.file_size for i in items) > MAX_BYTES:
         raise ValueError("ZIP 解压后过大或文件过多")
@@ -75,6 +77,11 @@ def _unpack_zip(archive, tree):
             _write(tree, name, "d" if item.is_dir() else kind, f, item.file_size, mode)
             if f.read(1):
                 raise ValueError("ZIP 文件大小与目录不匹配")
+        # A DOS entry can carry only DOS attributes. Do not infer missing
+        # permissions from a staged 0644 mode, which may be intentional.
+        if item.create_system == 0 and not item.external_attr >> 16 and not item.is_dir():
+            missing_modes.add(name)
+    return missing_modes
 
 
 @contextmanager
@@ -148,7 +155,8 @@ def _dmg(source, dest, reader):
     tree.finish()
 
 
-def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=None) -> None:
+def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=None):
+    """Return the exact ZIP member names lacking Unix modes, if any."""
     suffix = source.suffix.lower()
     if source.is_symlink():
         raise ValueError("请选择实际文件，不能使用替身")
@@ -160,8 +168,9 @@ def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=
     if suffix == ".pkg":
         extract_pkg(source, dest, guest_version=guest_version)
         return
+    missing_modes = None
     if suffix == ".zip":
-        _zip(source, dest)
+        missing_modes = _zip(source, dest)
     elif suffix == ".dmg":
         _dmg(source, dest, reader or (READER if READER.is_file() else READER_FALLBACK))
     else:
@@ -173,6 +182,8 @@ def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=
             payload = dest / ".payload"
             payload.mkdir()
             extract_pkg(packages[0], payload, guest_version=guest_version)
+            return None  # The inner PKG carries its own mode information.
+    return missing_modes
 
 
 def bundles(dest):

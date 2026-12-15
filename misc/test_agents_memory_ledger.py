@@ -7,6 +7,26 @@ AGENTS = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text()
 
 
 class AgentsMemoryLedgerContract(unittest.TestCase):
+    def test_initial_project_context_distinguishes_workspace_and_user_imports(self):
+        # The 2026-12-15 agent context ended at byte 32768, before the ledger.
+        # A reference found only in the later historical sections is insufficient.
+        prefix = AGENTS.encode("utf-8")[:32768].decode("utf-8", errors="ignore")
+        heading = "**Workspace signing history and Control Center imports**"
+        _, marker, body = prefix.partition(heading)
+        self.assertTrue(marker, "Keep the import summary in the first 32 KiB")
+        summary = " ".join(body.lstrip().partition("\n\n")[0].split())
+        for witness in (
+            "postinst.sh", "sign_installed.sh", "autosignd",
+            "macws_install_app.py", "UID 501", "preserves original signatures",
+            "does not invoke the workspace signing tools", "bounded code-page checks",
+            "Keep whole-bundle scans off ordinary launches",
+            "unsuitable CT policy 0x20", "Developer ID", "Sublime Text 4200",
+            "No trial established that re-signing alone",
+            "macpad-app-recovery-20261215.md", "macpad-import-integrity-20261215.md",
+        ):
+            with self.subTest(witness=witness):
+                self.assertIn(witness, summary)
+
     def test_local_agent_memory_reconciliation_is_recorded(self):
         for witness in (
             "Local agent-memory reconciliation (corrected audit: 2026-10-07)",

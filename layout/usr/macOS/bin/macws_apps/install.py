@@ -2,12 +2,66 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import plistlib
+import stat
 import tempfile
 
+from macws_verify_code_signature import verify_stream
+from . import bundle
 from .archive import bundles, extract
-from .bundle import inspect
+from .components import directory
+from .inspection import visit_component_images
 from .maintenance import LIBRARY, library, publish
+
+
+COMPONENT_BYTES = 64 << 20
+
+
+def _native_tool(stream, size):
+    """Use the importer's macOS executable rules, including its platform checks."""
+    try:
+        return any(bundle._inspect_slice(stream, start, length)
+                   for start, length in bundle.native_slices(stream, size))
+    except ValueError:
+        return False
+
+
+def _component_pages(app, executable, member, missing_modes):
+    """Advisory checks in the selected staging directory, never on launch."""
+    remaining = COMPONENT_BYTES
+    matched = failed = restored = 0
+
+    def check(stream, st, info, loader, name):
+        nonlocal remaining, matched, failed, restored
+        if st.st_size <= remaining:
+            remaining -= st.st_size
+            outcome = verify_stream(stream, st)
+            if outcome is True:
+                # Only an explicit ZIP provenance record can opt a helper in.
+                # Use this same staged descriptor and leave source files alone.
+                if (missing_modes and stat.S_IMODE(st.st_mode) == 0o644
+                        and st.st_nlink == 1 and st.st_uid == os.geteuid()
+                        and "/".join((member, *loader, name)) in missing_modes
+                        and (info is None or info.get("CFBundleExecutable") == name)
+                        and _native_tool(stream, st.st_size)):
+                    if os.fstat(stream.fileno()).st_ctime_ns != st.st_ctime_ns:
+                        return dict(reason="unchecked")
+                    os.fchmod(stream.fileno(), 0o744)
+                    restored += 1
+                matched += 1
+                return {}
+            if outcome is False:
+                failed += 1
+                return dict(reason="page-mismatch")
+        return dict(reason="unchecked")
+
+    with directory(app, "Contents") as contents:
+        with directory(contents, "MacOS") as folder:
+            main = os.stat(executable, dir_fd=folder, follow_symlinks=False)
+        report = visit_component_images(contents, main, check, stable=True)
+    return dict(matched=matched, failed=failed, unchecked=report["count"] - matched - failed,
+                truncated=report["truncated"], samples=[row["name"] for row in report["samples"]]), restored
 
 
 def install(source: Path, root: Path, *, reader=None, selected=None, preview=False,
@@ -23,7 +77,7 @@ def install(source: Path, root: Path, *, reader=None, selected=None, preview=Fal
         with tempfile.TemporaryDirectory(prefix=".macpad-import-", dir=folder) as temp:
             stage = Path(temp)
             before = source.lstat()
-            extract(source, stage, reader, guest_version=guest)
+            missing_modes = extract(source, stage, reader, guest_version=guest)
             after = source.lstat()
             if (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
                     after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
@@ -39,7 +93,12 @@ def install(source: Path, root: Path, *, reader=None, selected=None, preview=Fal
             app = choices.get(selected) if selected is not None else found[0]
             if not app:
                 raise ValueError("安装包中找不到选中的应用")
-            result = inspect(app, guest)
+            result = bundle.inspect(app, guest)
+            children, restored = _component_pages(app, result["executable"],
+                                                  app.relative_to(stage).as_posix(), missing_modes)
+            result["codePages"] = dict(main="matched", launch="untested", components=children)
+            if restored:
+                result["restoredExecutables"] = restored
             result.update(path=LIBRARY + app.name, installed=False)
             if not preview:
                 result.update(publish(root, home, apps, app, result,

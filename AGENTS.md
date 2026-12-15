@@ -326,6 +326,30 @@ Power, heat and memory:
 
 Application-specific memory:
 
+**Workspace signing history and Control Center imports**
+
+- The workspace historically used `postinst.sh` for deployment,
+  `sign_installed.sh` for installed software and `autosignd` for on-demand
+  signing. The Guide records [Office and Valheim installation](https://github.com/DCMMC/MacWSBootingGuide/blob/cb2db2f34f57d2e87d319a64a3182f58e4cae433/docs/evidence/app-smoke-20260810/README.md)
+  and [the htop dependency failure](https://github.com/DCMMC/MacWSBootingGuide/blob/cb2db2f34f57d2e87d319a64a3182f58e4cae433/docs/evidence/autosignd-dependency-closure-20260906.md).
+  Those observations cover specific installations and launches.
+- Control Center imports use `macws_install_app.py` as UID 501. The importer
+  preserves original signatures and does not invoke the workspace signing
+  tools. It checks the selected main executable and performs bounded code-page
+  checks on auxiliary components. Keep whole-bundle scans off ordinary launches.
+  Report incomplete coverage separately. Only restore an auxiliary executable's
+  missing owner execute bit in staging for a DOS ZIP member without Unix modes,
+  after positive native image and code-page checks. Preserve explicit modes.
+  Keep the traversal order stable across update preview and confirmation. See
+  `docs/evidence/macpad-import-integrity-20261215.md`.
+- In the AMFI message `unsuitable CT policy 0x20`, the value `0x20` (decimal
+  32) identifies the Developer ID policy in [Apple's CoreTrust header](https://github.com/apple-oss-distributions/xnu/blob/xnu-8792.81.2/EXTERNAL_HEADERS/coretrust/CTEvaluate.h#L182).
+  Code-page integrity alone cannot establish OS admission. The two Sublime
+  Text 4200 copies had matching arm64 `__text` hashes and different signing
+  identifiers. The preparation history is incomplete. No trial established
+  that re-signing alone explained the different outcomes. See
+  `docs/evidence/macpad-app-recovery-20261215.md`.
+
 - The local app library uses the Host catalog and installer in
   `MacWSHost/Launch/`, the unprivileged helper in
   `layout/usr/macOS/bin/macws_apps/`, and hostd's canonical bundle resolver.
