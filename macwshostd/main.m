@@ -60,6 +60,7 @@
 #import "Applications/MacWSProcessIdentity.h"
 #import "Applications/MacWSApplicationSessions.h"
 #import "Applications/MacWSLaunchChecks.h"
+#import "Applications/MacWSLaunchExit.h"
 #import "Applications/MacWSApplicationRetirement.h"
 #import "Documents/MacWSDocumentDelivery.h"
 #import "MacWSHostLog.h"
@@ -1492,7 +1493,7 @@ static uint64_t ReadWindowMetricsGeneration(pid_t pid) {
 
 static BOOL WaitForWindowMetricsFlagsAfterGeneration(
         pid_t pid, NSTimeInterval timeout, uint32_t requiredFlags,
-        uint64_t minimumGenerationExclusive, int *exitStatusOut,
+        uint64_t minimumGenerationExclusive, MacWSLaunchExit *exitOut,
         BOOL *workspacePanel) {
     if (workspacePanel) *workspacePanel = NO;
     char path[PATH_MAX];
@@ -1510,12 +1511,7 @@ static BOOL WaitForWindowMetricsFlagsAfterGeneration(
     // to the normal startup cadence instead of polling every frame.
     useconds_t delay = minimumGenerationExclusive ? 16000 : 100000;
     while (clock_gettime_nsec_np(CLOCK_MONOTONIC) < deadline) {
-        int status = 0;
-        pid_t waited = waitpid(pid, &status, WNOHANG);
-        if (waited == pid) {
-            if (exitStatusOut) *exitStatusOut = status;
-            return NO;
-        }
+        if (MacWSTryReapLaunch(pid, exitOut)) return NO;
 
         int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
         if (fd >= 0) {
@@ -1580,16 +1576,16 @@ static BOOL WaitForWindowMetricsFlagsAfterGeneration(
 
 static BOOL WaitForWindowMetricsFlags(pid_t pid, NSTimeInterval timeout,
                                       uint32_t requiredFlags,
-                                      int *exitStatusOut) {
+                                      MacWSLaunchExit *exitOut) {
     return WaitForWindowMetricsFlagsAfterGeneration(
-        pid, timeout, requiredFlags, 0, exitStatusOut, NULL);
+        pid, timeout, requiredFlags, 0, exitOut, NULL);
 }
 
 static BOOL WaitForWindowMetrics(pid_t pid, NSTimeInterval timeout,
-                                 int *exitStatusOut) {
+                                 MacWSLaunchExit *exitOut) {
     return WaitForWindowMetricsFlags(pid, timeout,
                                      MacWSStreamWindowVisible,
-                                     exitStatusOut);
+                                     exitOut);
 }
 
 // launchd reaps macwshostd itself, but a successfully launched macOS app is
@@ -1632,7 +1628,8 @@ static void BeginApplicationChildReaper(pid_t pid, NSString *identifier) {
     });
 }
 
-static BOOL WaitForAppInputEndpoint(pid_t pid, NSTimeInterval timeout) {
+static BOOL WaitForLaunchEndpoint(pid_t pid, NSTimeInterval timeout,
+                                  MacWSLaunchExit *launch) {
     if (pid <= 1) return NO;
     char path[PATH_MAX] = {0};
     int length = snprintf(path, sizeof(path),
@@ -1640,7 +1637,9 @@ static BOOL WaitForAppInputEndpoint(pid_t pid, NSTimeInterval timeout) {
     if (length <= 0 || (size_t)length >= sizeof(path)) return NO;
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
     while (deadline.timeIntervalSinceNow > 0) {
-        if (kill(pid, 0) != 0 && errno == ESRCH) return NO;
+        if (launch && launch->child == pid) {
+            if (MacWSTryReapLaunch(pid, launch)) return NO;
+        } else if (kill(pid, 0) != 0 && errno == ESRCH) return NO;
         if (IsSocket(path)) return YES;
         NSTimeInterval left = deadline.timeIntervalSinceNow;
         if (left > 0) usleep((useconds_t)(MIN(left, 0.05) * 1000000));
@@ -1648,14 +1647,17 @@ static BOOL WaitForAppInputEndpoint(pid_t pid, NSTimeInterval timeout) {
     return NO;
 }
 
-// Race two real readiness witnesses instead of withholding the launch event
-// for three seconds: a window may already exist, otherwise send exactly one
-// native reopen as soon as the target's input endpoint has been published.
+static BOOL WaitForAppInputEndpoint(pid_t pid, NSTimeInterval timeout) {
+    return WaitForLaunchEndpoint(pid, timeout, NULL);
+}
+
+// Race the first window against application readiness without a fixed grace
+// period. User-library launches also need a main-queue publication (below).
 // Runtime-confirmed 2026-09-12: Excel 21855, PowerPoint 23558 and Sublime
 // 23729 waited ~3.05 s before application-reopen was sent. No visible metrics
 // or protocol checks are relaxed by this admission policy.
 static BOOL WaitForInitialApplicationWindow(pid_t pid, NSTimeInterval timeout,
-                                            int *exitStatusOut, BOOL *workspacePanel);
+                                            MacWSLaunchExit *exitOut, BOOL *workspacePanel);
 
 static BOOL SendAppInputRecord(pid_t pid, MacWSInputRecord *record,
                                int *errorOut) {
@@ -1718,10 +1720,10 @@ static BOOL RequestFinderBrowserWindow(pid_t pid, NSTimeInterval timeout) {
     HostLog(@"finder-bootstrap pid=%d action=appkit-command-n sent=%@ "
             "errno=%d", pid, sent ? @"YES" : @"NO", sendError);
     if (!sent) return NO;
-    int exitStatus = -1;
-    BOOL ready = WaitForWindowMetrics(pid, timeout, &exitStatus);
+    MacWSLaunchExit exitInfo = {.status = -1};
+    BOOL ready = WaitForWindowMetrics(pid, timeout, &exitInfo);
     HostLog(@"finder-bootstrap pid=%d result=%@ exit-status=%d", pid,
-            ready ? @"window-ready" : @"no-visible-window", exitStatus);
+            ready ? @"window-ready" : @"no-visible-window", exitInfo.status);
     return ready;
 }
 
@@ -1734,8 +1736,8 @@ static BOOL RequestFinderBrowserWindow(pid_t pid, NSTimeInterval timeout) {
 // ordering it on screen. Deliver that exact public NSApplicationDelegate
 // lifecycle inside the owning process and require a visible metrics entry.
 static BOOL ReopenForPresentation(pid_t pid, NSTimeInterval timeout,
-                                  BOOL *workspacePanel, int *exitStatusOut) {
-    if (!WaitForAppInputEndpoint(pid, MIN(timeout, 5.0))) {
+                                  BOOL *workspacePanel, MacWSLaunchExit *exitOut) {
+    if (!WaitForLaunchEndpoint(pid, MIN(timeout, 5.0), exitOut)) {
         HostLog(@"application-reopen pid=%d result=no-appinput-endpoint", pid);
         return NO;
     }
@@ -1756,16 +1758,16 @@ static BOOL ReopenForPresentation(pid_t pid, NSTimeInterval timeout,
     HostLog(@"application-reopen pid=%d sent=%@ errno=%d",
             pid, sent ? @"YES" : @"NO", sendError);
     if (!sent) return NO;
-    int exitStatus = -1;
+    MacWSLaunchExit local = {.status = -1};
+    if (!exitOut) exitOut = &local;
     BOOL ready = WaitForWindowMetricsFlagsAfterGeneration(
         pid, timeout, MacWSStreamWindowVisible, previousGeneration,
-        &exitStatus, workspacePanel);
-    if (exitStatusOut) *exitStatusOut = exitStatus;
+        exitOut, workspacePanel);
     HostLog(@"application-reopen pid=%d result=%@ previous-generation=%llu "
             "current-generation=%llu exit-status=%d", pid,
             ready ? @"window-ready" : @"no-visible-window",
             (unsigned long long)previousGeneration,
-            (unsigned long long)ReadWindowMetricsGeneration(pid), exitStatus);
+            (unsigned long long)ReadWindowMetricsGeneration(pid), exitOut->status);
     return ready;
 }
 
@@ -1774,22 +1776,30 @@ static BOOL RequestApplicationReopen(pid_t pid, NSTimeInterval timeout) {
 }
 
 static BOOL WaitForInitialApplicationWindow(pid_t pid, NSTimeInterval timeout,
-                                            int *exitStatusOut, BOOL *workspacePanel) {
+                                            MacWSLaunchExit *exitOut, BOOL *workspacePanel) {
     CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + timeout;
     char endpoint[PATH_MAX];
     snprintf(endpoint, sizeof(endpoint),
         "/var/mnt/rootfs/private/tmp/macws_app_input.%d.sock", pid);
     while (CFAbsoluteTimeGetCurrent() < deadline) {
+        // The constructor binds the socket before the main queue has entered
+        // AppKit. PID 25404 received reopen at generation 0 and never produced
+        // a window in the first transaction. Wait for one valid AppKit snapshot
+        // from a new user-library child, even if it is empty. Sample *before*
+        // the window check so an already visible first window wins the race.
+        BOOL waitForAppKit = workspacePanel && exitOut && exitOut->child == pid;
+        BOOL canReopen = !waitForAppKit || ReadWindowMetricsGeneration(pid) != 0;
         NSTimeInterval remaining = deadline - CFAbsoluteTimeGetCurrent();
         if (WaitForWindowMetricsFlagsAfterGeneration(pid, MIN(remaining, 0.05),
-                MacWSStreamWindowVisible, 0, exitStatusOut, workspacePanel))
+                MacWSStreamWindowVisible, 0, exitOut, workspacePanel))
             return YES;
-        if (exitStatusOut && *exitStatusOut >= 0) return NO;
-        if (IsSocket(endpoint)) {
+        if (exitOut && exitOut->status >= 0) return NO;
+        if (canReopen && IsSocket(endpoint)) {
             remaining = deadline - CFAbsoluteTimeGetCurrent();
             if (remaining <= 0) return NO;
-            HostLog(@"launch-app lifecycle-ready pid=%d route=endpoint-driven-reopen", pid);
-            return ReopenForPresentation(pid, remaining, workspacePanel, exitStatusOut);
+            HostLog(@"launch-app lifecycle-ready pid=%d route=%s", pid,
+                    waitForAppKit ? "appkit-ready-reopen" : "endpoint-driven-reopen");
+            return ReopenForPresentation(pid, remaining, workspacePanel, exitOut);
         }
     }
     return NO;
@@ -2332,8 +2342,7 @@ static pid_t FindSteamUIProcess(pid_t steamPID, BOOL requireVisibleWindow) {
         errno = 0;
         if (kill(child, 0) != 0 && errno == ESRCH) continue;
         if (!requireVisibleWindow) return child;
-        int exitStatus = -1;
-        if (WaitForWindowMetrics(child, 0.11, &exitStatus)) return child;
+        if (WaitForWindowMetrics(child, 0.11, NULL)) return child;
     }
     return 0;
 }
@@ -3285,7 +3294,6 @@ static BOOL LaunchVSCode(BOOL documentOpenPending, NSString **message) {
     }
     if (!reusedJob) WriteVSCodeHealthMarker(pid, launchLogOffset);
     if (reusedJob) {
-        int reuseExitStatus = -1;
         uint32_t workspaceFlags = MacWSStreamWindowVisible |
                                   MacWSStreamWindowResizable;
         pid_t markerPID = 0;
@@ -3314,7 +3322,7 @@ static BOOL LaunchVSCode(BOOL documentOpenPending, NSString **message) {
             return YES;
         }
         BOOL workspaceReady = WaitForWindowMetricsFlags(
-            pid, 3.0, workspaceFlags, &reuseExitStatus);
+            pid, 3.0, workspaceFlags, NULL);
         if (!markerMatches)
             WriteVSCodeHealthMarker(pid, FileSizeAtPath(kVSCodeLog));
         if (!workspaceReady || electronUnresponsive || metalCommandFailure) {
@@ -3351,10 +3359,8 @@ static BOOL LaunchVSCode(BOOL documentOpenPending, NSString **message) {
     gActiveAppID = @"vscode";
     os_unfair_lock_unlock(&gStateLock);
     TrackApplicationSession(@"vscode", @(kVSCodeExecutable), pid);
-    int exitStatus = -1;
     if (!WaitForWindowMetricsFlags(pid, 30.0,
-            MacWSStreamWindowVisible | MacWSStreamWindowResizable,
-            &exitStatus)) {
+            MacWSStreamWindowVisible | MacWSStreamWindowResizable, NULL)) {
         *message = @"VS Code 正在运行，但 30 秒内没有发布可调尺寸的工作区窗口";
         return NO;
     }
@@ -4104,7 +4110,6 @@ static BOOL LaunchRootExecutable(const char *identifier,
             *message = @"目标应用已在运行，文稿投递端点已就绪";
             return YES;
         }
-        int exitStatus = -1;
         BOOL finder = strcmp(identifier, "finder") == 0;
         BOOL reopenLifecycle = strcmp(identifier, "system-settings") == 0 ||
                                strcmp(identifier, "maps") == 0;
@@ -4126,7 +4131,7 @@ static BOOL LaunchRootExecutable(const char *identifier,
         BOOL existingWindow = reopenLifecycle
             ? RequestApplicationReopen(existingPID, 8.0)
             : WaitForWindowMetricsFlagsAfterGeneration(existingPID, 0.15,
-                MacWSStreamWindowVisible, 0, &exitStatus, workspacePanel);
+                MacWSStreamWindowVisible, 0, NULL, workspacePanel);
         if (existingWindow && strcmp(identifier, "system-settings") == 0 &&
             !CheckSettingsExtensionProcess(existingPID, 12.0, message))
             return NO;
@@ -4138,7 +4143,7 @@ static BOOL LaunchRootExecutable(const char *identifier,
             // 400 ms.  A zero-window instance that has not answered after one
             // second never answered during the old 2.5-second grace either;
             // the additional wait only delayed the replacement launch.
-            existingWindow = ReopenForPresentation(existingPID, 1.0, workspacePanel, &exitStatus);
+            existingWindow = ReopenForPresentation(existingPID, 1.0, workspacePanel, NULL);
         if (!CheckLaunchIdentity(owner, rootPath, message)) return NO;
         if (!existingWindow && (userLibrary || retiredWindowless)) {
             *message = @"应用仍在运行，未发现独立窗口。请在完整工作区检查，已保留现有进程。";
@@ -4280,10 +4285,10 @@ static BOOL LaunchRootExecutable(const char *identifier,
     gActiveAppID = [@(identifier) copy];
     os_unfair_lock_unlock(&gStateLock);
     if (JobHasPID(kDisplayLabel, NULL)) {
+        MacWSLaunchExit launch = {.child = pid, .status = -1};
         if (documentOpenPending) {
-            BOOL endpointReady = WaitForAppInputEndpoint(pid,
-                                                          MIN(timeout, 10.0));
-            BOOL verified = CheckLaunchIdentity(owner, rootPath, message);
+            BOOL endpointReady = WaitForLaunchEndpoint(pid, MIN(timeout, 10.0), &launch);
+            BOOL verified = launch.status < 0 && CheckLaunchIdentity(owner, rootPath, message);
             if (verified) TrackApplicationSession(@(identifier), rootPath, pid);
             if (!endpointReady || !verified) {
                 os_unfair_lock_lock(&gStateLock);
@@ -4292,6 +4297,10 @@ static BOOL LaunchRootExecutable(const char *identifier,
                     gActiveAppID = @"";
                 }
                 os_unfair_lock_unlock(&gStateLock);
+                if (launch.status >= 0) {
+                    *message = MacWSLaunchExitMessage(rootPath.lastPathComponent, launch, YES, userLibrary);
+                    return NO;
+                }
                 if (verified) *message = @"目标应用已启动，但文稿投递端点未就绪";
                 BeginApplicationChildReaper(pid, @(identifier));
                 return NO;
@@ -4304,7 +4313,6 @@ static BOOL LaunchRootExecutable(const char *identifier,
             BeginApplicationChildReaper(pid, @(identifier));
             return YES;
         }
-        int exitStatus = -1;
         BOOL finder = strcmp(identifier, "finder") == 0;
         BOOL reopenLifecycle = strcmp(identifier, "system-settings") == 0 ||
                                strcmp(identifier, "maps") == 0;
@@ -4325,12 +4333,11 @@ static BOOL LaunchRootExecutable(const char *identifier,
             // process.  This is the same generic lifecycle used when reusing a
             // windowless process above, not an app-name exception or a
             // synthetic window-success witness.
-            windowReady = WaitForInitialApplicationWindow(pid, timeout,
-                                                           &exitStatus, workspacePanel);
+            windowReady = WaitForInitialApplicationWindow(pid, timeout, &launch, workspacePanel);
         } else {
-            windowReady = WaitForWindowMetrics(pid, timeout, &exitStatus);
+            windowReady = WaitForWindowMetrics(pid, timeout, &launch);
         }
-        BOOL verified = CheckLaunchIdentity(owner, rootPath, message);
+        BOOL verified = launch.status < 0 && CheckLaunchIdentity(owner, rootPath, message);
         if (verified) TrackApplicationSession(@(identifier), rootPath, pid);
         if (verified && windowReady && strcmp(identifier, "system-settings") == 0 &&
             !CheckSettingsExtensionProcess(pid, 12.0, message)) {
@@ -4348,24 +4355,13 @@ static BOOL LaunchRootExecutable(const char *identifier,
                 BeginApplicationChildReaper(pid, @(identifier));
                 return NO;
             }
-            if (exitStatus >= 0 && WIFEXITED(exitStatus)) {
-                *message = [NSString stringWithFormat:
-                    @"%s 在发布 AppKit 窗口前退出（状态 %d）",
-                    identifier, WEXITSTATUS(exitStatus)];
-            } else if (userLibrary && exitStatus >= 0 && WIFSIGNALED(exitStatus)
-                       && WTERMSIG(exitStatus) == SIGKILL) {
-                *message = [NSString stringWithFormat:
-                    @"%@ 创建窗口前被系统终止（信号 9）。安装文件已保留。请检查设备执行策略和内存记录。",
-                    rootPath.lastPathComponent];
-            } else if (exitStatus >= 0 && WIFSIGNALED(exitStatus)) {
-                *message = [NSString stringWithFormat:
-                    @"%s 在发布 AppKit 窗口前被信号 %d 终止",
-                    identifier, WTERMSIG(exitStatus)];
-            } else {
-                *message = [NSString stringWithFormat:
-                    @"%s 已启动，但 %.0f 秒内没有发布可捕获的 AppKit 窗口",
-                    identifier, timeout];
+            if (launch.status >= 0) {
+                *message = MacWSLaunchExitMessage(rootPath.lastPathComponent, launch, NO, userLibrary);
+                return NO;
             }
+            *message = [NSString stringWithFormat:
+                @"%s 已启动，但 %.0f 秒内没有发布可捕获的 AppKit 窗口",
+                identifier, timeout];
             BeginApplicationChildReaper(pid, @(identifier));
             return NO;
         }
@@ -4453,8 +4449,7 @@ static BOOL LaunchGeekbench(NSString **message) {
         *message = @"Geekbench 独立任务没有进入实际 GUI 程序";
         return NO;
     }
-    int exitStatus = -1;
-    BOOL windowReady = WaitForWindowMetrics(jobPID, 8.0, &exitStatus);
+    BOOL windowReady = WaitForWindowMetrics(jobPID, 8.0, NULL);
     if (!windowReady)
         windowReady = RequestApplicationReopen(jobPID, 3.0);
     if (!windowReady) {

@@ -13,6 +13,31 @@ static BOOL English(void) {
 
 static NSString *Text(NSString *zh, NSString *en) { return English() ? en : zh; }
 
+static BOOL IsHexString(NSString *value, NSUInteger length) {
+    if (![value isKindOfClass:NSString.class] || value.length != length) return NO;
+    NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"];
+    return [value rangeOfCharacterFromSet:hex.invertedSet].location == NSNotFound;
+}
+
+static BOOL IsLibraryPath(NSString *path) {
+    NSString *root = @"/Users/mobile/Applications/";
+    if (![path isKindOfClass:NSString.class] || ![path hasPrefix:root]) return NO;
+    NSString *name = [path substringFromIndex:root.length];
+    return ![name hasPrefix:@"."] && ![name containsString:@"/"] && ![name containsString:@"\\"] &&
+        [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound &&
+        [name.pathExtension.lowercaseString isEqualToString:@"app"];
+}
+
+NSString *MacWSInstalledResultPath(NSDictionary *result) {
+    NSString *path = result[@"path"];
+    if (result[@"error"] || result[@"update"] || !IsLibraryPath(path)) return nil;
+    if ([result[@"alreadyInstalled"] isEqual:@YES]) {
+        if (![result[@"installed"] isEqual:@NO] || !IsHexString(result[@"receipt"], 32) ||
+            ![result[@"name"] isEqual:path.lastPathComponent]) return nil;
+    } else if (![result[@"installed"] isEqual:@YES]) return nil;
+    return path;
+}
+
 static NSString *DependencySummary(NSDictionary *result, BOOL english) {
     NSDictionary *report = result[@"diagnostics"];
     if (![report isKindOfClass:NSDictionary.class]) return @"";
@@ -137,9 +162,63 @@ void MacWSListRemovedApps(void (^completion)(NSDictionary *)) {
     RunLibraryRequest(@[@"--list-removed"], 15, completion);
 }
 
-void MacWSMoveLibraryApp(NSString *path, NSString *receipt, BOOL restore,
+static BOOL MatchesCopy(NSDictionary *reply, NSString *path, NSString *receipt) {
+    return !reply[@"error"] && [reply[@"path"] isEqual:path] && [reply[@"receipt"] isEqual:receipt];
+}
+
+static BOOL ValidRestoreOffer(NSDictionary *offer, NSString *path, NSString *receipt) {
+    if (!MatchesCopy(offer, path, receipt) || ![offer[@"version"] isKindOfClass:NSString.class])
+        return NO;
+    if ([offer[@"vacant"] isEqual:@YES]) return !offer[@"replace"] && !offer[@"previous"];
+    return [offer[@"vacant"] isEqual:@NO] && IsHexString(offer[@"replace"], 64) &&
+        [offer[@"previous"] isKindOfClass:NSString.class];
+}
+
+static NSDictionary *LibraryFailure(NSDictionary *reply) {
+    if ([reply[@"error"] isKindOfClass:NSString.class]) return @{@"error":reply[@"error"]};
+    return @{@"error": Text(@"请刷新已安装应用和备份后重试。",
+                             @"Refresh Installed Apps and Backups, then try again.")};
+}
+
+// Comparing two complete bundles can take as long as installing an update.
+static const NSTimeInterval kRestoreComparisonTimeout = 660;
+
+void MacWSOfferRestore(NSString *path, NSString *receipt, void (^completion)(NSDictionary *)) {
+    if (!IsLibraryPath(path) || !IsHexString(receipt, 32)) {
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(LibraryFailure(nil)); });
+        return;
+    }
+    RunLibraryRequest(@[@"--offer-restore", receipt, @"--", path], kRestoreComparisonTimeout, ^(NSDictionary *reply) {
+        completion(ValidRestoreOffer(reply, path, receipt) ? reply : LibraryFailure(reply));
+    });
+}
+
+static NSArray *MoveArguments(NSString *path, NSString *receipt, BOOL restore, NSString *replacement) {
+    if (!IsLibraryPath(path) || !IsHexString(receipt, 32)) return nil;
+    if (!replacement) return @[restore ? @"--restore" : @"--remove", receipt, @"--", path];
+    if (!restore || !IsHexString(replacement, 64)) return nil;
+    return @[@"--replace-restore", receipt, replacement, @"--", path];
+}
+
+static BOOL ValidMoveResult(NSDictionary *reply, NSString *path, NSString *receipt,
+                            BOOL restore, NSString *replacement) {
+    if (!MatchesCopy(reply, path, receipt) || ![reply[@"restored"] isEqual:@(restore)] ||
+        ![reply[@"removed"] isEqual:@(!restore)]) return NO;
+    if (!replacement) return !reply[@"backup"];
+    return IsHexString(reply[@"backup"], 32) && ![reply[@"backup"] isEqual:receipt] &&
+        [reply[@"version"] isKindOfClass:NSString.class];
+}
+
+void MacWSMoveLibraryApp(NSString *path, NSString *receipt, BOOL restore, NSString *replacement,
                          void (^completion)(NSDictionary *)) {
-    RunLibraryRequest(@[restore ? @"--restore" : @"--remove", receipt, @"--", path], 60, completion);
+    NSArray *arguments = MoveArguments(path, receipt, restore, replacement);
+    if (!arguments) {
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(LibraryFailure(nil)); });
+        return;
+    }
+    RunLibraryRequest(arguments, replacement ? kRestoreComparisonTimeout : 60, ^(NSDictionary *reply) {
+        completion(ValidMoveResult(reply, path, receipt, restore, replacement) ? reply : LibraryFailure(reply));
+    });
 }
 
 NSString *MacWSInstallationSummary(NSDictionary *result) {

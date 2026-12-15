@@ -20,14 +20,89 @@ class AppInspectionHost(unittest.TestCase):
             fixture = tmp / "helper.py"
             fixture.write_text("""
 import json, sys
-print(json.dumps({'args':sys.argv[1:]}))
+args = sys.argv[1:]
+out = {'args':args}
+if args[0] == '--offer-restore':
+    out.update(path=args[-1], receipt=args[1], version='1', previous='2',
+               vacant=False, replace='a'*64)
+elif args[0] == '--replace-restore':
+    out.update(path=args[-1], receipt=args[1], version='1', backup='b'*32,
+               restored=True, removed=False)
+print(json.dumps(out))
 """)
             text = (LAUNCH / "MacWSAppInspection.m").read_text()
             text = text.replace('/var/jb/usr/bin/python3', sys.executable)
             text = text.replace('/var/jb/usr/macOS/bin/macws_install_app.py', str(fixture))
             text += r'''
 #include <assert.h>
+static void TestLibrary(void) {
+    NSString *path = @"/Users/mobile/Applications/Two Words.app";
+    NSString *receipt = [@"0" stringByPaddingToLength:32 withString:@"0" startingAtIndex:0];
+    NSString *token = [@"a" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    NSMutableDictionary *installed = [@{@"alreadyInstalled":@YES, @"installed":@NO,
+        @"path":path, @"name":@"Two Words.app", @"receipt":receipt} mutableCopy];
+    assert([MacWSInstalledResultPath(installed) isEqual:path]);
+    installed[@"update"] = token;
+    assert(!MacWSInstalledResultPath(installed));
+    [installed removeObjectForKey:@"update"];
+    installed[@"path"] = @"/Applications/Two Words.app";
+    assert(!MacWSInstalledResultPath(installed));
+    installed[@"path"] = @"/Users/mobile/Applications/.stage/Two Words.app";
+    assert(!MacWSInstalledResultPath(installed));
+    installed[@"path"] = path;
+    installed[@"receipt"] = @"invalid";
+    assert(!MacWSInstalledResultPath(installed));
+    installed[@"installed"] = @YES;
+    assert(!MacWSInstalledResultPath(installed));
+    [installed removeObjectForKey:@"alreadyInstalled"];
+    [installed removeObjectForKey:@"receipt"];
+    assert([MacWSInstalledResultPath(installed) isEqual:path]);
+
+    NSMutableDictionary *empty = [@{@"path":path, @"receipt":receipt, @"version":@"1",
+        @"vacant":@YES} mutableCopy];
+    assert(ValidRestoreOffer(empty, path, receipt));
+    empty[@"replace"] = token;
+    assert(!ValidRestoreOffer(empty, path, receipt));
+    empty[@"vacant"] = @NO;
+    assert(!ValidRestoreOffer(empty, path, receipt));
+    empty[@"previous"] = @"2";
+    assert(ValidRestoreOffer(empty, path, receipt));
+    assert(!ValidRestoreOffer(empty, path, @"wrong"));
+    assert(!ValidRestoreOffer(empty, @"/Applications/Two Words.app", receipt));
+    empty[@"replace"] = token.uppercaseString;
+    assert(!ValidRestoreOffer(empty, path, receipt));
+    assert(!MoveArguments(path, receipt, YES, @""));
+    assert(!MoveArguments(path, receipt, YES, token.uppercaseString));
+    assert(!MoveArguments(path, receipt, NO, token));
+    assert(!MoveArguments(@"/Applications/Two Words.app", receipt, YES, token));
+    NSArray *expected = @[@"--restore", receipt, @"--", path];
+    assert([MoveArguments(path, receipt, YES, nil) isEqual:expected]);
+    expected = @[@"--remove", receipt, @"--", path];
+    assert([MoveArguments(path, receipt, NO, nil) isEqual:expected]);
+    NSDictionary *plain = @{@"path":path, @"receipt":receipt, @"restored":@YES, @"removed":@NO};
+    assert(ValidMoveResult(plain, path, receipt, YES, nil));
+    assert(!ValidMoveResult(plain, path, receipt, YES, token));
+    assert(!ValidMoveResult(plain, path, receipt, NO, nil));
+
+    __block BOOL completed = NO;
+    MacWSOfferRestore(path, receipt, ^(NSDictionary *offer) {
+        assert(NSThread.isMainThread);
+        NSArray *args = @[@"--offer-restore", receipt, @"--", path];
+        assert([offer[@"args"] isEqual:args]);
+        MacWSMoveLibraryApp(path, receipt, YES, offer[@"replace"], ^(NSDictionary *result) {
+            assert(NSThread.isMainThread);
+            NSArray *commit = @[@"--replace-restore", receipt, token, @"--", path];
+            assert([result[@"args"] isEqual:commit]);
+            assert(!ValidMoveResult(result, path, receipt, YES, nil));
+            assert(!ValidMoveResult(result, path, result[@"backup"], YES, token));
+            completed = YES;
+        });
+    });
+    while (!completed) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+}
+
 int main(void) { @autoreleasepool {
+    TestLibrary();
     NSString *path = @"/Applications/Two Words.app";
     NSURL *source = [NSURL fileURLWithPath:@"/input/Archive.zip"];
     assert(!RunHelper(@[@"arg", @"arg", @"arg", @"arg", @"arg", @"arg", @"arg"], 1));
@@ -82,6 +157,26 @@ int main(void) { @autoreleasepool {
                             "-framework", "Foundation", "-o", exe], input=text,
                            text=True, check=True)
             subprocess.run([exe], check=True, timeout=12)
+
+    def test_restore_is_reviewed_and_open_is_separate(self):
+        picker = (LAUNCH / "MacWSAppCatalogPicker.m").read_text()
+        installer = (LAUNCH / "MacWSAppInstaller.m").read_text()
+        toggle = picker.split("- (void)toggleBackups {")[1].split("- (void)setLoading:")[0]
+        self.assertNotIn("_searchBar.text =", toggle)
+        self.assertIn("presentBackupsFrom:", picker)
+        self.assertIn("app.version, app.guestPath", picker)
+        review = picker.split("- (void)reviewBackup:")[1].split("- (void)moveApp:")[0]
+        self.assertIn("MacWSOfferRestore(path, receipt", review)
+        self.assertIn('offer[@"previous"]', review)
+        self.assertIn('offer[@"version"]', review)
+        self.assertIn("style:UIAlertActionStyleCancel handler:nil", review)
+        self.assertLess(review.index("handler:^"), review.index("restore:YES replacement:replacement"))
+        self.assertNotIn("MacWSMoveLibraryApp(", review)
+        success = picker.split("- (void)offerOpenRestoredPath:")[1].split("didSelectRowAtIndexPath:")[0]
+        self.assertLess(success.index("handler:^"), success.index("openSelectedPath:path"))
+        self.assertIn('result[@"alreadyInstalled"]', installer)
+        self.assertIn("MacWSInstalledResultPath(result)", installer)
+        self.assertNotIn("open(path)", installer.split("- (void)showResult:")[1])
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("clang"), "Requires Foundation")
     def test_control_state_and_launch_availability(self):

@@ -37,6 +37,12 @@ python3 -I -B misc/macws_xpc_probe.py run
 python3 -I -B misc/macws_xpc_probe.py build /tmp/WorkspaceProbeTrial
 ```
 
+### 安装后的恢复与重开
+
+[同版应用对照与回归](evidence/macpad-app-recovery-20261215.md)记录了两种不同的启动失败。同为信号 9，原版 Sublime 的退出原因是 `9/1`，同次系统日志给出 CT 拒绝。自建测试程序的退出原因是 `9/8`。保留具体 PID 和阶段，不能根据一个代码推断所有拒绝都有同一原因。
+
+对已经进入 AppKit 的用户应用，先等真实窗口或首份窗口状态，再按需发送一次重开请求。文稿仍走单独的投递流程。预置 4200 副本在 UID 501 下五次获得窗口，原件的拒绝仍单列。应用库允许按版本切换、确认从工作区复制和恢复旧版，仍需要用户选择和核对来源。
+
 ## 可复现的验收流程
 
 ### 1. 在 Mac 仓库根目录运行回归

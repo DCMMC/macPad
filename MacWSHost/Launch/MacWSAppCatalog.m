@@ -114,6 +114,13 @@ BOOL MacWSIsAppShortcutURL(NSString *action) {
     return NO;
 }
 
+static NSString *CatalogText(id value, NSUInteger limit) {
+    if (![value isKindOfClass:NSString.class] || ![value length] || [value length] > limit ||
+        [value rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound)
+        return @"";
+    return [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
 @implementation MacWSInstalledApp {
     NSArray<NSString *> *_searchTerms;
 }
@@ -122,14 +129,26 @@ BOOL MacWSIsAppShortcutURL(NSString *action) {
     MacWSInstalledApp *app = [self new];
     app->_guestPath = [guestPath copy];
     app->_name = guestPath.lastPathComponent.stringByDeletingPathExtension;
-    NSMutableArray *terms = [NSMutableArray arrayWithObject:guestPath.lastPathComponent];
+    app->_version = CatalogText(info[@"CFBundleShortVersionString"], 80);
+    if (!app->_version.length) app->_version = CatalogText(info[@"CFBundleVersion"], 80);
+    NSString *identifier = info[@"CFBundleIdentifier"];
+    app->_bundleIdentifier = [CatalogText(identifier, 255) isEqual:identifier] ? identifier : @"";
+    NSMutableArray *terms = [NSMutableArray arrayWithObjects:guestPath.lastPathComponent, app.name, nil];
     for (NSString *key in @[@"CFBundleDisplayName", @"CFBundleName", @"CFBundleIdentifier"]) {
         NSString *value = info[key];
         if ([value isKindOfClass:NSString.class] && value.length && value.length <= 256)
             [terms addObject:value];
     }
+    if (app.version.length) [terms addObject:app.version];
     app->_searchTerms = [terms copy];
     return app;
+}
+
+- (BOOL)matchesShortcutAlias:(MacWSAppShortcut *)shortcut {
+    for (NSString *term in _searchTerms) {
+        if ([shortcut matchesShortcut:term.lowercaseString]) return YES;
+    }
+    return NO;
 }
 
 - (BOOL)matchesQuery:(NSString *)query {
@@ -140,6 +159,56 @@ BOOL MacWSIsAppShortcutURL(NSString *action) {
     return NO;
 }
 @end
+
+// Keep alias matching local to the picker. It must never assign a shortcut
+// to an installed bundle or change the order of Open With results.
+NSArray<MacWSInstalledApp *> *MacWSMatchingApps(NSArray<MacWSInstalledApp *> *apps, NSString *query) {
+    if (!query.length) return apps;
+    MacWSAppShortcut *shortcut = MacWSShortcutForQuery(query);
+    NSMutableArray *matches = [NSMutableArray array];
+    for (MacWSInstalledApp *app in apps) {
+        if ([app matchesQuery:query] || (shortcut && [app matchesShortcutAlias:shortcut]))
+            [matches addObject:app];
+    }
+    return [matches copy];
+}
+
+BOOL MacWSShortcutNeedsPicker(NSArray<MacWSInstalledApp *> *matches) {
+    if (matches.count != 1) return matches.count > 1;
+    // A user copy may be the only result while the workspace shortcut is
+    // absent. Show its path before opening it, even for an exact name hit.
+    return [matches.firstObject.guestPath hasPrefix:@"/Users/"];
+}
+
+NSArray<MacWSInstalledApp *> *MacWSOtherAppCopies(NSArray<MacWSInstalledApp *> *apps,
+                                                  NSString *failedPath) {
+    NSString *identifier = nil;
+    for (MacWSInstalledApp *app in apps) {
+        if ([app.guestPath isEqualToString:failedPath]) {
+            identifier = app.bundleIdentifier;
+            break;
+        }
+    }
+    if (!identifier.length) return @[];
+    NSMutableArray *copies = [NSMutableArray array];
+    for (MacWSInstalledApp *app in apps) {
+        if ([app.guestPath isEqualToString:failedPath] ||
+            ![app.bundleIdentifier isEqualToString:identifier]) continue;
+        if ([app.guestPath hasPrefix:@MACWS_USER_APP_ROOT] || MacWSLocalInstallSource(app))
+            [copies addObject:app];
+    }
+    return [copies copy];
+}
+
+NSURL *MacWSLocalInstallSource(MacWSInstalledApp *app) {
+    // This action copies a catalog entry through the regular unprivileged
+    // importer. Do not accept a search string, identifier or arbitrary URL.
+    NSString *path = app.guestPath;
+    if (![path.stringByDeletingLastPathComponent isEqualToString:@"/Applications"] ||
+        ![path.lastPathComponent.pathExtension.lowercaseString isEqualToString:@"app"] ||
+        [path.lastPathComponent hasPrefix:@"."]) return nil;
+    return [NSURL fileURLWithPath:[@"/var/mnt/rootfs" stringByAppendingString:path] isDirectory:YES];
+}
 
 // Anchor discovery at the trusted guest root. Never follow symlinks inside
 // the guest, enter nested helper apps, or load an NSBundle in the Host.
@@ -236,6 +305,13 @@ static DocumentMatch MatchDocument(NSDictionary *info, NSString *suffix,
 
 NSArray<MacWSInstalledApp *> *MacWSReadInstalledApps(NSString *rootFS) {
     return MacWSReadInstalledAppsForDocument(rootFS, @"");
+}
+
+void MacWSLoadAppCatalog(void (^completion)(NSArray<MacWSInstalledApp *> *)) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray *apps = MacWSReadInstalledApps(@"/var/mnt/rootfs");
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(apps); });
+    });
 }
 
 NSArray<MacWSInstalledApp *> *MacWSReadInstalledAppsForDocument(

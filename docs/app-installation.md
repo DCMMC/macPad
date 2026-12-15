@@ -4,10 +4,14 @@
 
 1. 从可信来源下载支持 Apple 芯片和当前 macOS 版本的独立应用。优先选择厂商的 ZIP 或未加密 DMG。
 2. 在 macPad 控制中心的 **应用** 页选 **安装应用…**，从“文件”选择安装包，再选 **检查并安装**。一个包里有多个应用时，选择其中一个。共享 ZIP 也可以选 **作为文稿打开**。
-3. 看到 **已安装** 后，点 **打开应用**。安装和运行是两个步骤。系统拒绝执行时会保留文件，方便在 Finder 中移走。请勿重复安装或把应用移到系统目录重试。
-4. 以后从 **已安装应用** 搜索名称或标识符。重名时查看完整路径。普通应用使用独立窗口，只有欢迎面板时进入完整工作区。
-5. **更新**前保存文稿并退出应用及其辅助程序。选择同名、同标识符的新包，核对来源和版本，点 **备份并安装**。名称和标识符无法证明发布者身份。应用主程序和清单都相同的包不会触发更新。
-6. **移除**时，在 **已安装应用** 点右侧的 **ⓘ**，选择 **移至备份**。需要回退时先移走当前版本，再到 **备份** 选择旧版恢复。恢复不会覆盖已有文件，也不会动文稿或偏好设置。仅对有本机安装记录的应用提供维护功能。手动复制和旧版安装器留下的应用仍需在 Finder 中管理。
+3. 看到 **已安装** 后，点 **打开应用**。重复导入时，若安装记录和整个应用目录内容一致，直接点 **打开应用** 即可。核对过程仍需要临时解包空间。
+4. 在 **已安装应用** 按名称、版本或标识符搜索。重名时核对完整路径。预置快捷按钮仍指向工作区原有的启动配置。
+5. **更新**前保存文稿并退出应用及其辅助程序。选择同名、同标识符的新包，核对来源和版本，点 **备份并安装**。应用主程序和清单都相同但资源不同的包仍会保留原副本。
+6. **移除**时，点应用右侧的 **ⓘ → 移至备份**。需要回退时，直接在 **备份** 里选择旧版。目标位置空闲时点 **恢复**，已有匹配的受管副本时点 **备份并恢复**。文稿和偏好设置会保留。手动复制和旧版安装器留下的应用仍需在 Finder 中管理。
+
+**如果打开失败**，先看提示里的路径。有匹配的本地副本时，点 **选择其他副本…**。用户目录的副本可以直接点选打开。工作区 `/Applications` 下的副本可通过 **复制到我的应用…** 导入，检查来源并确认安装，再单独点 **打开应用**。也可以从 **已安装应用 → ⓘ** 进入复制流程。版本和标识符相同不能证明发布者身份或可用性。若刚更新过，可从失败提示进入 **查看此应用的备份…**。
+
+例如，测试设备上原有 `/Applications/Sublime Text (4200).app`。选中它并复制到用户目录后，实测可以输入和撤销。原厂同版本的下载件仍被系统拒绝。没有其他副本和备份时，这个流程不会变出一个可运行版本。详见[真机对照](evidence/macpad-app-recovery-20261215.md)。
 
 备份位于 `/Users/mobile/.macpad-library`，仍占用储存空间。空间紧张时请先检查可用容量。
 
@@ -22,7 +26,7 @@
 Download the standalone Apple silicon or Universal release from a trusted publisher.
 Choose **Install App…**, select it in Files and confirm **Check and Install**.
 Pick one app if the archive contains several. Choose **Open App** to start it,
-or find it later by name or bundle ID in **Installed Apps**. Refresh after
+or find it by name, version or bundle ID in **Installed Apps**. Refresh after
 moving a bundle in Finder. Check the path if two apps have the same name.
 
 The importer writes one bundle to `/Users/mobile/Applications`. Save your
@@ -30,11 +34,21 @@ work and quit the app and its helpers. Select a new package with the same
 bundle name and identifier. Check its source before choosing **Back Up and
 Install**. Matching identifiers do not authenticate the publisher.
 
-For a managed copy choose **ⓘ → Move to Backups**. To roll back, move the
-current version first and choose the older version in **Backups**. Restore
-requires an empty destination. Backups in `/Users/mobile/.macpad-library`
-still use storage. Documents and preferences stay in place. Use Finder for
+If launch fails, check the exact path. **Other Copies…** lists local
+alternatives with the same declared bundle ID where available. Choose a
+user copy to open it. For a workspace bundle under `/Applications`, choose
+**Copy to My Apps…** and confirm the normal import. This option is also in
+the workspace entry's **ⓘ** sheet. Open the imported copy separately. If its
+receipt and contents already match, the installer leaves it in place.
+Re-import still needs temporary space.
+
+Choose **ⓘ → Move to Backups** to remove a managed copy. To roll back an
+update, open **Backups** and select a version. **Back Up and Restore** saves
+the current managed copy before restoring the selected one. When the target
+is empty, use **Restore**. Backups in `/Users/mobile/.macpad-library` still
+use storage. Documents and preferences stay in place. Use Finder for
 older or manually copied apps without a receipt.
+
 Save work before stopping the workspace. The app library lists top-level
 bundles in that directory, `/Applications`, `/Users/root/Applications`,
 `/System/Applications` and `/System/Applications/Utilities`.

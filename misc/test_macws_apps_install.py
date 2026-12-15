@@ -297,11 +297,17 @@ class SignedAppInstall(Guest):
         self.assertEqual((store / token).stat().st_mode & 0o077, 0)
         self.assertTrue(self.cli("--remove", token, "--", path)["removed"])
         self.assertFalse(self.target.exists())
+        preview = self.cli("--offer-restore", token, "--", path)
+        self.assertTrue(preview["vacant"])
+        self.assertNotIn("replace", preview)
+        self.cli("--replace-restore", token, "f" * 64, "--", path, success=False)
+        self.assertFalse(self.target.exists())
         self.assertEqual(self.cli("--list-removed")["backups"][0]["receipt"], token)
         shutil.copytree(self.fixture, self.target, symlinks=True)
         inode = self.target.stat().st_ino
         self.assertNotIn("receipt", self.cli("--inspect-installed", "--", path))
         self.cli("--restore", token, "--", path, success=False)
+        self.cli("--offer-restore", token, "--", path, success=False)
         self.cli("--remove", token, "--", path, success=False)
         self.cli("--offer-update", "--", self.source, success=False)
         self.assertEqual(self.target.stat().st_ino, inode)
@@ -309,6 +315,61 @@ class SignedAppInstall(Guest):
         self.assertTrue(self.cli("--restore", token, "--", path)["restored"])
         self.assertEqual(self.cli("--list-removed")["backups"], [])
         self.verify_copy(result)
+
+    def test_same_managed_bundle_is_a_read_only_result_only_for_offer_update(self):
+        first = self.cli("--offer-update", "--", self.source)
+        inode = self.target.stat().st_ino
+        self.cli("--", self.source, success=False)
+        self.cli("--update", "0" * 64, "--", self.source, success=False)
+        repeat = self.cli("--offer-update", "--", self.source)
+        self.assertTrue(repeat["alreadyInstalled"])
+        self.assertFalse(repeat["installed"])
+        self.assertNotIn("update", repeat)
+        for key in ("path", "name", "version", "receipt", "diagnostics", "minimum", "architecture"):
+            self.assertEqual(repeat[key], first[key])
+        self.assertEqual(self.target.stat().st_ino, inode)
+        self.assertEqual(self.cli("--list-removed")["backups"], [])
+        self.assertEqual([entry.name for entry in (self.apps.parent / maintenance.STORE).iterdir()],
+                         [first["receipt"]])
+        self.verify_copy(first)
+
+    def test_tree_comparison_is_not_a_launch_or_first_import_cost(self):
+        with patch.object(maintenance, "_tree_digest", side_effect=AssertionError("tree scan")):
+            first = install.install(self.source, self.root, offer_update=True)
+            self.assertEqual(maintenance.receipt_for(self.root, first["path"]), first["receipt"])
+            self.assertEqual(maintenance.removed(self.root), [])
+
+    def test_duplicate_requires_every_entry_and_a_matching_receipt(self):
+        first = install.install(self.source, self.root)
+        resources = self.target / "Contents/Resources"
+        text = resources / "Versions/A/Text"
+        link = resources / "Text"
+        receipt = self.apps.parent / maintenance.STORE / first["receipt"] / maintenance.RECEIPT
+
+        def refuse():
+            with self.assertRaises(ValueError):
+                install.install(self.source, self.root, offer_update=True)
+
+        text.write_text("changed")
+        refuse()
+        text.write_text("example")
+        text.chmod(0o755)
+        refuse()
+        text.chmod(0o644)
+        link.unlink()
+        link.symlink_to("Versions/A/Text")  # Same bytes at the end of a different link.
+        refuse()
+        link.unlink()
+        link.symlink_to("Versions/Current/Text")
+        (resources / "Extra").mkdir()
+        refuse()
+        (resources / "Extra").rmdir()
+        self.assertTrue(install.install(self.source, self.root, offer_update=True)["alreadyInstalled"])
+        row = json.loads(receipt.read_bytes())
+        row["sha256"][1] = "0" * 64
+        receipt.write_text(json.dumps(row))
+        refuse()
+        self.verify_copy(first)
 
     def test_refuse_changed_bundles_unsafe_paths_links_and_busy_launch(self):
         result = install.install(self.source, self.root)
@@ -434,6 +495,103 @@ class SignedAppInstall(Guest):
             self.assertEqual(publish.call_count, 3)
         self.verify_copy(first)
         self.assertEqual(maintenance.removed(self.root), [])
+
+    def restore_fixture(self):
+        first, proposal = self.prepare_update()
+        second = install.install(self.source, self.root, update=proposal)
+        offer = self.cli("--offer-restore", first["receipt"], "--", first["path"])
+        self.assertFalse(offer["vacant"])
+        self.assertEqual(offer["previous"], second["version"])
+        self.assertEqual(offer["version"], first["version"])
+        self.assertRegex(offer["replace"], r"^[0-9a-f]{64}$")
+        self.assertEqual(maintenance.receipt_for(self.root, first["path"]), second["receipt"])
+        return first, second, offer["replace"]
+
+    def test_explicit_backup_then_restore_is_reversible_and_cannot_be_replayed(self):
+        first, second, proposal = self.restore_fixture()
+        path, token = first["path"], first["receipt"]
+        self.cli("--restore", token, "--", path, success=False)
+        self.cli("--replace-restore", token, "0" * 64, "--", path, success=False)
+        self.assertEqual(maintenance.receipt_for(self.root, path), second["receipt"])
+        result = self.cli("--replace-restore", token, proposal, "--", path)
+        self.assertEqual(result, dict(restored=True, removed=False, path=path,
+                                      receipt=token, backup=second["receipt"], version="1.0"))
+        self.cli("--replace-restore", token, proposal, "--", path, success=False)
+        self.verify_copy(first)
+        self.assertEqual(self.cli("--list-removed")["backups"][0]["receipt"], second["receipt"])
+        reverse = maintenance.restore_offer(self.root, path, second["receipt"])
+        restored = maintenance.restore_offer(self.root, path, second["receipt"], replace=reverse["replace"])
+        self.assertEqual(restored["backup"], token)
+        self.assertEqual(maintenance.receipt_for(self.root, path), second["receipt"])
+
+    def test_restore_confirmation_binds_both_complete_copies_and_destination(self):
+        first, second, proposal = self.restore_fixture()
+        path, token = first["path"], first["receipt"]
+        backup = self.apps.parent / maintenance.STORE / token / self.fixture.name
+        for app in (backup, self.target):
+            resource = app / "Contents/Resources/Versions/A/Text"
+            resource.write_text("changed")
+            with self.subTest(app=app), self.assertRaisesRegex(ValueError, "已变化"):
+                maintenance.restore_offer(self.root, path, token, replace=proposal)
+            resource.write_text("example")
+            self.assertEqual(maintenance.receipt_for(self.root, path), second["receipt"])
+        maintenance.move(self.root, path, second["receipt"], restore=False)
+        with self.assertRaises(ValueError):
+            maintenance.restore_offer(self.root, path, token, replace=proposal)
+        self.assertFalse(self.target.exists())
+        third = install.install(self.source, self.root)
+        self.assertNotEqual(third["receipt"], second["receipt"])
+        with self.assertRaises(ValueError):
+            maintenance.restore_offer(self.root, path, token, replace=proposal)
+        self.assertEqual(maintenance.receipt_for(self.root, path), third["receipt"])
+
+    def test_restore_checks_receipt_identity_against_each_manifest_and_skips_running_app(self):
+        first, second, proposal = self.restore_fixture()
+        path, token = first["path"], first["receipt"]
+        store = self.apps.parent / maintenance.STORE
+        for copy in (first, second):
+            receipt = store / copy["receipt"] / maintenance.RECEIPT
+            contents = receipt.read_bytes()
+            row = json.loads(contents)
+            for key, value in (("identifier", ""), ("identifier", "other.app"), ("version", "0.1")):
+                with self.subTest(copy=copy["receipt"], key=key, value=value):
+                    receipt.write_text(json.dumps(dict(row, **{key: value})))
+                    with self.assertRaisesRegex(ValueError, "已变化"):
+                        maintenance.restore_offer(self.root, path, token)
+            receipt.write_bytes(contents)
+        with patch.object(maintenance, "_ensure_closed", side_effect=ValueError("still running")), \
+                patch.object(maintenance, "_move", side_effect=AssertionError("unexpected rename")):
+            with self.assertRaisesRegex(ValueError, "still running"):
+                maintenance.restore_offer(self.root, path, token, replace=proposal)
+        self.assertEqual(maintenance.receipt_for(self.root, path), second["receipt"])
+        self.assertEqual(maintenance.removed(self.root)[0]["receipt"], token)
+
+    def test_failed_restore_rolls_back_or_leaves_both_backups_if_obstructed(self):
+        first, second, proposal = self.restore_fixture()
+        path, token = first["path"], first["receipt"]
+        move = maintenance._move
+        marker = self.target / "untouched"
+
+        def fail_restore(src, name, dst):
+            if calls.call_count == 2:
+                if obstruct:
+                    self.target.mkdir()
+                    marker.write_text("external")
+                raise OSError("simulated restore failure")
+            move(src, name, dst)
+
+        for obstruct in (False, True):
+            with self.subTest(obstruct=obstruct), patch.object(maintenance, "_move", side_effect=fail_restore) as calls:
+                with self.assertRaises(ValueError if obstruct else OSError):
+                    maintenance.restore_offer(self.root, path, token, replace=proposal)
+                self.assertEqual(calls.call_count, 3)
+                backups = {item["receipt"] for item in maintenance.removed(self.root)}
+                if obstruct:
+                    self.assertEqual(marker.read_text(), "external")
+                    self.assertEqual(backups, {token, second["receipt"]})
+                else:
+                    self.assertEqual(maintenance.receipt_for(self.root, path), second["receipt"])
+                    self.assertEqual(backups, {token})
 
     def test_no_overwrite_including_empty_directory(self):
         self.target.mkdir()

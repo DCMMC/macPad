@@ -40,6 +40,7 @@ PREAMBLE = r"""
 #include "MacWSApplicationPath.h"
 #include "MacWSUserEnvironment.h"
 #include "MacWSProcessGeneration.h"
+#include "MacWSLaunchExit.h"
 #include "Documents/MacWSDocumentDelivery.h"
 extern char **environ;
 static const char *kRootFS = ".", *kChrootExec = "/unused";
@@ -308,7 +309,7 @@ class DocumentLaunch(unittest.TestCase):
         helpers = "".join(function(name) for name in (
             "const char *ShortcutForGuestExecutable",
             "char **CopyEnvironmentAdding", "void FreeCopiedEnvironment",
-            "BOOL IsSocket", "BOOL WaitForAppInputEndpoint",
+            "BOOL IsSocket", "BOOL WaitForLaunchEndpoint", "BOOL WaitForAppInputEndpoint",
             "BOOL CheckLaunchIdentity", "BOOL LaunchRootExecutable"))
         probe = PREAMBLE + constants(
             "kVSCodeExecutable", "kVSCodeBundleExecutable", "kSteamOuterExecutable",

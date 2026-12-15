@@ -37,8 +37,17 @@ int main(int argc, const char **argv) { @autoreleasepool {
     NSMutableDictionary *resolved = [NSMutableDictionary dictionary];
     NSArray *catalog = argc == 4 ? MacWSReadInstalledAppsForDocument(@(argv[1]), @(argv[3]))
                                  : MacWSReadInstalledApps(@(argv[1]));
+    NSArray *filtered = MacWSMatchingApps(catalog, query);
+    NSMutableDictionary *versions = [NSMutableDictionary dictionary];
+    NSMutableDictionary *copies = [NSMutableDictionary dictionary];
+    NSMutableDictionary *sources = [NSMutableDictionary dictionary];
     for (MacWSInstalledApp *app in catalog) {
-        if (![app matchesQuery:query]) continue;
+        versions[app.guestPath] = app.version;
+        copies[app.guestPath] = [MacWSOtherAppCopies(catalog, app.guestPath) valueForKey:@"guestPath"];
+        NSURL *source = MacWSLocalInstallSource(app);
+        if (source) sources[app.guestPath] = source.path;
+    }
+    for (MacWSInstalledApp *app in filtered) {
         [apps addObject:app.guestPath];
         resolved[app.guestPath] = ResolveExecutableRootPath(argv[1], app.guestPath.UTF8String, NULL)
             ?: NSNull.null;
@@ -51,6 +60,8 @@ int main(int argc, const char **argv) { @autoreleasepool {
     }
     NSDictionary *result = @{
         @"apps":apps, @"shortcuts":shortcuts, @"resolved":resolved,
+        @"picker":@(MacWSShortcutNeedsPicker(filtered)), @"versions":versions,
+        @"copies":copies, @"sources":sources,
         @"match":MacWSShortcutForQuery(query).identifier ?: @"",
         @"url":@(MacWSIsAppShortcutURL(query)),
     };
@@ -171,6 +182,43 @@ int main(int argc, const char **argv) { @autoreleasepool {
         (app / "Info.plist").unlink()
         self.assertEqual(self.catalog()["apps"], ["/" + mobile, "/" + user])
 
+    def test_shortcut_alias_and_library_copy_are_disambiguated_by_path(self):
+        regular = "/Applications/Visual Studio Code.app"
+        user = "/Users/mobile/Applications/Visual Studio Code.app"
+        self.bundle(regular[1:], CFBundleShortVersionString="1.2")
+        self.assertFalse(self.catalog("vscode")["picker"])
+        self.bundle(user[1:], CFBundleVersion="567")
+        for alias in ("VS Code", "vscode", "code", "visual studio"):
+            result = self.catalog(alias)
+            self.assertEqual(result["apps"], [regular, user])
+            self.assertTrue(result["picker"])
+            self.assertEqual(result["versions"], {regular: "1.2", user: "567"})
+        shutil.rmtree(self.root / regular[1:])
+        self.assertTrue(self.catalog("VS Code")["picker"])
+        self.assertEqual(self.catalog("567")["apps"], [user])
+
+    def test_alternatives_do_not_use_fuzzy_names_or_privileged_sources(self):
+        original = "/Users/mobile/Applications/Editor.app"
+        workspace = "/Applications/Editor (older).app"
+        second = "/Users/mobile/Applications/Renamed.app"
+        for path in (original, workspace, second, "/System/Applications/Editor.app",
+                     "/Users/root/Applications/Editor.app"):
+            self.bundle(path[1:], CFBundleIdentifier="test.editor", CFBundleShortVersionString="1.0")
+        self.bundle("Applications/Editor.app", CFBundleIdentifier="test.editor.extra")
+        self.bundle("Applications/Invalid.app", CFBundleIdentifier=["test.editor"])
+        self.bundle("Applications/Space.app", CFBundleIdentifier=" test.editor")
+        self.bundle("Applications/Bad.app", CFBundleIdentifier="test.editor\n", CFBundleVersion="bad\nversion")
+        self.bundle("Applications/Absent.app")
+        result = self.catalog()
+        self.assertEqual(result["copies"][original], [workspace, second])
+        self.assertEqual(result["versions"]["/Applications/Bad.app"], "")
+        for name in ("Editor", "Invalid", "Space", "Bad", "Absent"):
+            self.assertEqual(result["copies"]["/Applications/" + name + ".app"], [])
+        self.assertEqual(result["sources"][workspace], "/var/mnt/rootfs" + workspace)
+        self.assertTrue(all(p.startswith("/Applications/") for p in result["sources"]))
+        shutil.rmtree(self.root / workspace[1:])
+        self.assertEqual(self.catalog()["copies"][original], [second])
+
     def test_discovery_skips_malformed_hidden_nested_and_linked_bundles(self):
         self.bundle("Applications/.staged.app")
         self.bundle("Users/mobile/Applications/.macpad-import-123/Stage.app")
@@ -233,6 +281,20 @@ class HostAppCatalogWiring(unittest.TestCase):
         self.assertIn("self->_pendingApplicationWindowPID = launchedPID;", launch)
         self.assertIn("[self schedulePendingApplicationWindowRetry];", launch)
         self.assertIn("[self->_metalView requestStreamWindowList];", launch)
+
+    def test_recovery_requires_explicit_action_and_retains_import_boundary(self):
+        source = (HOST / "main.m").read_text()
+        action = source.split("- (void)offerLaunchRecovery:")[1].split("- (void)showInstalledApps")[0]
+        self.assertIn("MacWSOtherAppCopies(apps, path)", action)
+        self.assertIn("presentBackupsFrom:owner query:path.lastPathComponent", action)
+        self.assertNotIn("launchApplicationIdentifier:", action)
+        picker = (LAUNCH / "MacWSAppCatalogPicker.m").read_text()
+        copy = picker.split("- (void)importWorkspaceCopy:")[1].split("- (void)openSelectedPath:")[0]
+        self.assertIn("MacWSLocalInstallSource(app)", copy)
+        self.assertIn("MacWSAppInstaller presentFrom:parent sourceURL:source", copy)
+        self.assertNotIn("open(path)", copy)
+        self.assertIn("MacWSShortcutNeedsPicker(MacWSMatchingApps(apps, query))", source)
+        self.assertIn("search != owner->_appSearchRevision", source)
 
     def test_catalog_io_is_explicit_and_off_main_queue(self):
         code = (LAUNCH / "MacWSAppCatalogPicker.m").read_text()

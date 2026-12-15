@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import json
 import os
+import plistlib
 import stat
 import sys
 
@@ -80,42 +81,50 @@ def _valid_token(value):
     return isinstance(value, str) and len(value) == 32 and all(c in "0123456789abcdef" for c in value)
 
 
-def _digest(parent, name, limit):
+@contextmanager
+def _regular(parent, name, limit, *, private=False):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     with os.fdopen(fd, "rb") as stream:
-        st = _owned(fd)
+        st = _owned(fd, private=private)
         if not stat.S_ISREG(st.st_mode) or not 0 <= st.st_size <= limit:
             raise ValueError(STALE)
+        yield stream, st.st_size
+        if os.fstat(fd).st_ctime_ns != st.st_ctime_ns:
+            raise ValueError(STALE)
+
+
+def _digest(parent, name, limit):
+    with _regular(parent, name, limit) as (stream, left):
         sha = hashlib.sha256()
-        left = st.st_size
         while left:
             data = stream.read(min(left, BLOCK))
             if not data:
                 raise ValueError(STALE)
             sha.update(data)
             left -= len(data)
-        if os.fstat(fd).st_ctime_ns != st.st_ctime_ns:
-            raise ValueError(STALE)
         return sha.hexdigest()
 
 
-def _fingerprint(app, executable):
+def _fingerprint(app, row):
+    executable = row.get("executable")
     if (not isinstance(executable, str) or not executable or "/" in executable
             or executable in (".", "..") or "\0" in executable):
         raise ValueError(STALE)
     with directory(app, "Contents") as contents, directory(contents, "MacOS") as folder:
-        return [_digest(contents, "Info.plist", 4 << 20),
-                _digest(folder, executable, 384 << 20)]
+        with _regular(contents, "Info.plist", 4 << 20) as (stream, size):
+            manifest = stream.read(size)
+        info = plistlib.loads(manifest)
+        if (not isinstance(info, dict) or info.get("CFBundleExecutable") != executable
+                or info.get("CFBundleIdentifier", "") != row["identifier"]
+                or str(info.get("CFBundleShortVersionString", ""))[:80] != row["version"]):
+            raise ValueError(STALE)
+        return [hashlib.sha256(manifest).hexdigest(), _digest(folder, executable, 384 << 20)]
 
 
 def _read(slot, token):
     _owned(slot, private=True)
-    fd = os.open(RECEIPT, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=slot)
-    with os.fdopen(fd, "rb") as stream:
-        st = _owned(fd, private=True)
-        if not stat.S_ISREG(st.st_mode) or not 0 < st.st_size <= 16384:
-            raise ValueError(STALE)
-        row = json.loads(stream.read(st.st_size))
+    with _regular(slot, RECEIPT, 16384, private=True) as (stream, size):
+        row = json.loads(stream.read(size))
     if (not isinstance(row, dict) or row.get("format") != 1 or row.get("receipt") != token
             or not all(isinstance(row.get(k), str) for k in ("name", "version", "identifier"))
             or len(row["version"]) > 80 or len(row["identifier"]) > 255
@@ -129,7 +138,7 @@ def _match(parent, name, token, slot, *, check_bytes=True):
     with directory(parent, name) as app:
         if row["name"] != name or _identity(app) != token:
             raise ValueError(STALE)
-        if check_bytes and _fingerprint(app, row.get("executable")) != row.get("sha256"):
+        if check_bytes and _fingerprint(app, row) != row.get("sha256"):
             raise ValueError(STALE)
     return row
 
@@ -197,7 +206,7 @@ def _move(src, name, dst):
         raise OSError(err, os.strerror(err))
 
 
-def _move_copy(src, name, dst, token, *, to_backup=False):
+def _move_copy(src, name, dst, token):
     # Finder and app self-updaters don't necessarily take the library lock.
     # Check the exact source again after the process scan, directly before
     # rename. Hold its descriptor so the inode cannot be recycled meanwhile.
@@ -205,13 +214,25 @@ def _move_copy(src, name, dst, token, *, to_backup=False):
         if _identity(app) != token:
             raise ValueError(STALE)
         _move(src, name, dst)
-        if to_backup:
-            # A name swap in the final syscall gap must not become a managed
-            # backup. Return the unexpected entry only to an empty location.
-            moved = os.stat(name, dir_fd=dst, follow_symlinks=False)
-            if not os.path.samestat(os.fstat(app), moved):
-                _move(dst, name, src)
-                raise ValueError(STALE)
+        # Never accept a different source swapped in the final syscall gap.
+        # Return the unexpected entry only to an empty location.
+        moved = os.stat(name, dir_fd=dst, follow_symlinks=False)
+        if not os.path.samestat(os.fstat(app), moved):
+            _move(dst, name, src)
+            raise ValueError(STALE)
+
+
+def _replace_copy(root, apps, name, old, previous, src, token):
+    """An explicitly confirmed update or restore always preserves both copies."""
+    _ensure_closed(root, name)
+    _move_copy(apps, name, old, previous)
+    try:
+        _move_copy(src, name, apps, token)
+    except Exception:
+        # If a third-party install obstructs rollback, leave the previous
+        # version discoverable in Backups. Never overwrite the new occupant.
+        _move_copy(old, name, apps, previous)
+        raise
 
 
 def move(root, path, token, *, restore):
@@ -223,7 +244,7 @@ def move(root, path, token, *, restore):
         src, dst = (slot, apps) if restore else (apps, slot)
         _match(src, name, token, slot)
         _ensure_closed(root, name)
-        _move_copy(src, name, dst, token, to_backup=not restore)
+        _move_copy(src, name, dst, token)
     return dict(path=path, receipt=token, restored=restore, removed=not restore)
 
 
@@ -254,21 +275,18 @@ def removed(root):
     return sorted(rows, key=lambda r: (r["path"], r["receipt"]))
 
 
-def _proposal(old, new, bundle):
-    """Bind a second import to every staged entry, including resources and links.
+def _tree_digest(bundle):
+    """Hash paths, modes, file bytes and link targets, without following links.
 
-    The full walk runs only for explicitly requested update proposals or
-    confirmations, never on launch, inspection or first import.
+    Only explicit re-imports and version changes need a full tree comparison.
     """
-    if (not old["identifier"] or old["identifier"] != new["identifier"]
-            or old["sha256"] == new["sha256"]):
-        raise ValueError(COLLISION)
-    payload = [old["receipt"], old["sha256"], new["name"], new["sha256"]]
-    digest = hashlib.sha256(json.dumps(payload).encode())
+    digest = hashlib.sha256()
     remaining, count = MAX_BYTES, MAX_ENTRIES
 
     def visit(parent, path):
         nonlocal remaining, count
+        before = _owned(parent)
+        digest.update(json.dumps([path, before.st_mode]).encode())
         with os.scandir(parent) as entries:
             names = []
             for entry in entries:
@@ -278,6 +296,8 @@ def _proposal(old, new, bundle):
                 names.append(entry.name)
         for name in sorted(names):
             st = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if st.st_uid != os.geteuid():
+                raise ValueError(STALE)
             if stat.S_ISREG(st.st_mode):
                 value = _digest(parent, name, remaining)
                 remaining -= st.st_size
@@ -289,10 +309,66 @@ def _proposal(old, new, bundle):
                 value = None
             else:
                 raise ValueError(STALE)
+            after = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if not os.path.samestat(st, after) or after.st_ctime_ns != st.st_ctime_ns:
+                raise ValueError(STALE)
             digest.update(json.dumps([path, name, st.st_mode, value]).encode())
+        if os.fstat(parent).st_ctime_ns != before.st_ctime_ns:
+            raise ValueError(STALE)
 
     visit(bundle, [])
     return digest.hexdigest()
+
+
+def _managed_digest(parent, row):
+    name, token = row["name"], row["receipt"]
+    with directory(parent, name) as app:
+        if _identity(app) != token:
+            raise ValueError(STALE)
+        digest = _tree_digest(app)
+        if not os.path.samestat(os.fstat(app), os.stat(name, dir_fd=parent, follow_symlinks=False)):
+            raise ValueError(STALE)
+        return digest
+
+
+def _proposal(*fields):
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
+def restore_offer(root, path, token, *, replace=None):
+    """Preview without moving anything, or commit a specific two-copy proposal.
+
+    An empty destination still requires the original exclusive restore action.
+    A replacement confirmation never degrades into that action, or vice versa.
+    """
+    if not valid_path(path) or not path.startswith(LIBRARY) or not _valid_token(token):
+        raise ValueError(STALE)
+    root = root.resolve(strict=True)
+    name = path[len(LIBRARY):]
+    with library(root) as (home, apps), _store(home) as store, directory(store, token) as slot:
+        saved = _match(slot, name, token, slot)
+        result = dict(path=path, receipt=token, version=saved["version"])
+        try:
+            os.stat(name, dir_fd=apps, follow_symlinks=False)
+        except FileNotFoundError:
+            if replace is not None:
+                raise ValueError(STALE)
+            return dict(result, vacant=True)
+        previous = receipt_for(root, path)
+        if not previous or previous == token:
+            raise ValueError(COLLISION)
+        with directory(store, previous) as old:
+            current = _match(apps, name, previous, old)
+            if not saved["identifier"].strip() or current["identifier"] != saved["identifier"]:
+                raise ValueError(COLLISION)
+            proposal = _proposal("restore", current, _managed_digest(apps, current),
+                                 saved, _managed_digest(slot, saved))
+            if replace is None:
+                return dict(result, vacant=False, previous=current["version"], replace=proposal)
+            if replace != proposal:
+                raise ValueError(STALE)
+            _replace_copy(root, apps, name, old, previous, slot, token)
+            return dict(result, restored=True, removed=False, backup=previous)
 
 
 def publish(root, home, apps, app, result, *, offer_update=False, update=None):
@@ -302,8 +378,8 @@ def publish(root, home, apps, app, result, *, offer_update=False, update=None):
     with directory(app.parent) as stage, directory(stage, name) as bundle:
         executable = result["executable"]
         row = dict(format=1, receipt=_identity(bundle), executable=executable, name=name,
-                   identifier=result["identifier"], version=result["version"],
-                   sha256=_fingerprint(bundle, executable))
+                   identifier=result["identifier"], version=result["version"])
+        row["sha256"] = _fingerprint(bundle, row)
         with _store(home, create=True) as store:
             previous = None
             try:
@@ -319,7 +395,19 @@ def publish(root, home, apps, app, result, *, offer_update=False, update=None):
                     raise ValueError(COLLISION)
                 with directory(store, previous) as old:
                     prior = _match(apps, name, previous, old)
-                    proposal = _proposal(prior, row, bundle)
+                    if prior["identifier"] != row["identifier"]:
+                        raise ValueError(COLLISION)
+                    if prior["sha256"] == row["sha256"]:
+                        # Receipts cover Info.plist and the main executable only.
+                        # A different resource, mode or helper is not a duplicate.
+                        if (offer_update and prior["version"] == row["version"]
+                                and prior["executable"] == executable
+                                and _tree_digest(bundle) == _managed_digest(apps, prior)):
+                            return dict(alreadyInstalled=True, installed=False, receipt=previous)
+                        raise ValueError(COLLISION)
+                    if not prior["identifier"]:
+                        raise ValueError(COLLISION)
+                    proposal = _proposal("update", prior, name, row["sha256"], _tree_digest(bundle))
                 if update is None:
                     return dict(update=proposal, previous=prior["version"], installed=False)
                 if update != proposal:
@@ -335,15 +423,7 @@ def publish(root, home, apps, app, result, *, offer_update=False, update=None):
             if previous:
                 with directory(store, previous) as old:
                     _match(apps, name, previous, old)
-                    _ensure_closed(root, name)
-                    _move_copy(apps, name, old, previous, to_backup=True)
-                    try:
-                        _move_copy(stage, name, apps, token)
-                    except Exception:
-                        # A racing third-party install must never be overwritten.
-                        # If rollback is obstructed, the backup stays discoverable.
-                        _move_copy(old, name, apps, previous)
-                        raise
+                    _replace_copy(root, apps, name, old, previous, stage, token)
             else:
                 _move_copy(stage, name, apps, token)
             return dict(receipt=token, installed=True)

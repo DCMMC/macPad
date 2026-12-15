@@ -1675,6 +1675,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     BOOL _statusPending;
     uint64_t _statusRevision;
     uint64_t _operationRevision;
+    uint64_t _appSearchRevision;
     UIButton *_crossAppDragButton;
     UIButton *_crossAppDragSurface;
     UIButton *_crossAppDragHandle;
@@ -3496,6 +3497,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
 }
 
 - (void)hideControls {
+    _appSearchRevision++;
     _controlCenter.hidden = YES;
     _controlDismissLayer.hidden = YES;
     _controlCenter.toggle.hidden = NO;
@@ -3863,12 +3865,33 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!query.length) return NO;
     [textField resignFirstResponder];
+    uint64_t search = ++_appSearchRevision;
+    MacWSAppShortcut *shortcut = MacWSShortcutForQuery(query);
     if ([query hasPrefix:@"/"]) {
         [self openGuestAppPath:query];
+    } else if (!shortcut) {
+        [self presentInstalledAppsMatching:query];
     } else {
-        MacWSAppShortcut *shortcut = MacWSShortcutForQuery(query);
-        if (shortcut) [self launchApplicationIdentifier:shortcut.identifier];
-        else [self presentInstalledAppsMatching:query];
+        uint64_t operation = _operationRevision;
+        __weak typeof(self) weakSelf = self;
+        MacWSLoadAppCatalog(^(NSArray<MacWSInstalledApp *> *apps) {
+            typeof(self) owner = weakSelf;
+            if (!owner || search != owner->_appSearchRevision || operation != owner->_operationRevision ||
+                owner->_controlCenter.hidden || owner.presentedViewController || !owner.viewIfLoaded.window ||
+                owner.view.window.windowScene.activationState != UISceneActivationStateForegroundActive ||
+                textField != owner->_controlCenter.appSearchField || textField.isFirstResponder ||
+                ![[textField.text stringByTrimmingCharactersInSet:
+                    NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:query]) return;
+            if (!MacWSShortcutNeedsPicker(MacWSMatchingApps(apps, query))) {
+                [owner launchApplicationIdentifier:shortcut.identifier];
+                return;
+            }
+            [owner->_metalView releaseHardwareKeyboardState];
+            [MacWSAppCatalogPicker presentCatalogFrom:owner apps:apps query:query failedPath:nil
+                english:MacWSControlCenterUsesEnglish() open:^(NSString *selected) {
+                    [weakSelf openGuestAppPath:selected];
+                }];
+        });
     }
     return NO;
 }
@@ -5601,22 +5624,14 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
                     NSString *failure = reply[@"message"] ?: MacWSLocalized(@"启动失败", @"Launch failed");
                     __weak typeof(self) weakSelf = self;
                     MacWSInspectApp(path, YES, ^(NSString *summary) {
-                        typeof(self) owner = weakSelf;
-                        if (!owner || owner->_operationRevision != operationRevision ||
-                            owner.presentedViewController || !owner.viewIfLoaded.window ||
-                            owner.view.window.windowScene.activationState != UISceneActivationStateForegroundActive)
-                            return;
-                        UIAlertController *alert = [UIAlertController alertControllerWithTitle:path.lastPathComponent
-                            message:[NSString stringWithFormat:@"%@\n\n%@", failure, summary]
-                            preferredStyle:UIAlertControllerStyleAlert];
-                        [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"好", @"OK")
-                            style:UIAlertActionStyleCancel handler:nil]];
-                        [alert addAction:[UIAlertAction actionWithTitle:
-                            MacWSLocalized(@"已安装应用", @"Installed Apps")
-                            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-                                [weakSelf presentInstalledAppsMatching:@""];
-                            }]];
-                        [owner presentViewController:alert animated:YES completion:nil];
+                        MacWSLoadAppCatalog(^(NSArray<MacWSInstalledApp *> *apps) {
+                            typeof(self) owner = weakSelf;
+                            if (!owner || owner->_operationRevision != operationRevision ||
+                                owner.presentedViewController || !owner.viewIfLoaded.window ||
+                                owner.view.window.windowScene.activationState != UISceneActivationStateForegroundActive)
+                                return;
+                            [owner offerLaunchRecovery:path failure:failure summary:summary apps:apps];
+                        });
                     });
                 }
             }
@@ -5741,6 +5756,45 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         if (ready) [self runOperation:@MACWS_CONTROL_OP_LAUNCH_PATH
             arguments:@{@MACWS_CONTROL_KEY_APP_PATH: guestPath}];
     }];
+}
+
+- (void)offerLaunchRecovery:(NSString *)path failure:(NSString *)failure
+                    summary:(NSString *)summary apps:(NSArray<MacWSInstalledApp *> *)apps {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:path.lastPathComponent
+        message:[NSString stringWithFormat:@"%@\n%@\n\n%@", failure, path, summary]
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    void (^open)(NSString *) = ^(NSString *selected) { [weakSelf openGuestAppPath:selected]; };
+    NSString *name = path.lastPathComponent.stringByDeletingPathExtension;
+    BOOL english = MacWSControlCenterUsesEnglish();
+    NSArray<MacWSInstalledApp *> *copies = MacWSOtherAppCopies(apps, path);
+    [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"好", @"OK")
+        style:UIAlertActionStyleCancel handler:nil]];
+    if (copies.count) {
+        [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"选择其他副本…", @"Other Copies…")
+            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                typeof(self) owner = weakSelf;
+                if (!owner.viewIfLoaded.window || owner.presentedViewController) return;
+                [owner->_metalView releaseHardwareKeyboardState];
+                [MacWSAppCatalogPicker presentCatalogFrom:owner apps:apps query:copies.firstObject.bundleIdentifier
+                    failedPath:path english:english open:open];
+            }]];
+    }
+    if ([path.stringByDeletingLastPathComponent isEqualToString:@"/Users/mobile/Applications"]) {
+        [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"查看此应用的备份…", @"Show App Backups…")
+            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                typeof(self) owner = weakSelf;
+                if (!owner.viewIfLoaded.window || owner.presentedViewController) return;
+                [owner->_metalView releaseHardwareKeyboardState];
+                [MacWSAppCatalogPicker presentBackupsFrom:owner query:path.lastPathComponent
+                    english:english open:open];
+            }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"已安装应用", @"Installed Apps")
+        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            [weakSelf presentInstalledAppsMatching:name];
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)showInstalledApps {

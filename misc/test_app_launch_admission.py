@@ -54,6 +54,7 @@ int main(int argc, char **argv) { @autoreleasepool {
 #include <stdbool.h>
 #include <sys/types.h>
 #include <limits.h>
+typedef struct { int status; pid_t child; } MacWSLaunchExit;
 typedef double CFAbsoluteTime;
 typedef double NSTimeInterval;
 typedef bool BOOL;
@@ -61,34 +62,35 @@ typedef bool BOOL;
 #define NO false
 #define MIN(a,b) ((a)<(b)?(a):(b))
 #define HostLog(...) ((void)0)
-static double now, window_at, endpoint_at, exit_at, sent_at;
+static double now, window_at, endpoint_at, exit_at, sent_at, snapshot_at;
+static int ReadWindowMetricsGeneration(pid_t pid) { return pid == 42 && now >= snapshot_at; }
 static int requests;
 static CFAbsoluteTime CFAbsoluteTimeGetCurrent(void) { return now; }
 #define MacWSStreamWindowVisible 1
 static BOOL WaitForWindowMetricsFlagsAfterGeneration(pid_t pid, NSTimeInterval duration,
-    int flags, int generation, int *status, BOOL *panel) {
-    assert(flags == 1 && !generation && !panel);
+    int flags, int generation, MacWSLaunchExit *status, BOOL *panel) {
+    assert(flags == 1 && !generation);
     assert(duration >= 0 && pid == 42);
     if (now >= window_at) return true;
-    if (now >= exit_at) { *status = 0; return false; }
+    if (now >= exit_at) { status->status = 0; return false; }
     now += duration;
     return false;
 }
 static BOOL IsSocket(const char *path) { return now >= endpoint_at; }
-static BOOL ReopenForPresentation(pid_t pid, NSTimeInterval remaining, BOOL *panel, int *out) {
-    assert(!panel && out);
+static BOOL ReopenForPresentation(pid_t pid, NSTimeInterval remaining, BOOL *panel, MacWSLaunchExit *out) {
+    assert(out);
     assert(pid == 42 && remaining > 0);
     requests++; sent_at = now;
     return true;
 }
 static void reset(void) {
-    now = 0; window_at = endpoint_at = exit_at = 100;
+    now = 0; window_at = endpoint_at = exit_at = snapshot_at = 100;
     sent_at = -1; requests = 0;
 }
 '''
         suffix = r'''
 int main(void) {
-    int status = -1;
+    MacWSLaunchExit status = {.status = -1};
     reset(); endpoint_at = 0.4;
     assert(WaitForInitialApplicationWindow(42, 30, &status, NULL));
     assert(requests == 1 && sent_at < 0.51); /* not the old three-second grace */
@@ -98,9 +100,20 @@ int main(void) {
     reset(); exit_at = 0.1;
     assert(!WaitForInitialApplicationWindow(42, 30, &status, NULL));
     assert(requests == 0 && now < 0.2);
-    reset(); status = -1;
+    reset(); status.status = -1;
     assert(!WaitForInitialApplicationWindow(42, 0.25, &status, NULL));
     assert(requests == 0 && now < 0.31);
+    BOOL panel = false;
+    status.child = 42;
+    reset(); endpoint_at = 0.25; snapshot_at = 2.65;
+    assert(WaitForInitialApplicationWindow(42, 30, &status, &panel));
+    assert(requests == 1 && sent_at >= snapshot_at && sent_at < 2.76);
+    reset(); endpoint_at = 0; snapshot_at = window_at = 0.25;
+    assert(WaitForInitialApplicationWindow(42, 30, &status, &panel));
+    assert(!requests);
+    reset(); endpoint_at = 0;
+    assert(!WaitForInitialApplicationWindow(42, 0.25, &status, &panel));
+    assert(!requests && now < 0.31);
     return 0;
 }
 '''
@@ -124,6 +137,7 @@ int main(void) {
 #include <sys/wait.h>
 #include "macws_host_protocol.h"
 #include "macws_stream_protocol.h"
+#include "Applications/MacWSLaunchExit.h"
 static uint64_t simulatedMicros, budget, work;
 static unsigned checks, sleeps;
 static useconds_t firstSleep;
@@ -165,7 +179,7 @@ int main(void) { @autoreleasepool {
             binary = Path(folder) / 'deadline'
             subprocess.run(['clang', '-x', 'objective-c', '-', '-fobjc-arc',
                             '-framework', 'Foundation', '-I', str(ROOT / 'include'),
-                            '-Wall', '-Werror', '-o', str(binary)],
+                            '-I', str(ROOT / 'macwshostd'), '-Wall', '-Werror', '-o', str(binary)],
                            input=program, text=True, check=True)
             subprocess.run([str(binary)], cwd=folder, timeout=3, check=True)
 
@@ -181,7 +195,8 @@ int main(void) { @autoreleasepool {
             'uint64_t ReadWindowMetricsGeneration',
             'BOOL WaitForWindowMetricsFlagsAfterGeneration',
             'BOOL WaitForWindowMetricsFlags', 'BOOL WaitForWindowMetrics',
-            'BOOL IsSocket', 'BOOL WaitForAppInputEndpoint', 'BOOL SendAppInputRecord',
+            'BOOL IsSocket', 'BOOL WaitForLaunchEndpoint', 'BOOL WaitForAppInputEndpoint',
+            'BOOL SendAppInputRecord',
             'BOOL ReopenForPresentation', 'BOOL RequestApplicationReopen',
             'BOOL WaitForInitialApplicationWindow',
         )).replace('/var/mnt/rootfs/private/tmp/', './')
@@ -198,11 +213,12 @@ int main(void) { @autoreleasepool {
 #include "macws_app_bundle.h"
 #include "macws_host_protocol.h"
 #include "macws_stream_protocol.h"
+#include "Applications/MacWSLaunchExit.h"
 #define HostLog(...) ((void)0)
 ''' + helpers + r'''
 static BOOL admit(NSString *rootPath, BOOL *workspacePanel) {
 ''' + policy + r'''
-    int status = -1;
+    MacWSLaunchExit status = {.status = -1};
     return WaitForInitialApplicationWindow(getpid(), 0.25, &status, workspacePanel);
 }
 
@@ -230,7 +246,7 @@ int main(void) { @autoreleasepool {
     const uint32_t transient = MacWSStreamWindowTransient;
     NSString *app = @MACWS_USER_APP_ROOT "Example.app/Contents/MacOS/Example";
     BOOL fallback = NO;
-    int status = -1;
+    MacWSLaunchExit status = {.status = -1};
     publish(7, 42, panel, 0);
     assert(ReadWindowMetricsGeneration(pid) == 7);
     assert(admit(app, &fallback) && fallback);
@@ -283,7 +299,7 @@ int main(void) { @autoreleasepool {
         assert(event.targetPID == pid && event.kind == MacWSInputKindReopenApplication);
         publish(10, 42, panel, 0);
     });
-    assert(ReopenForPresentation(pid, 2, &fallback, &status) && fallback && status == -1);
+    assert(ReopenForPresentation(pid, 2, &fallback, &status) && fallback && status.status == -1);
     dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
     assert(ReadWindowMetricsGeneration(pid) == 10);
     close(sock);
@@ -293,7 +309,7 @@ int main(void) { @autoreleasepool {
             binary = Path(folder) / 'readiness'
             subprocess.run(['clang', '-x', 'objective-c', '-', '-fobjc-arc',
                             '-framework', 'Foundation', '-I', str(ROOT / 'include'),
-                            '-Wall', '-Werror', '-o', str(binary)],
+                            '-I', str(ROOT / 'macwshostd'), '-Wall', '-Werror', '-o', str(binary)],
                            input=program, text=True, check=True)
             subprocess.run([str(binary)], cwd=folder, timeout=8, check=True)
 

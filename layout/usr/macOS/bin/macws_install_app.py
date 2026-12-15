@@ -33,6 +33,10 @@ def main():
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--remove", metavar="RECEIPT", help="move a managed app to private backup")
     actions.add_argument("--restore", metavar="RECEIPT", help="restore to the original empty location")
+    actions.add_argument("--offer-restore", metavar="RECEIPT",
+                         help="check a backup and propose a reversible version change")
+    actions.add_argument("--replace-restore", nargs=2, metavar=("RECEIPT", "TOKEN"),
+                         help="back up the current version and restore a confirmed backup")
     actions.add_argument("--list-removed", action="store_true", help="list reversible app backups")
     actions.add_argument("--offer-update", action="store_true",
                          help="install if absent, otherwise return a matching update proposal")
@@ -43,12 +47,18 @@ def main():
     try:
         if os.geteuid() == 0:
             raise ValueError("请使用普通用户导入应用")
-        if (args.list_removed or args.remove is not None or args.restore is not None):
+        if (args.list_removed or args.remove is not None or args.restore is not None
+                or args.offer_restore is not None or args.replace_restore is not None):
             if (args.select is not None or args.preview or args.inspect_installed
                     or args.list_removed != (args.source is None)):
                 raise ValueError("应用管理参数不完整或冲突")
             if args.list_removed:
                 result = {"backups": maintenance.removed(ROOT)}
+            elif args.offer_restore is not None:
+                result = maintenance.restore_offer(ROOT, args.source, args.offer_restore)
+            elif args.replace_restore is not None:
+                receipt, proposal = args.replace_restore
+                result = maintenance.restore_offer(ROOT, args.source, receipt, replace=proposal)
             else:
                 result = maintenance.move(ROOT, args.source, args.remove or args.restore,
                                           restore=args.restore is not None)

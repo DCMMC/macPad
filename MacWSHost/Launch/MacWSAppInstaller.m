@@ -89,7 +89,14 @@ static NSString *Text(NSString *zh, NSString *en) {
 }
 
 - (void)showSource {
-    _status.text = _source ? [NSString stringWithFormat:@"%@\n\n%@", _source.lastPathComponent,
+    NSString *sourceName = _source.lastPathComponent;
+    if ([_source.path.stringByDeletingLastPathComponent isEqualToString:@"/var/mnt/rootfs/Applications"]) {
+        self.title = Text(@"复制到我的应用", @"Copy to My Apps");
+        sourceName = [@"/Applications" stringByAppendingPathComponent:sourceName];
+    } else {
+        self.title = Text(@"安装 Mac 应用", @"Install Mac App");
+    }
+    _status.text = _source ? [NSString stringWithFormat:@"%@\n\n%@", sourceName,
         Text(@"只安装来自可信来源的应用。macPad 会检查兼容性并复制到 /Users/mobile/Applications。不会执行安装脚本或覆盖已有应用。安装后由你决定是否打开。",
              @"Only install apps from a trusted source. macPad checks compatibility and copies to /Users/mobile/Applications. It rejects scripted packages and preserves existing apps. You decide when to open it.")]
         : Text(@"选择 DMG、PKG、ZIP 或 .app 文件。", @"Choose a DMG, PKG, ZIP or .app file.");
@@ -204,13 +211,14 @@ static NSString *Text(NSString *zh, NSString *en) {
         [self presentViewController:sheet animated:YES completion:nil];
         return;
     }
-    if ([result[@"installed"] boolValue] && [path isKindOfClass:NSString.class] &&
-        [path.stringByDeletingLastPathComponent isEqualToString:@"/Users/mobile/Applications"] &&
-        [path.pathExtension.lowercaseString isEqualToString:@"app"]) {
-        _path = path;
-        _status.text = [NSString stringWithFormat:@"%@\n%@   %@\n%@  ·  macOS %@+\n%@",
-            Text(@"已安装", @"Installed"), path.lastPathComponent,
-            result[@"version"] ?: @"", result[@"architecture"] ?: @"",
+    NSString *installedPath = error ? nil : MacWSInstalledResultPath(result);
+    if (installedPath) {
+        _path = installedPath;
+        NSString *heading = [result[@"alreadyInstalled"] isEqual:@YES]
+            ? Text(@"已安装相同副本，无需重复安装", @"An identical copy is already installed.")
+            : Text(@"已安装", @"Installed");
+        _status.text = [NSString stringWithFormat:@"%@\n%@\n%@   %@  ·  macOS %@+\n%@",
+            heading, installedPath, result[@"version"] ?: @"", result[@"architecture"] ?: @"",
             result[@"minimum"] ?: @"?", MacWSInstallationSummary(result)];
         [_action setTitle:Text(@"打开应用", @"Open App") forState:UIControlStateNormal];
     } else {

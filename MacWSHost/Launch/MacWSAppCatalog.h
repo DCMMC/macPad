@@ -24,8 +24,23 @@ BOOL MacWSIsAppShortcutURL(NSString *action);
 @interface MacWSInstalledApp : NSObject
 @property(nonatomic, readonly) NSString *guestPath;
 @property(nonatomic, readonly) NSString *name;
+@property(nonatomic, readonly) NSString *version;
+@property(nonatomic, readonly) NSString *bundleIdentifier;
 - (BOOL)matchesQuery:(NSString *)query;
 @end
+
+// Metadata is a search hint only. A choice always launches by exact path.
+NSArray<MacWSInstalledApp *> *MacWSMatchingApps(NSArray<MacWSInstalledApp *> *apps,
+                                               NSString *query);
+NSArray<MacWSInstalledApp *> *MacWSOtherAppCopies(NSArray<MacWSInstalledApp *> *apps,
+                                                 NSString *failedPath);
+
+// A shortcut alias may also refer to one or more installed user copies.
+BOOL MacWSShortcutNeedsPicker(NSArray<MacWSInstalledApp *> *matches);
+NSURL * _Nullable MacWSLocalInstallSource(MacWSInstalledApp *app);
+
+// Read the catalog once for an explicit search or a launch failure.
+void MacWSLoadAppCatalog(void (^completion)(NSArray<MacWSInstalledApp *> *apps));
 
 // Synchronous filesystem work. Call on a worker queue only when requested.
 NSArray<MacWSInstalledApp *> *MacWSReadInstalledApps(NSString *rootFS);

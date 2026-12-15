@@ -411,6 +411,18 @@ Application-specific memory:
   denials. See `docs/evidence/macpad-native-session-20261215.md` for the
   seven-stage matrix, limits, artifact identities and outstanding tests.
 
+- See `docs/evidence/macpad-app-recovery-20261215.md` for the same-build
+  Sublime contrast. Capture Darwin basic exit reasons only for the exact
+  child before reaping. A signal or EXEC/BAD_MACHO alone cannot identify CT.
+  AppInput socket creation precedes AppKit. For first-window opens from the
+  user library wait for a valid metrics publication before sending a single
+  reopen. A document can create its first window and must not wait on this.
+  A matching ID is a discovery hint only. Copy workspace candidates through
+  the ordinary importer, never by changing login or inheriting a shortcut.
+  Identical re-import requires a whole-tree comparison. Restoring over an
+  installed copy binds both managed trees at review and confirmation, saves
+  the current copy and keeps Open separate. Keep ordinary restore exclusive.
+
 - The optional M2 CS2 runtime has separate game-side and native Host GPU
   failure modes. After `MTLCommandBufferErrorAccessRevoked` / raw
   `SubmissionsIgnored`, a live Host may receive game drawables while every

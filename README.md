@@ -136,17 +136,20 @@ Do not repeatedly restart WindowServer while it is looping.
 
 In **Control Center → Apps**, choose **Install App…** and select a trusted Apple silicon
 or Universal Mac application in Files. Confirm the import and choose **Open App**.
-Use **Installed Apps** to find the bundle by name or ID. The importer supports
+Use **Installed Apps** to search by name, version or ID. The importer supports
 .app, ZIP, compatible HFS+/APFS DMG and app-only flat PKG files. Execution
 still depends on iPadOS policy and the macOS services the app requires.
 
 Tap **ⓘ** in **Installed Apps** to check a specific copy without launching it.
-For managed copies, use **Move to Backups** and **Restore** to switch versions.
-Backups still use disk space. If a document from Files fails to open, choose
+When a launch fails, **Other Copies…** lists local alternatives if available.
+To try a workspace copy in your own library, check its path and choose
+**Copy to My Apps…**. To roll back a managed update, choose **Backups**
+and the saved version, then **Back Up and Restore**. Backups use disk space.
+If a document from Files fails to open, choose
 **Preview** or **Open With…** for the existing copy. **Controls** contains touch, keyboard,
 display and language settings. **System** contains workspace status and repair.
 
-[安装说明 / Installation guide](docs/app-installation.md) · [七阶段与验收 / Compatibility roadmap](docs/macpad-compatibility.md) · [Device tests and limitations](docs/evidence/macpad-native-session-20261215.md)
+[安装说明 / Installation guide](docs/app-installation.md) · [七阶段与验收 / Compatibility roadmap](docs/macpad-compatibility.md) · [安装与重开实测 / App launch results](docs/evidence/macpad-app-recovery-20261215.md)
 
 ## Develop and deploy changes
 
