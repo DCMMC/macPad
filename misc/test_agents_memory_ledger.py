@@ -7,14 +7,16 @@ AGENTS = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text()
 
 
 class AgentsMemoryLedgerContract(unittest.TestCase):
-    def test_initial_project_context_distinguishes_workspace_and_user_imports(self):
+    def _initial_summary(self, heading):
         # The 2026-12-15 agent context ended at byte 32768, before the ledger.
         # A reference found only in the later historical sections is insufficient.
         prefix = AGENTS.encode("utf-8")[:32768].decode("utf-8", errors="ignore")
-        heading = "**Workspace signing history and Control Center imports**"
         _, marker, body = prefix.partition(heading)
-        self.assertTrue(marker, "Keep the import summary in the first 32 KiB")
-        summary = " ".join(body.lstrip().partition("\n\n")[0].split())
+        self.assertTrue(marker, f"Keep {heading} in the first 32 KiB")
+        return " ".join(body.lstrip().partition("\n\n")[0].split())
+
+    def test_initial_project_context_distinguishes_workspace_and_user_imports(self):
+        summary = self._initial_summary("**Workspace signing history and Control Center imports**")
         for witness in (
             "postinst.sh", "sign_installed.sh", "autosignd",
             "macws_install_app.py", "UID 501", "preserves original signatures",
@@ -23,6 +25,25 @@ class AgentsMemoryLedgerContract(unittest.TestCase):
             "unsuitable CT policy 0x20", "Developer ID", "Sublime Text 4200",
             "No trial established that re-signing alone",
             "macpad-app-recovery-20261215.md", "macpad-import-integrity-20261215.md",
+        ):
+            with self.subTest(witness=witness):
+                self.assertIn(witness, summary)
+
+    def test_initial_context_distinguishes_sublime_process_and_editor_trials(self):
+        summary = self._initial_summary("**Sublime Text 4200 provenance and acceptance**")
+        for witness in (
+            "origin/feat/window-content-rendering", "22512e7", "2026-06-16",
+            "misc/electron/findings/sublime-text-works.md",
+            "sublime_text_build_4200_mac.zip", "sign_installed.sh",
+            "no file hash or editing test", "remains unverified",
+            "2026-09-03", "4574f73", "MacWSSublimeProcess.m", "posix_spawnp",
+            "sublime_text+0x26d3b8", "both plugin hosts",
+            "2026-12-15", "/Applications/Sublime Text (4200).app",
+            "/Users/mobile/Applications", "reported 4215",
+            "PID 36882", "saved the edited text `macpad saved 4200`",
+            "open-documents", "launched PID 37258", "saved text in window 321",
+            "macpad-editor-web-20261215.md",
+            "unmodified vendor 4200 download was denied", "previously prepared 4200 copy",
         ):
             with self.subTest(witness=witness):
                 self.assertIn(witness, summary)

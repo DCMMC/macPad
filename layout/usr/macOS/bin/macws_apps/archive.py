@@ -59,15 +59,30 @@ def _zip(source, dest):
     return missing_modes
 
 
+def _zip_member_name(item):
+    if item.orig_filename != item.filename or item.flag_bits & 1:
+        raise ValueError("无法读取加密或名称异常的 ZIP 文件")
+    name = item.filename
+    # macOS ditto and zip can store UTF-8 names without setting bit 11.
+    # zipfile decoded these as CP437. Recover the original Unix bytes only
+    # for strict UTF-8, keeping ZipInfo intact for local-header validation.
+    if item.create_system == 3 and not item.flag_bits & 0x800 and not name.isascii():
+        try:
+            name = name.encode("cp437").decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+    # bsdtar archiving "." emits this marker. Leave every other segment
+    # untouched for the shared path and collision checks below.
+    return name.removeprefix("./").removesuffix("/")
+
+
 def _unpack_zip(archive, tree):
     missing_modes = set()
     items = archive.infolist()
     if len(items) > MAX_ENTRIES or sum(i.file_size for i in items) > MAX_BYTES:
         raise ValueError("ZIP 解压后过大或文件过多")
     for item in items:
-        name = item.filename.removesuffix("/")
-        if item.orig_filename != item.filename or item.flag_bits & 1:
-            raise ValueError("无法读取加密或名称异常的 ZIP 文件")
+        name = _zip_member_name(item)
         if not _wanted(name):
             continue
         parts_of(name)

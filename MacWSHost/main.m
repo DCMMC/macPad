@@ -5724,7 +5724,39 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
 }
 
 - (void)launchApplication:(UIButton *)sender {
-    [self launchApplicationIdentifier:sender.accessibilityIdentifier ?: @""];
+    NSString *identifier = sender.accessibilityIdentifier ?: @"";
+    uint64_t tap = ++_appSearchRevision;
+    NSString *workspace = MacWSWorkspaceShortcutPath(identifier);
+    if (!workspace) {
+        [self launchApplicationIdentifier:identifier];
+        return;
+    }
+    uint64_t operation = _operationRevision;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray *choices = MacWSReadShortcutChoices(@"/var/mnt/rootfs", identifier);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) owner = weakSelf;
+            if (!owner || tap != owner->_appSearchRevision || operation != owner->_operationRevision ||
+                owner->_controlCenter.hidden || owner.presentedViewController || !sender.enabled ||
+                !sender.window || ![sender isDescendantOfView:owner->_controlCenter] ||
+                sender.window.windowScene.activationState != UISceneActivationStateForegroundActive ||
+                ![sender.accessibilityIdentifier isEqualToString:identifier]) return;
+            if (!choices.count) {
+                [owner launchApplicationIdentifier:identifier];
+                return;
+            }
+            [owner->_controlCenter.appSearchField resignFirstResponder];
+            [owner->_metalView releaseHardwareKeyboardState];
+            [MacWSAppCatalogPicker presentCatalogFrom:owner apps:choices query:@"" failedPath:nil
+                english:MacWSControlCenterUsesEnglish() open:^(NSString *selected) {
+                    if ([selected isEqualToString:workspace])
+                        [weakSelf launchApplicationIdentifier:identifier];
+                    else
+                        [weakSelf openGuestAppPath:selected];
+                }];
+        });
+    });
 }
 
 // Opening a document, a selected bundle or a freshly installed app requires

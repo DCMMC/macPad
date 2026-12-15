@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOST = ROOT / "MacWSHost"
 LAUNCH = HOST / "Launch"
 HOSTD = ROOT / "macwshostd"
+SAFARI = "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"
 
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("clang"), "Apple Foundation required")
@@ -58,7 +59,11 @@ int main(int argc, const char **argv) { @autoreleasepool {
             @(s.hiddenWhenUnavailable), @(MacWSIsAppShortcutURL(s.identifier)),
             [s titleForEnglish:YES], [s titleForEnglish:NO], s.symbol]];
     }
+    NSMutableArray *choices = [NSMutableArray array];
+    for (MacWSInstalledApp *app in MacWSReadShortcutChoices(@(argv[1]), query))
+        [choices addObject:@[app.guestPath, app.version]];
     NSDictionary *result = @{
+        @"workspace":MacWSWorkspaceShortcutPath(query) ?: @"", @"choices":choices,
         @"apps":apps, @"shortcuts":shortcuts, @"resolved":resolved,
         @"picker":@(MacWSShortcutNeedsPicker(filtered)), @"versions":versions,
         @"copies":copies, @"sources":sources,
@@ -96,6 +101,67 @@ int main(int argc, const char **argv) { @autoreleasepool {
         info = {"CFBundleExecutable": binary.name, **metadata}
         (contents / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
         return contents
+
+    def safari(self, path=SAFARI):
+        contents = self.bundle(path[1:], CFBundleIdentifier="com.apple.Safari",
+                               CFBundleExecutable="Safari", CFBundlePackageType="APPL",
+                               CFBundleDocumentTypes=[{"LSItemContentTypes": ["public.html"]}])
+        (contents / "MacOS/App Binary").rename(contents / "MacOS/Safari")
+        return contents
+
+    def test_ventura_safari_canonical_path_and_open_with(self):
+        contents = self.safari()
+        self.safari(SAFARI.replace("Safari.app", "Neighbor.app"))
+        other = "/Applications/Other.app"
+        user = "/Users/mobile/Applications/Safari.app"
+        self.bundle(other[1:])
+        self.bundle(user[1:], CFBundleIdentifier="test.safari")
+        for folder in ("Applications", "System/Applications"):
+            alias = self.root / folder / "Safari.app"
+            alias.parent.mkdir(exist_ok=True, parents=True)
+            alias.symlink_to(contents.parent)
+        catalog = self.catalog("safari")
+        self.assertEqual(catalog["apps"], [SAFARI, user])
+        self.assertTrue(catalog["picker"])
+        self.assertNotIn(SAFARI, catalog["sources"])
+        self.assertEqual(catalog["resolved"], {SAFARI: SAFARI + "/Contents/MacOS/Safari",
+                                               user: user + "/Contents/MacOS/App Binary"})
+        self.assertEqual(self.catalog("com.apple.Safari")["apps"], [SAFARI])
+        self.assertEqual(self.catalog()["apps"], [other, SAFARI, user])
+        self.assertEqual(self.catalog(document="page.html")["apps"], [SAFARI, other, user])
+
+    def test_ventura_safari_requires_exact_manifest_and_executable(self):
+        contents = self.safari()
+        plist = contents / "Info.plist"
+        original = plistlib.loads(plist.read_bytes())
+        (contents / "MacOS/Other").touch(mode=0o755)
+        for key, value in [("CFBundleExecutable", "Other"), ("CFBundlePackageType", "BNDL"),
+                           ("CFBundleIdentifier", "com.apple.safari"), ("CFBundleIdentifier", []),
+                           ("CFBundleIdentifier", None)]:
+            with self.subTest(key=key, value=value):
+                info = original.copy()
+                if value is None:
+                    del info[key]
+                else:
+                    info[key] = value
+                plist.write_bytes(plistlib.dumps(info))
+                self.assertEqual(self.catalog()["apps"], [])
+        plist.write_bytes(plistlib.dumps(original))
+        (contents / "MacOS/Safari").chmod(0o644)
+        self.assertEqual(self.catalog()["apps"], [])
+
+    def test_ventura_safari_rejects_redirects_at_every_level(self):
+        contents = self.safari()
+        for path in (contents / "MacOS/Safari", contents / "Info.plist", contents / "MacOS",
+                     contents, contents.parent, self.root / "System/Volumes"):
+            with self.subTest(path=path.name):
+                target = self.root / "Elsewhere"
+                path.rename(target)
+                path.symlink_to(target)
+                self.assertEqual(self.catalog()["apps"], [])
+                path.unlink()
+                target.rename(path)
+        self.assertEqual(self.catalog()["apps"], [SAFARI])
 
     def test_system_and_user_apps_with_the_same_name_stay_distinct(self):
         roots = ["System/Applications", "System/Applications/Utilities", "Users/mobile/Applications"]
@@ -197,6 +263,70 @@ int main(int argc, const char **argv) { @autoreleasepool {
         self.assertTrue(self.catalog("VS Code")["picker"])
         self.assertEqual(self.catalog("567")["apps"], [user])
 
+    def test_quick_launch_uses_only_exact_workspace_profiles(self):
+        profiles = {"vscode": "Visual Studio Code", "steam": "Steam", "sublime": "Sublime Text",
+                    "word": "Microsoft Word", "excel": "Microsoft Excel",
+                    "powerpoint": "Microsoft PowerPoint", "amadine": "Amadine"}
+        hostd = (HOSTD / "main.m").read_text()
+        shortcuts = [row[0] for row in self.catalog()["shortcuts"]]
+        for key in shortcuts + ["VS Code", "code", "visual studio", "asphalt", "unknown"]:
+            with self.subTest(key=key):
+                if key not in profiles:
+                    self.assertEqual(self.catalog(key)["workspace"], "")
+                    continue
+                path = f"/Applications/{profiles[key]}.app"
+                user = "/Users/mobile" + path
+                self.assertIn(path + "/Contents/MacOS/", hostd)
+                self.assertEqual(self.catalog(key)["workspace"], path)
+                self.bundle(user[1:], CFBundleVersion="2")
+                self.assertEqual(self.catalog(key)["choices"], [])
+                self.bundle(path[1:], CFBundleShortVersionString="1.0")
+                self.assertEqual(self.catalog(key)["choices"], [[path, "1.0"], [user, "2"]])
+
+    def test_quick_launch_offers_all_user_copies_by_exact_name_or_identifier(self):
+        original = "/Applications/Sublime Text.app"
+        library = "/Users/mobile/Applications/"
+        same_name = library + "Sublime Text.app"
+        older = library + "Sublime Text (4200).app"
+        renamed = library + "Editor.app"
+        identity = "com.example.sublime"
+        app = self.bundle(original[1:], CFBundleIdentifier=identity, CFBundleVersion="4215")
+        self.bundle("Applications/Sublime Text (4200).app", CFBundleIdentifier=identity)
+        self.bundle("Users/root/Applications/Sublime Text.app", CFBundleIdentifier=identity)
+        self.bundle("System/Applications/Editor.app", CFBundleIdentifier=identity)
+        for name in (".staged.app", "Sub/Editor.app", "A.app/Contents/Helpers/Editor.app"):
+            self.bundle(library[1:] + name, CFBundleIdentifier=identity)
+        self.bundle(library[1:] + "Extra.app", CFBundleName="Sublime Text",
+                    CFBundleDisplayName="Sublime", CFBundleIdentifier=identity + ".extra")
+        self.bundle(library[1:] + "Invalid.app", CFBundleIdentifier=" " + identity)
+        self.assertEqual(self.catalog("sublime")["choices"], [])
+        self.bundle(same_name[1:], CFBundleIdentifier="unrelated", CFBundleVersion="99")
+        self.bundle(older[1:], CFBundleIdentifier=identity, CFBundleShortVersionString="4200")
+        self.bundle(renamed[1:], CFBundleIdentifier=identity, CFBundleVersion="4100")
+        choices = self.catalog("sublime")["choices"]
+        self.assertEqual(choices[0], [original, "4215"])
+        self.assertCountEqual(choices[1:], [[renamed, "4100"], [same_name, "99"], [older, "4200"]])
+        self.assertEqual(self.catalog("Sublime Text")["choices"], [])
+        shutil.rmtree(app.parent)
+        self.assertEqual(self.catalog("sublime")["choices"], [])
+
+    def test_quick_launch_never_follows_redirects(self):
+        path = "Applications/Steam.app"
+        user = "Users/mobile/Applications/Steam.app"
+        workspace = self.bundle(path)
+        mobile = self.bundle(user)
+        self.bundle("Users/mobile/Applications/Steam Helper.app")
+        for part in (mobile.parent.parent, mobile.parent, mobile / "Info.plist",
+                     workspace.parent, workspace / "MacOS/App Binary"):
+            with self.subTest(part=part.name):
+                target = self.root / "moved"
+                part.rename(target)
+                part.symlink_to(target)
+                self.assertEqual(self.catalog("steam")["choices"], [])
+                part.unlink()
+                target.rename(part)
+        self.assertEqual(self.catalog("steam")["choices"], [["/" + path, ""], ["/" + user, ""]])
+
     def test_alternatives_do_not_use_fuzzy_names_or_privileged_sources(self):
         original = "/Users/mobile/Applications/Editor.app"
         workspace = "/Applications/Editor (older).app"
@@ -269,6 +399,25 @@ int main(int argc, const char **argv) { @autoreleasepool {
 
 
 class HostAppCatalogWiring(unittest.TestCase):
+    def test_only_a_quick_launch_tap_offers_versions_and_keeps_the_pinned_profile(self):
+        source = (HOST / "main.m").read_text()
+        action = source.split("- (void)launchApplication:(UIButton *)sender {")[1].split("\n}")[0]
+        self.assertEqual(source.count("MacWSReadShortcutChoices("), 1)
+        self.assertNotIn("MacWSLoadAppCatalog(", action)
+        self.assertLess(action.index("dispatch_get_global_queue("),
+                        action.index("MacWSReadShortcutChoices("))
+        self.assertLess(action.index("MacWSReadShortcutChoices("),
+                        action.index("dispatch_get_main_queue()"))
+        for check in ("tap != owner->_appSearchRevision", "operation != owner->_operationRevision",
+                      "owner->_controlCenter.hidden", "!sender.window", "UISceneActivationStateForegroundActive"):
+            self.assertIn(check, action)
+        self.assertIn('apps:choices query:@"" failedPath:nil', action)
+        picker = action.split("open:^(NSString *selected)")[1]
+        self.assertIn("[selected isEqualToString:workspace]", picker)
+        self.assertIn("[weakSelf launchApplicationIdentifier:identifier]", picker)
+        self.assertIn("[weakSelf openGuestAppPath:selected]", picker)
+        self.assertNotIn("launchApplicationIdentifier:selected", picker)
+
     def test_installer_and_picker_use_exact_path_window_transaction(self):
         source = (HOST / "main.m").read_text()
         self.assertIn("if ([MacWSAppInstaller handlesURL:url])", source)

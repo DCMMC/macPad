@@ -231,6 +231,80 @@ static NSDictionary *ReadAppInfo(int directory, NSString *bundle) {
     return regular ? info : nil;
 }
 
+static void ReadAppDirectory(int root, NSString *directory,
+                             void (^addApp)(NSString *, NSDictionary *)) {
+    int fd = openat(root, directory.fileSystemRepresentation, kAppDirectory);
+    if (fd < 0) return;
+    DIR *dir = fdopendir(fd);
+    if (!dir) {
+        close(fd);
+        return;
+    }
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        if (entry->d_name[0] == '.') continue;
+        @autoreleasepool {
+            NSString *name = [NSString stringWithUTF8String:entry->d_name];
+            if (![name.pathExtension.lowercaseString isEqualToString:@"app"]) continue;
+            NSDictionary *info = ReadAppInfo(dirfd(dir), name);
+            if (info) addApp([NSString stringWithFormat:@"/%@/%@", directory, name], info);
+        }
+    }
+    closedir(dir);
+}
+
+static void SortApps(NSMutableArray<MacWSInstalledApp *> *apps) {
+    [apps sortUsingComparator:^NSComparisonResult(MacWSInstalledApp *a, MacWSInstalledApp *b) {
+        NSComparisonResult order = [a.name localizedStandardCompare:b.name];
+        return order == NSOrderedSame ? [a.guestPath compare:b.guestPath] : order;
+    }];
+}
+
+NSString *MacWSWorkspaceShortcutPath(NSString *identifier) {
+    // Mirror only the /Applications profiles in hostd. Search terms, bundle
+    // identifiers and third-party metadata never select a launch profile.
+    static NSDictionary<NSString *, NSString *> *paths;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        paths = @{
+            @"vscode": @"/Applications/Visual Studio Code.app",
+            @"sublime": @"/Applications/Sublime Text.app",
+            @"steam": @"/Applications/Steam.app",
+            @"amadine": @"/Applications/Amadine.app",
+            @"word": @"/Applications/Microsoft Word.app",
+            @"excel": @"/Applications/Microsoft Excel.app",
+            @"powerpoint": @"/Applications/Microsoft PowerPoint.app",
+        };
+    });
+    return paths[identifier];
+}
+
+NSArray<MacWSInstalledApp *> *MacWSReadShortcutChoices(NSString *rootFS, NSString *identifier) {
+    NSString *path = MacWSWorkspaceShortcutPath(identifier);
+    if (!path) return @[];
+    int root = open(rootFS.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (root < 0) return @[];
+    NSDictionary *info = ReadAppInfo(root, [path substringFromIndex:1]);
+    if (!info) {
+        close(root);
+        return @[];
+    }
+    MacWSInstalledApp *workspace = [MacWSInstalledApp appAtPath:path info:info];
+    NSMutableArray *copies = [NSMutableArray array];
+    ReadAppDirectory(root, @"Users/mobile/Applications", ^(NSString *guestPath, NSDictionary *manifest) {
+        MacWSInstalledApp *app = [MacWSInstalledApp appAtPath:guestPath info:manifest];
+        if ([app.name isEqualToString:workspace.name] ||
+            (workspace.bundleIdentifier.length &&
+             [app.bundleIdentifier isEqualToString:workspace.bundleIdentifier]))
+            [copies addObject:app];
+    });
+    close(root);
+    if (!copies.count) return @[];
+    SortApps(copies);
+    [copies insertObject:workspace atIndex:0];
+    return [copies copy];
+}
+
 // Guest declarations are untrusted hints. Never register them in iPadOS or
 // resolve arbitrary guest-supplied identifiers through the Host's type registry.
 static NSArray *DeclarationList(id value) {
@@ -325,38 +399,26 @@ NSArray<MacWSInstalledApp *> *MacWSReadInstalledAppsForDocument(
     for (UTType *parent in type.supertypes) [families addObject:parent.identifier.lowercaseString];
     NSArray<NSMutableArray<MacWSInstalledApp *> *> *groups =
         @[[NSMutableArray array], [NSMutableArray array], [NSMutableArray array]];
-    for (NSString *directory in MacWSAppLibraryDirectories()) {
-        int fd = openat(root, directory.fileSystemRepresentation, kAppDirectory);
-        if (fd < 0) continue;
-        DIR *dir = fdopendir(fd);
-        if (!dir) {
-            close(fd);
-            continue;
-        }
-        struct dirent *entry;
-        while ((entry = readdir(dir))) {
-            if (entry->d_name[0] == '.') continue;
-            @autoreleasepool {
-                NSString *name = [NSString stringWithUTF8String:entry->d_name];
-                if (![name.pathExtension.lowercaseString isEqualToString:@"app"]) continue;
-                NSDictionary *info = ReadAppInfo(dirfd(dir), name);
-                if (!info) continue;
-                NSString *path = [NSString stringWithFormat:@"/%@/%@", directory, name];
-                DocumentMatch match = suffix
-                    ? MatchDocument(info, suffix, type.identifier.lowercaseString, families)
-                    : DocumentOther;
-                [groups[match] addObject:[MacWSInstalledApp appAtPath:path info:info]];
-            }
-        }
-        closedir(dir);
-    }
+    void (^addApp)(NSString *, NSDictionary *) = ^(NSString *path, NSDictionary *info) {
+        DocumentMatch match = suffix
+            ? MatchDocument(info, suffix, type.identifier.lowercaseString, families)
+            : DocumentOther;
+        [groups[match] addObject:[MacWSInstalledApp appAtPath:path info:info]];
+    };
+    for (NSString *directory in MacWSAppLibraryDirectories())
+        ReadAppDirectory(root, directory, addApp);
+    // Read the one known bundle relative to the guest root. Never follow
+    // Safari.app links or enumerate sibling bundles in the mounted Cryptex.
+    NSString *safari = @MACWS_SAFARI_APP_PATH;
+    NSDictionary *info = ReadAppInfo(root, [safari substringFromIndex:1]);
+    if ([@"com.apple.Safari" isEqual:info[@"CFBundleIdentifier"]] &&
+        [@"Safari" isEqual:info[@"CFBundleExecutable"]] &&
+        [@"APPL" isEqual:info[@"CFBundlePackageType"]])
+        addApp(safari, info);
     close(root);
     NSMutableArray *items = [NSMutableArray array];
     for (NSMutableArray *group in groups) {
-        [group sortUsingComparator:^NSComparisonResult(MacWSInstalledApp *a, MacWSInstalledApp *b) {
-            NSComparisonResult order = [a.name localizedStandardCompare:b.name];
-            return order == NSOrderedSame ? [a.guestPath compare:b.guestPath] : order;
-        }];
+        SortApps(group);
         [items addObjectsFromArray:group];
     }
     return [items copy];

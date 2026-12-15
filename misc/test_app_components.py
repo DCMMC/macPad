@@ -76,6 +76,12 @@ class AppComponents(unittest.TestCase):
         self.main.write_bytes(image(minimum=0x0e0000))
         self.assertEqual(self.inspect()["preflight"], "unsupported")
 
+    def test_extensions_folder_is_checked_during_normal_inspection(self):
+        self.bundle(self.contents / "Extensions/Editor.appex", info={}).unlink()
+        report = self.inspect()["components"]
+        self.assertEqual(report["kinds"], {"xpc": 0, "extension": 1, "helper": 0})
+        self.assertEqual(report["samples"][0]["reason"], "missing-file")
+
     def test_framework_versions_aliases_and_helpers_without_declared_executable(self):
         framework = self.contents / "Frameworks/Any.framework"
         version = framework / "Versions/A"

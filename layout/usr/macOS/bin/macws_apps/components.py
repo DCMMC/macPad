@@ -132,7 +132,7 @@ def inspect_components(contents, main, check, *, stable=False):
             report["samples"].append(sample)
 
     def locations(base, prefix=("Contents",), *, aliases=False):
-        for folder in ("XPCServices", "PlugIns", "Helpers"):
+        for folder in ("XPCServices", "PlugIns", "Helpers", "Extensions"):
             if aliases:
                 try:
                     mode = os.stat(folder, dir_fd=base, follow_symlinks=False).st_mode

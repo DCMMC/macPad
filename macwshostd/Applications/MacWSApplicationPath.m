@@ -160,7 +160,7 @@ NSString *MacWSReadDocumentHandler(const char *rootFS, NSString *file,
         [app rangeOfString:@"\0"].location != NSNotFound) return nil;
     // Ventura's system Safari entry is a link into the mounted Cryptex.
     // Admit only its known aliases and require the exact canonical bundle.
-    NSString *cryptex = @"/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app";
+    NSString *cryptex = @MACWS_SAFARI_APP_PATH;
     BOOL safari = [app isEqual:cryptex] || [app isEqual:@"/System/Cryptexes/App/System/Applications/Safari.app"] ||
         [app isEqual:@"/System/Applications/Safari.app"] || [app isEqual:@"/Applications/Safari.app"];
     if (!safari && ![app isEqual:@"/System/Library/CoreServices/Finder.app"] &&

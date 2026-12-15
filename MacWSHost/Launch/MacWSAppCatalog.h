@@ -39,6 +39,11 @@ NSArray<MacWSInstalledApp *> *MacWSOtherAppCopies(NSArray<MacWSInstalledApp *> *
 BOOL MacWSShortcutNeedsPicker(NSArray<MacWSInstalledApp *> *matches);
 NSURL * _Nullable MacWSLocalInstallSource(MacWSInstalledApp *app);
 
+// Only explicit Quick Launch taps use this mapping. A matched list starts
+// with the pinned workspace path followed by the user's top-level copies.
+NSString * _Nullable MacWSWorkspaceShortcutPath(NSString *identifier);
+NSArray<MacWSInstalledApp *> *MacWSReadShortcutChoices(NSString *rootFS, NSString *identifier);
+
 // Read the catalog once for an explicit search or a launch failure.
 void MacWSLoadAppCatalog(void (^completion)(NSArray<MacWSInstalledApp *> *apps));
 

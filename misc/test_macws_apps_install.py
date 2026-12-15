@@ -90,6 +90,43 @@ class ImportBoundaries(Guest):
                 self.reject(self.zip)
         self.assertFalse((self.apps / "outside").exists())
 
+    def test_zip_root_marker_keeps_path_checks_and_collisions(self):
+        for name in ("./../A.app/file", ".//A.app/file", "././A.app/file",
+                     "./A.app/./file", "./A.app/../file", "./A.app/data"):
+            with self.subTest(name=name):
+                with zipfile.ZipFile(self.zip, "w") as z:
+                    z.writestr("A.app/data", "original")
+                    z.writestr(name, "collision")
+                self.reject(self.zip, "路径")
+
+    def test_unmarked_unix_zip_paths_preserve_legacy_and_explicit_names(self):
+        # Simulate the unflagged central and local name bytes that zipfile
+        # cannot write via writestr. Keep both headers the same length.
+        with zipfile.ZipFile(self.zip, "w") as z:
+            z.writestr("./__MACOSX/Ignore.app/data", b"ignore")
+            z.writestr("./A.app/marker", b"unmarked")
+            z.writestr("A.app/x", b"cp437")
+            z.writestr("A.app/测试", b"flagged")
+            dos = zipfile.ZipInfo("A.app/windows")
+            dos.create_system = 0
+            z.writestr(dos, b"dos")
+        raw = self.zip.read_bytes().replace(b"A.app/marker", "A.app/示例".encode())
+        raw = raw.replace(b"A.app/x", b"A.app/\x82")
+        raw = raw.replace(b"A.app/windows", b"A.app/\xc3\xa9-file")
+        self.zip.write_bytes(raw)
+        stage = self.tmp / "Stage"
+        stage.mkdir()
+        archive.extract(self.zip, stage)
+        self.assertEqual([p.name for p in stage.iterdir()], ["A.app"])
+        self.assertEqual({p.name: p.read_bytes() for p in (stage / "A.app").iterdir()},
+                         {"示例": b"unmarked", "é": b"cp437", "测试": b"flagged",
+                          b"\xc3\xa9-file".decode("cp437"): b"dos"})
+        with zipfile.ZipFile(self.zip, "w") as z:
+            z.writestr("./A.app/marker", "original")
+            z.writestr("A.app/示例", "collision")
+        self.zip.write_bytes(self.zip.read_bytes().replace(b"A.app/marker", "A.app/示例".encode()))
+        self.reject(self.zip, "路径")
+
     def test_limits_and_truncation(self):
         with zipfile.ZipFile(self.zip, "w") as z:
             z.writestr("A.app/one", b"x")
@@ -228,7 +265,8 @@ class SignedAppInstall(Guest):
         build = tempfile.TemporaryDirectory()
         cls.addClassCleanup(build.cleanup)
         cls.fixture = Path(build.name) / "Sample App.app"
-        binary = cls.fixture / "Contents/MacOS/Example"
+        # Exercise the exact Info.plist-to-filename lookup with non-ASCII ZIP names.
+        binary = cls.fixture / "Contents/MacOS/示例"
         binary.parent.mkdir(parents=True)
         info = dict(CFBundleIdentifier="org.example.macpad.install-test", CFBundleVersion="1",
                     CFBundleShortVersionString="1.0", CFBundleExecutable=binary.name,
@@ -246,7 +284,7 @@ class SignedAppInstall(Guest):
                         source, "-o", binary], check=True)
         subprocess.run(["codesign", "-f", "-s", "-", "--timestamp=none", cls.fixture],
                        check=True, capture_output=True)
-        cls.executable = Path("Contents/MacOS/Example")
+        cls.executable = binary.relative_to(cls.fixture)
 
     def setUp(self):
         super().setUp()
@@ -369,6 +407,7 @@ class SignedAppInstall(Guest):
     def test_zip_missing_unix_mode_only_repairs_checked_native_helpers_in_staging(self):
         worker = self.add_component("Helpers/Worker")
         service = self.add_component("XPCServices/Read.xpc")
+        extension = self.add_component("Extensions/Other.appex")
         explicit = self.add_component("Helpers/IntentionallyOff")
         bad = self.add_component("Helpers/Changed")
         self.change_code_page(bad)
@@ -387,13 +426,13 @@ class SignedAppInstall(Guest):
             preview = install.install(self.zip, self.root, preview=True)
             self.assertNotIn("restoredExecutables", preview)
         installed = install.install(self.zip, self.root)
-        self.assertEqual(installed["restoredExecutables"], 2)
+        self.assertEqual(installed["restoredExecutables"], 3)
         self.assertEqual(installed["codePages"]["components"]["failed"], 1)
         self.assertEqual(self.zip.read_bytes(), original)
-        for path in (worker, service, explicit, bad, resource):
+        for path in (worker, service, extension, explicit, bad, resource):
             dest = self.target / path.relative_to(self.source)
             self.assertEqual(stat.S_IMODE(dest.stat().st_mode),
-                             0o744 if path in (worker, service) else 0o644)
+                             0o744 if path in (worker, service, extension) else 0o644)
             self.assertEqual(dest.read_bytes(), path.read_bytes())
         duplicate = install.install(self.zip, self.root, offer_update=True)
         self.assertTrue(duplicate["alreadyInstalled"])
@@ -802,6 +841,15 @@ class SignedAppInstall(Guest):
         subprocess.run(["ditto", "-c", "-k", "--keepParent", "--sequesterRsrc",
                         self.source, self.zip], check=True)
         self.verify_copy(install.install(self.zip, self.root))
+
+    def test_real_unix_zip_writers_preserve_the_declared_executable(self):
+        for command in (["/usr/bin/tar", "--format", "zip", "-cf", self.zip, "."],
+                        ["/usr/bin/zip", "-qry", self.zip, "."]):
+            with self.subTest(writer=command[0]):
+                self.zip.unlink(missing_ok=True)
+                subprocess.run(command, cwd=self.source.parent, check=True)
+                self.verify_copy(install.install(self.zip, self.root))
+                shutil.rmtree(self.target)
 
     @unittest.skipUnless(shutil.which("hdiutil") and shutil.which("7zz"),
                          "Requires Apple hdiutil and a current 7zz")

@@ -6,6 +6,9 @@
 #include <unistd.h>
 
 #define MACWS_USER_APP_ROOT "/Users/mobile/Applications/"
+// Ventura's Safari aliases can be symbolic links. The Cryptex is not a
+// general application library. Only this canonical path is a catalog entry.
+#define MACWS_SAFARI_APP_PATH "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"
 
 // Relative to the guest root. The catalog and lifecycle boundary agree on
 // exactly which top-level applications may be represented by the Host.

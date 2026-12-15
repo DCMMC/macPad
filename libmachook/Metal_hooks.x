@@ -24376,6 +24376,14 @@ xpc_connection_t hooked_xpc_connection_create(const char *name, dispatch_queue_t
                  !strcmp(name, "com.apple.ProgressReporting"))) {
         return orig_xpc_connection_create(name, queue);
     }
+    // Mirror the early dyld route. A renamed bundle lookup cannot reach
+    // a Mach-only listener. Keep the original queue and libxpc reply path.
+    const char *listener = MacWSDesktopMachListener(name);
+    if (listener) {
+        if (getenv("MACWS_XPC_DEBUG"))
+            fprintf(stderr, "#### XPC_TRACE service to Mach: '%s' -> '%s'\n", name, listener);
+        return orig_xpc_connection_create_mach_service(listener, queue, 0);
+    }
     name = macws_private_chroot_service_name(name);
     if (originalName && getenv("MACWS_XPC_DEBUG")) {
         fprintf(stderr, "#### XPC_TRACE service create: '%s'%s%s%s\n",

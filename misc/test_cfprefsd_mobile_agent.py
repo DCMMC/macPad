@@ -28,11 +28,14 @@ class MobileCFPreferencesAgentTests(unittest.TestCase):
         )
 
     def test_mobile_identity_is_exactly_scoped(self):
-        identity = HOOKS.split(
-            "static bool macws_synthetic_mobile_user_enabled", 1
-        )[1].split("static id (*macws_lsd_database_store_url_orig)", 1)[0]
+        header = "Compatibility/MacWSLoginIdentity.h"
+        identity = (ROOT / "libmachook" / header).read_text()
+        self.assertIn(f'#include "{header}"', HOOKS)
         self.assertIn("geteuid() == 501", identity)
-        self.assertIn('enabled && strcmp(enabled, "1") == 0', identity)
+        self.assertIn("getuid() == 501", identity)
+        self.assertIn('MacWSProcessMarkerIsOne(getenv("MACWS_SYNTHETIC_MOBILE_USER"))', identity)
+        for symbol in ("getpwuid", "getpwnam", "getpwuid_r", "getpwnam_r"):
+            self.assertIn(f"DYLD_INTERPOSE(macws_{symbol}, {symbol});", HOOKS)
         self.assertIn('.pw_dir = "/Users/mobile"', identity)
         self.assertIn('"/var/folders/zz/macws_uid501/0/"', HOOKS)
         self.assertIn('"/var/folders/zz/macws_uid501/C/"', HOOKS)

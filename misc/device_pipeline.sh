@@ -561,7 +561,7 @@ set -euo pipefail
 cd '$REMOTE_PROJECT/layout/usr/macOS/bin'
 dest=/var/jb/usr/macOS/bin
 sudo install -d -o root -g wheel -m 0755 "\$dest/macws_apps"
-for f in macws_apps/{__init__,archive,bundle,components,diagnostics,inspection,install,maintenance,pkg,tree}.py macws_verify_code_signature.py macws_install_app.py; do
+for f in macws_apps/{__init__,archive,bundle,components,diagnostics,inspection,install,maintenance,pkg,services,tree}.py macws_verify_code_signature.py macws_install_app.py; do
     sudo install -o root -g wheel -m 0644 "\$f" "\$dest/\$f"
     cmp -s "\$f" "\$dest/\$f"
 done

@@ -2,6 +2,12 @@
 
     python3 -I -B misc/macws_app_runtime.py --pid 123 < launch.log
 
+Add --services-from MATRIX_JSON with up to one app from macws_app_matrix.py
+--services and/or explicit --framework queries. Matches are zero-based
+positions in that file, grouped by exact XPC identifier. Ambiguity counts
+lines matching more than one distinct bundle path. No paths or names are
+printed. The caller must pair the matrix with the correct process lifetime.
+
 Supply records from a single process lifetime. Counts refer to log lines,
 including retries. Neither presence nor absence of a line proves usable UI.
 """
@@ -11,6 +17,7 @@ import json
 import os
 import re
 import select
+import stat
 import sys
 import time
 
@@ -18,6 +25,7 @@ MAX_BYTES = 4 << 20
 MAX_LINES = 20000
 MAX_LINE = 4096
 MAX_SECONDS = 10
+MAX_MATRIX_BYTES = 2 << 20
 ANSI = re.compile(rb"\x1b\[[0-9;]{0,40}m")
 
 
@@ -36,7 +44,7 @@ def rules(pid):
     ext = host + rf"system-settings extension owner={pid} result="
     expressions = {
         "xpc-lookup-denied": kernel + rf"System Policy: (?:[^\[\]():]|\([A-Za-z -]+\))+\({pid}\) "
-                             r"deny\(1\) mach-lookup [\w.-]+ \(xpc\)",
+                             r"deny\(1\) mach-lookup (?P<service>[\w.-]+) \(xpc\)",
         "exec-path-failed": sandbox + r"\(err=2\) failed to set executable path",
         "exec-policy-failed": sandbox + r"\(err=1\) failed to apply exec policy",
         "web-process-launch-failed": web + r"didFinishLaunching: Invalid connection "
@@ -67,9 +75,94 @@ def read_clip(fd):
     return data[:data.rfind(b"\n", 0, MAX_BYTES) + 1], True
 
 
-def summarize(pid, data, truncated=False):
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate key")
+    return fields
+
+
+def _invalid_number(value):
+    raise ValueError("invalid number")
+
+
+def _integer(value):
+    # Python 3.9 on the guest has no default decimal conversion limit.
+    if len(value) > 20:
+        raise ValueError("oversized integer")
+    return int(value)
+
+
+def read_services(path):
+    """Read a bounded regular file. No matrix-supplied path is ever opened."""
+    before = os.lstat(path)
+    if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= MAX_MATRIX_BYTES:
+        raise ValueError("invalid matrix file")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        current = os.fstat(fd)
+        if not stat.S_ISREG(current.st_mode) or not os.path.samestat(before, current):
+            raise ValueError("changed matrix file")
+        data = stream.read(MAX_MATRIX_BYTES + 1)
+        if len(data) != before.st_size:
+            raise ValueError("changed matrix size")
+    matrix = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_fields,
+                        parse_int=_integer,
+                        parse_constant=_invalid_number, parse_float=_invalid_number)
+    if (not isinstance(matrix, dict) or matrix.get("scope") != "static-only" or
+            not isinstance(matrix.get("apps"), list) or len(matrix["apps"]) > 1):
+        raise ValueError("expected at most one application")
+    apps = matrix["apps"]
+    frameworks = matrix.get("frameworks", [])
+    if (not isinstance(frameworks, list) or not 1 <= len(apps) + len(frameworks) <= 16 or
+            (apps and (not isinstance(apps[0], dict) or apps[0].get("acceptance") != "untested"))):
+        raise ValueError("invalid matrix")
+    index = {}
+    truncated = False
+    groups = [(dict(app=0), apps[0].get("services"))] if apps else []
+    groups.extend((dict(framework=i), group) for i, group in enumerate(frameworks))
+    for source, group in groups:
+        if (not isinstance(group, dict) or type(group.get("truncated")) is not bool or
+                not isinstance(group.get("records"), list) or len(group["records"]) > 32):
+            raise ValueError("invalid service inventory")
+        truncated |= group["truncated"]
+        for j, row in enumerate(group["records"]):
+            if not isinstance(row, dict):
+                raise ValueError("invalid service row")
+            name, bundle = row.get("identifier"), row.get("path")
+            if name is None or row.get("packageType") != "XPC!":
+                continue
+            if (not isinstance(name, str) or not 0 < len(name) <= 255 or
+                    not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*", name) or
+                    not isinstance(bundle, str) or not bundle.startswith("/") or
+                    len(bundle) > 4096 or not bundle.isprintable() or
+                    not bundle.lower().endswith((".xpc", ".appex")) or
+                    any(part in ("", ".", "..") for part in bundle[1:].split("/"))):
+                raise ValueError("invalid service identity")
+            position = dict(source, record=j)
+            index.setdefault(name, []).append((bundle, position))
+    return index, truncated
+
+
+def _correlate(inventory, denials):
+    index, truncated = inventory
+    matches = []
+    unmatched = ambiguous = 0
+    for name, count in denials.items():
+        candidates = index.get(name)
+        if not candidates:
+            unmatched += count
+            continue
+        if len({path for path, _ in candidates}) > 1:
+            ambiguous += count
+        matches.append(dict(count=count, positions=[pos for _, pos in candidates]))
+    return dict(matches=matches, unmatched=unmatched, ambiguous=ambiguous, truncated=truncated)
+
+
+def summarize(pid, data, truncated=False, *, services=None):
     patterns = rules(pid)
     counts = Counter()
+    denials = Counter()
     lines = data.split(b"\n", MAX_LINES)
     if len(lines) > MAX_LINES and lines[-1]:
         truncated = True
@@ -81,10 +174,16 @@ def summarize(pid, data, truncated=False):
         if not record.isprintable() or record.count(" pid=") > 1:
             continue
         for label, matches in patterns:
-            if matches(record):
+            match = matches(record)
+            if match:
                 counts[label] += 1
+                if services is not None and label == "xpc-lookup-denied":
+                    denials[match["service"]] += 1
                 break
-    return dict(acceptance="untested", counts=counts, truncated=truncated)
+    result = dict(acceptance="untested", counts=counts, truncated=truncated)
+    if services is not None:
+        result["services"] = _correlate(services, denials)
+    return result
 
 
 class Parser(argparse.ArgumentParser):
@@ -95,8 +194,16 @@ class Parser(argparse.ArgumentParser):
 if __name__ == "__main__":
     parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--pid", required=True, action="append")
+    parser.add_argument("--services-from", action="append", metavar="MATRIX_JSON")
     args = parser.parse_args()
     if (len(args.pid) != 1 or not re.fullmatch(r"[1-9][0-9]{0,9}", args.pid[0])
             or not 1 < int(args.pid[0]) <= 2147483647):
         parser.error("invalid pid")
-    print(json.dumps(summarize(int(args.pid[0]), *read_clip(sys.stdin.fileno()))))
+    services = None
+    if args.services_from:
+        try:
+            path, = args.services_from
+            services = read_services(path)
+        except (OSError, ValueError, RecursionError):
+            parser.exit(2, "expected a bounded --services-from matrix with at most one app\n")
+    print(json.dumps(summarize(int(args.pid[0]), *read_clip(sys.stdin.fileno()), services=services)))

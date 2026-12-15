@@ -5,7 +5,7 @@
 1. 从可信来源下载支持 Apple 芯片和当前 macOS 版本的独立应用。优先选择厂商的 ZIP 或未加密 DMG。
 2. 在 macPad 控制中心的 **应用** 页选 **安装应用…**，从“文件”选择安装包，再选 **检查并安装**。一个包里有多个应用时，选择其中一个。共享 ZIP 也可以选 **作为文稿打开**。
 3. 看到 **已安装** 后，点 **打开应用**。重复导入时，若安装记录和整个应用目录内容一致，直接点 **打开应用** 即可。核对过程仍需要临时解包空间。
-4. 在 **已安装应用** 按名称、版本或标识符搜索。重名时核对完整路径。预置快捷按钮仍指向工作区原有的启动配置。
+4. 在 **已安装应用** 按名称、版本或标识符搜索。重名时核对完整路径。对于 Sublime Text、VS Code、Steam、Amadine、Word、Excel 和 PowerPoint，如果工作区已有对应应用，用户目录也有同名或同标识符的副本，点控制中心的快捷按钮就能选择要打开的副本。工作区原版排在首位，保留原有启动配置。选择用户副本会按所选路径打开。
 5. **更新**前保存文稿并退出应用及其辅助程序。选择同名、同标识符的新包，核对来源和版本，点 **备份并安装**。应用主程序和清单都相同但资源不同的包仍会保留原副本。
 6. **移除**时，点应用右侧的 **ⓘ → 移至备份**。需要回退时，直接在 **备份** 里选择旧版。目标位置空闲时点 **恢复**，已有匹配的受管副本时点 **备份并恢复**。文稿和偏好设置会保留。手动复制和旧版安装器留下的应用仍需在 Finder 中管理。
 
@@ -13,9 +13,11 @@
 
 部分 ZIP 缺少 Unix 权限信息。导入时，macPad 会为符合条件的原生辅助程序补回当前用户的执行权限。原 ZIP 和程序签名保持不变。这个修复不改变系统对 Developer ID 签名的判断。详见[真机对照和检查范围](evidence/macpad-import-integrity-20261215.md)。
 
+安装器也能识别以 `./` 开头的 ZIP 路径，以及部分没有标记 UTF-8 的 Unix ZIP 中文文件名。若预览中的应用名称有乱码，请先核对来源和文件名。详见[两种 ZIP 的预览对照](evidence/macpad-editor-web-20261215.md#zip-name-handling)。
+
 **如果打开失败**，先看提示里的路径。有匹配的本地副本时，点 **选择其他副本…**。用户目录的副本可以直接点选打开。工作区 `/Applications` 下的副本可通过 **复制到我的应用…** 导入，检查来源并确认安装，再单独点 **打开应用**。也可以从 **已安装应用 → ⓘ** 进入复制流程。版本和标识符相同不能证明发布者身份或可用性。若刚更新过，可从失败提示进入 **查看此应用的备份…**。
 
-例如，测试设备上原有 `/Applications/Sublime Text (4200).app`。选中它并复制到用户目录后，实测可以输入和撤销。原厂同版本的下载件仍被系统拒绝。没有其他副本和备份时，这个流程不会变出一个可运行版本。详见[真机对照](evidence/macpad-app-recovery-20261215.md)。
+例如，测试设备上原有 `/Applications/Sublime Text (4200).app`。选中它并复制到用户目录后，打开 `/Users/mobile/Applications/Sublime Text (4200).app`，实测可以输入、撤销、保存，退出后重新打开文稿也能看到修改。原厂同版本的下载件仍被系统拒绝。此流程需要已有可用副本或备份。详见[同版本对照](evidence/macpad-app-recovery-20261215.md)和[保存后重新打开的记录](evidence/macpad-editor-web-20261215.md#edit-save-quit-and-reopen)。
 
 备份位于 `/Users/mobile/.macpad-library`，仍占用储存空间。空间紧张时请先检查可用容量。
 
@@ -32,6 +34,13 @@ Choose **Install App…**, select it in Files and confirm **Check and Install**.
 Pick one app if the archive contains several. Choose **Open App** to start it,
 or find it by name, version or bundle ID in **Installed Apps**. Refresh after
 moving a bundle in Finder. Check the path if two apps have the same name.
+
+For Sublime Text, VS Code, Steam, Amadine, Word, Excel and PowerPoint,
+tap the Control Center shortcut to choose between an existing workspace
+app and user copies with the same bundle filename or bundle ID. The
+workspace entry appears first and keeps its original launch profile.
+Choose a user copy to open that exact path. The [editor trial](evidence/macpad-editor-web-20261215.md#edit-save-quit-and-reopen)
+used the previously prepared 4200 copy in the user library.
 
 The importer writes one bundle to `/Users/mobile/Applications`. Save your
 work and quit the app and its helpers. Select a new package with the same
@@ -56,6 +65,8 @@ older or manually copied apps without a receipt.
 Save work before stopping the workspace. The app library lists top-level
 bundles in that directory, `/Applications`, `/Users/root/Applications`,
 `/System/Applications` and `/System/Applications/Utilities`.
+The library also checks the exact Ventura Safari bundle in the mounted
+Cryptex. A catalog entry alone says nothing about webpage rendering.
 Installed apps can still fail at launch. The library is a file inventory.
 
 | Download | Accepted subset |
@@ -88,6 +99,11 @@ If a DOS ZIP member lacks Unix mode metadata, the importer can restore
 owner execute permission on a matching native helper in the staged copy.
 Explicit helper permissions stay intact. The original ZIP and signatures
 are unchanged. See the [device comparison](evidence/macpad-import-integrity-20261215.md).
+
+ZIP paths can start with `./`. The importer also recognizes valid UTF-8
+names in Unix ZIPs missing the encoding flag. If a name looks garbled in
+the preview, check the source and filename before installing. See the
+[ZIP preview comparison](evidence/macpad-editor-web-20261215.md#zip-name-handling).
 
 The installer uses private staging, checks links before creating them, locks
 the destination, and publishes by exclusive rename. The current budgets are

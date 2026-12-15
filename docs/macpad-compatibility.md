@@ -28,7 +28,7 @@
 | 4. 文件、框架和设备 | `macws_apps/` 检查应用和组件的必需依赖。Host 按用户选择预览导入副本。继续使用现有 Metal 和音频路径。 | 组件检查有读取上限。动态加载、驱动、设备访问、内容缩略图和媒体处理需实际工作负载。 |
 | 5. 安装与维护 | `MacWSHost/Launch/` 和 `maintenance.py` 提供安装记录、更新确认、移至备份、恢复和运行中保护。 | 可恢复移除保留磁盘占用。仅支持独立应用及其离线包，尚未验收每一步实体触控。 |
 | 6. 合并重复适配 | 通用打开流程按路径选择。桌面服务使用相同规则并保留各入口特有行为。 | 已有 JIT、游戏、Catalyst 等专用实现继续保留。迁移前需有同能力消费者和反例。 |
-| 7. 陌生样本与回归 | 两个未适配样本按原件导入，实测文稿、设置、Dock 和 Safari。 | 两个样本均未通过启动。尚无端到端物理输入、长时稳定性和同画面 M1 Air 性能对照。 |
+| 7. 陌生样本与回归 | 在原有样本外，新增原厂 VLC ARM64 DMG、已有 Amadine 副本及两款编辑器的[对照记录](evidence/macpad-editor-web-20261215.md)。 | 原厂 VLC 在首窗前被系统拒绝。尚无端到端物理输入、长时稳定性和同画面 M1 Air 性能对照。 |
 
 在已登录的 Apple 芯片 Mac 上用普通账户运行以下命令。第一条构建临时应用，连续两轮通过 NSWorkspace 启动、重开、校验 XPC 回包并核对退出。第二条生成用于 iPad 导入的独立测试包，输出目录须不存在。
 
@@ -71,6 +71,26 @@ python3 -I -B misc/macws_app_matrix.py \
 
 每次最多检查 16 个路径。结果中的 `unsupported` 表示发现明确限制，`attention` 表示需要检查，`unavailable` 表示无法完成检查，`unknown` 表示本次未发现明确问题。四种结果都保留 `acceptance=untested`。Mac Catalyst 的部署目标与 macOS 最低版本分开判断。
 
+#### 按能力定位故障
+
+在 iPad 项目目录运行下列检查。进入工作区需要管理员权限，实际测试进程使用 UID 和 GID 501。每一项都在独立进程中执行。脚本会在下一项开始前检查睡眠标记、忙碌状态和温度。无需重启工作区。
+
+```sh
+sudo /var/jb/usr/bin/sh misc/macws_session_check.sh
+```
+
+默认只检查登录信息、用户临时目录、文件协调读取、虚拟地址预留和 macOS WebKit 本地按钮页。需要联网时，在命令末尾加 `--network`，再分别用 Foundation 和 macOS WebKit 打开固定的 `https://example.com/`。这些检查不会在应用启动或每帧显示时运行。
+
+| 检查 | 如何读结果 |
+| --- | --- |
+| `verify-user-session` | 普通及可重入查询应返回相同的用户名、UID、GID 和主目录。文件协调读取须回调一次且字节相符。 |
+| `inspect-address-space` | 逐档查看 `mapped` 和 `released`。退出 0 表示采样完成。未触碰预留页，不能据此估算可用物理内存。 |
+| `verify-web-content` | 在本地页面触发按钮，检查文字变化和快照。 |
+| `verify-network` | HTTP 200 且匹配标题和正文才通过。不能由此推断网页已经渲染。 |
+| `verify-web-network` | 同时验证页面地址、正文、布局和快照。仍须单独核对应用窗口和用户交互。 |
+
+每项以 `session-check probe=… result=…` 为准。只要有一项失败，整轮返回非零。WebKit 的 `code=0` 只表示回调没有提供错误码。`phase=process-terminated` 即失败。先确认是哪一步失败，再用两个独立消费者复测同一能力。[M1 设备记录](evidence/macpad-editor-web-20261215.md#native-webkit-and-foundation)保留了正例和反例。
+
 ### 3. 验证文稿路径、画面和输入
 
 在“文件”新建或选用含唯一标记的测试文本，共享给 macPad。用 Finder 在 `/Users/Shared/MacWS Imports` 确认副本所在的 UUID 子目录。把下方示例路径替换为实际副本，再在同一个 iPad 终端执行。
@@ -96,6 +116,19 @@ python3 -I -B misc/macws_app_runtime.py --pid 123 < launch.log
 ```
 
 脚本只读标准输入，识别部分 oslog 和 MacWSHostd.log 记录，输出事件类别和行数。默认不采集日志。最多读取 4 MiB 或 2 万行，单行限制 4096 字节，等待输入最多 10 秒。检查 `truncated`。拒绝、网页进程启动失败、扩展被观察到、窗口就绪和文稿回执分别计数。重试会产生多行，不能用这些行数推算用户点击次数或崩溃次数。无匹配记录也不能推断成功。原始日志和截图可能含私人资料，请勿提交。
+
+#### 将服务请求与实际文件对应
+
+在 iPad 上以普通用户生成一次清单。应用内的服务、私有框架版本、主程序直接加载的系统框架分别记录所属路径。按需动态加载的框架可用 `--framework` 单独检查。以下两条命令分别对应应用与独立框架。
+
+```sh
+umask 077
+python3 -I -B misc/macws_app_matrix.py --services /System/Applications/TextEdit.app > editor.json
+python3 -I -B misc/macws_app_matrix.py --framework /System/Library/Frameworks/WebKit.framework/Versions/A/WebKit > framework.json
+python3 -I -B misc/macws_app_runtime.py --pid 123 --services-from framework.json < launch.log
+```
+
+最后一条用实际进程号和同次启动的日志。可同时查询一个应用及多个框架。输出只列计数和从零开始的下标。`app` 对应 `apps[i].services.records[j]`，`framework` 对应独立的 `frameworks[i].records[j]`。`unmatched` 表示清单中找不到该名称，`ambiguous` 表示多个实际路径声明同名服务，均按日志行数计算。顶层与 `services` 内的 `truncated` 分别报告日志和清单截断。服务声明、系统允许启动、收到有效回复、用户能操作要分开验收。
 
 ### 5. 逐项进行真机验收
 

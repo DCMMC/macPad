@@ -350,6 +350,54 @@ Application-specific memory:
   that re-signing alone explained the different outcomes. See
   `docs/evidence/macpad-app-recovery-20261215.md`.
 
+**Sublime Text 4200 provenance and acceptance**
+
+- The Guide's `origin/feat/window-content-rendering` commit `22512e7`
+  contains `misc/electron/findings/sublime-text-works.md` (2026-06-16).
+  The note names the vendor archive `sublime_text_build_4200_mac.zip` and
+  `sign_installed.sh`. It records PID 63170 alive for 2:19, with no file
+  hash or editing test. The origin of the later workspace copy remains
+  unverified.
+- On 2026-09-03, `4574f73` added the plugin host adapter in
+  `libmachook/Compatibility/MacWSSublimeProcess.m`. It uses `posix_spawnp`
+  for the exact 4200 main image and call site (RE-confirmed via arm64
+  `sublime_text+0x26d3b8`). This concerns child processes after launch.
+  The adapter now also recognizes top-level user library copies and
+  retains the UUID, executable and call instruction checks. See
+  `docs/evidence/macpad-app-install-20261215.md` for both plugin hosts.
+- On 2026-12-15 the M1 (iPad13,6 / 20D67) used the ordinary importer to
+  copy the existing `/Applications/Sublime Text (4200).app` into
+  `/Users/mobile/Applications`. The fixed shortcut points to
+  `/Applications/Sublime Text.app`, which reported 4215 on this device.
+  The user library test showed the editor and both plugin hosts. PID 36882
+  opened the test document, saved the edited text `macpad saved 4200` and
+  exited. A new `open-documents` request launched PID 37258, which showed
+  the saved text in window 321. See `docs/evidence/macpad-editor-web-20261215.md`.
+  The unmodified vendor 4200 download was denied before its first window.
+  The user library trial covers only the previously prepared 4200 copy.
+
+**Shared compatibility checks (M1, 2026-12-15)**
+
+- Use native Ventura consumers for acceptance. Never count an iPadOS
+  web view or another browser as a macOS WebKit result. On an awake, cool
+  workspace, `misc/macws_session_check.sh` runs separate UID 501 processes.
+  Only `--network` requests HTTPS. The M1 passed reentrant login, coordinated
+  file reads and the Foundation response body. Both native WebKit probes
+  failed during WebContent activation, including the offline button page.
+  Safari had the same denied lookup. The prior allocator failure occurred
+  in a different, retired experiment. Do not conflate either with exec
+  admission. The original VLC 3.0.24 arm64 DMG preserved its main executable
+  and failed exec policy before the first window. See
+  `docs/evidence/macpad-editor-web-20261215.md`.
+- Keep the declared desktop Mach listeners consistent across early and
+  shared-cache constructors. Application-scoped XPC bundles have distinct
+  ownership and instance semantics. Use `macws_app_matrix.py --services`
+  for an exact application and `--framework` for explicit versioned system
+  images. Correlate a short, single-lifetime PID trace using
+  `macws_app_runtime.py --services-from`. A matching manifest is only a
+  declaration. Verify the operation, visible result and interaction under
+  the intended owner. Keep all extra checks off startup and frame paths.
+
 - The local app library uses the Host catalog and installer in
   `MacWSHost/Launch/`, the unprivileged helper in
   `layout/usr/macOS/bin/macws_apps/`, and hostd's canonical bundle resolver.
@@ -357,12 +405,10 @@ Application-specific memory:
   Open action. The new library is `/Users/mobile/Applications` (UID 501).
   Never retry failed downloads as root. Existing provisioned paths retain
   their own launch profiles. Keep Steam IPC dispatch outside the GUI queue.
-- On iPad13,6 / 20D67, the prepared Sublime Text 4200 copy displayed its
-  editor and both plugin hosts from the user library. The unmodified vendor
-  build with the same version string was denied before a window. Hex Fiend
-  2.18.1 also failed exec policy. Archive extraction, code-page consistency,
-  OS admission and usable UI require separate evidence. A panel-only launch
-  may enter the full workspace only from the exact AppKit metrics generation.
+- On iPad13,6 / 20D67, Hex Fiend 2.18.1 failed exec policy. Archive extraction,
+  code-page consistency, OS admission and usable UI require separate evidence.
+  A panel-only launch may enter the full workspace only from the exact
+  AppKit metrics generation.
   Do not count zero IDs or transient windows. On stop, check the owner PID
   and guest executable before terminating a user session. See
   `docs/evidence/macpad-app-install-20261215.md`.

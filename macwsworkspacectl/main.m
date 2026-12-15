@@ -15,6 +15,10 @@
 
 #import "../include/macws_host_protocol.h"
 #import "MacWSUserCatalog.h"
+#import "MacWSUserSession.h"
+#import "MacWSAddressSpace.h"
+#import "MacWSNetworkCheck.h"
+#import "MacWSWebContent.h"
 #import "../include/macws_settings_paths.h"
 
 extern char **environ;
@@ -1235,6 +1239,15 @@ int main(int argc, const char *argv[]) {
             strcmp(argv[1], "configure-airplay-power") == 0) {
             return ConfigureAirPlayPowerDefaults();
         }
+        if (argc == 2 && !strcmp(argv[1], "verify-network"))
+            return MacWSVerifyNetwork();
+        if (argc == 2 && (!strcmp(argv[1], "verify-web-content") ||
+                          !strcmp(argv[1], "verify-web-network")))
+            return MacWSVerifyWebContent(!strcmp(argv[1], "verify-web-network"));
+        if (argc == 2 && !strcmp(argv[1], "inspect-address-space"))
+            return MacWSInspectAddressSpace();
+        if (argc == 2 && !strcmp(argv[1], "verify-user-session"))
+            return MacWSVerifyUserSession();
         if (argc == 3 && (!strcmp(argv[1], "verify-user-application") ||
                           !strcmp(argv[1], "register-user-application")))
             return MacWSUserCatalog(@(argv[2]), !strcmp(argv[1], "register-user-application"));
@@ -1317,7 +1330,8 @@ int main(int argc, const char *argv[]) {
                 "ensure-navigation-spaces | create-space | "
                 "repair-launchservices-catalog | "
                 "register-settings-extensions | "
-                "verify-user-application PATH | register-user-application PATH | "
+                "verify-network | verify-web-content | verify-web-network | "
+                "inspect-address-space | verify-user-session | verify-user-application PATH | register-user-application PATH | "
                 "verify-launchservices-catalog | "
                 "shared-file-list-ready | "
                 "shared-file-list-inspect | "

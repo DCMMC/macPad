@@ -1,7 +1,10 @@
 """Replay redacted hostd and oslog lines. No device or privileged access."""
 import json
+import os
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -23,6 +26,22 @@ EXT = ("1797279200.870 system-settings extension owner=54466 result=process-obse
 
 
 class RuntimeEvidence(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.matrix = Path(temp.name) / "Private.json"
+
+    def inventory(self, *names, frameworks=(), truncated=False):
+        def group(names):
+            rows = [dict(packageType="XPC!", identifier=name,
+                         path=f"/Applications/Private.app/Contents/XPCServices/{index}.xpc")
+                    for index, name in enumerate(names)]
+            return dict(records=rows, truncated=truncated)
+        content = dict(scope="static-only", apps=[dict(acceptance="untested", services=group(names))],
+                       frameworks=[group(group_names) for group_names in frameworks])
+        self.matrix.write_text(json.dumps(content))
+        return content
+
     def invoke(self, *args, clip="", code=0):
         result = subprocess.run([sys.executable, "-I", "-B", runtime.__file__, *args],
                                 input=clip, capture_output=True, text=True, timeout=3)
@@ -74,6 +93,88 @@ class RuntimeEvidence(unittest.TestCase):
             self.assertEqual(runtime.read_clip(0), (b"", True))
         with mock.patch.object(runtime.select, "select", return_value=([], [], [])):
             self.assertEqual(runtime.read_clip(0), (b"", True))
+
+    def test_match_exact_xpc_identifiers_and_pid_without_disclosing_them(self):
+        web, net = "com.apple.WebKit.WebContent", "org.Private.Network"
+        self.inventory(web, "org.Private", frameworks=[[], [net]], truncated=True)
+        logs = [DENIED, DENIED, DENIED.replace(web, net), DENIED.replace(web, net.lower()),
+                DENIED.replace(web, net + ".suffix"), DENIED.replace("54723", "547230"),
+                DENIED.replace("kernel_task[0]", "Private[54723]"), "Private " + DENIED, FAILED]
+        result = self.invoke("--pid", "54723", "--services-from", self.matrix, clip="\n".join(logs))
+        self.assertNotIn("WebKit", json.dumps(result))
+        self.assertEqual(result["acceptance"], "untested")
+        self.assertFalse(result["truncated"])
+        self.assertEqual(result["counts"], {"xpc-lookup-denied": 5, "web-process-launch-failed": 1})
+        self.assertEqual(result["services"], dict(matches=[
+            dict(count=2, positions=[dict(app=0, record=0)]),
+            dict(count=1, positions=[dict(framework=1, record=0)])],
+            unmatched=2, ambiguous=0, truncated=True))
+
+    def test_ambiguity_counts_lines_and_distinguishes_repeated_physical_paths(self):
+        web = "com.apple.WebKit.WebContent"
+        data = self.inventory(web, frameworks=[[web], [web]])
+        args = ("--pid", "54723", "--services-from", self.matrix)
+        logs = "\n".join([DENIED] * 3)
+        repeated = self.invoke(*args, clip=logs)["services"]
+        self.assertEqual(repeated["ambiguous"], 0)
+        self.assertEqual(len(repeated["matches"][0]["positions"]), 3)
+        row = data["frameworks"][1]["records"][0]
+        row["path"] = "/System/Library/PrivateFrameworks/Private.framework/Versions/A/XPCServices/A.xpc"
+        row["reason"] = "missing-file"  # Declared identity, no evidence of execution.
+        self.matrix.write_text(json.dumps(data))
+        distinct = self.invoke(*args, clip=logs)["services"]
+        self.assertEqual(distinct, dict(repeated, ambiguous=3))
+        row["packageType"] = None
+        data["apps"][0]["services"]["records"][0]["identifier"] = None
+        self.matrix.write_text(json.dumps(data))
+        match = self.invoke(*args, clip=logs)["services"]["matches"][0]
+        self.assertEqual(match, dict(count=3, positions=[dict(framework=0, record=0)]))
+
+    def test_standalone_framework_query_needs_no_invented_app_owner(self):
+        data = self.inventory(frameworks=[[], ["com.apple.WebKit.WebContent"]])
+        data["apps"] = []
+        self.matrix.write_text(json.dumps(data))
+        result = self.invoke("--pid", "54723", "--services-from", self.matrix, clip=DENIED)
+        self.assertEqual(result["services"]["matches"], [
+            dict(count=1, positions=[dict(framework=1, record=0)])])
+
+    def test_reject_invalid_or_oversized_matrix_without_path_or_traceback(self):
+        data = self.inventory("org.Private")
+        app, = data["apps"]
+        group = app["services"]
+        row, = group["records"]
+        args = ("--pid", "54723", "--services-from", self.matrix)
+        for value in [None, {}, dict(data, apps=[]), dict(data, apps=[app, app]),
+                      dict(data, apps=[dict(acceptance="untested")]),
+                      dict(data, frameworks=[group] * 16),
+                      dict(data, frameworks=[dict(group, records=[row] * 33)]),
+                      dict(data, frameworks=[dict(group, truncated=0)]),
+                      dict(data, frameworks=[dict(group, records=[None])]),
+                      dict(data, frameworks=[dict(group, records=[dict(row, identifier=[])])]),
+                      dict(data, frameworks=[dict(group, records=[dict(row, path="/../a.xpc")])])]:
+            self.matrix.write_text(json.dumps(value))
+            self.invoke(*args, code=2)
+        for payload in [b"Private", b"\xff", b"[" * 2000, b"1" * 100000,
+                        b'{"extra":NaN}', b'{"scope":"Private",' + json.dumps(data).encode()[1:]]:
+            self.matrix.write_bytes(payload)
+            self.invoke(*args, code=2)
+        self.inventory("org.Private")
+        self.invoke(*args, "--services-from", self.matrix, code=2)
+        with self.matrix.open("r+b") as stream:
+            stream.truncate(runtime.MAX_MATRIX_BYTES + 1)
+        self.invoke(*args, code=2)
+
+    def test_special_files_never_opened(self):
+        self.inventory("org.Private")
+        link = self.matrix.with_name("Private.link")
+        link.symlink_to(self.matrix)
+        fifo = self.matrix.with_name("Private.pipe")
+        os.mkfifo(fifo)
+        for item in (link, fifo, self.matrix.parent, Path(os.devnull)):
+            with mock.patch.object(runtime.os, "open", side_effect=AssertionError):
+                with self.assertRaises(ValueError):
+                    runtime.read_services(item)
+            self.invoke("--pid", "54723", "--services-from", item, code=2)
 
 
 if __name__ == "__main__":

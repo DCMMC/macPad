@@ -20,6 +20,7 @@
 #import "utils.h"
 #include "Compatibility/MacWSProcessEnvironment.h"
 #include "Compatibility/MacWSDesktopServices.h"
+#include "Compatibility/MacWSLoginIdentity.h"
 #import <sys/mman.h>
 #import <sys/stat.h>
 #import <fcntl.h>
@@ -14557,8 +14558,6 @@ static void *vproc_swap_string_new(void *vproc, int key,
     return error;
 }
 
-static bool macws_synthetic_mobile_user_enabled(void);
-
 // A normal macOS system bootstrap and login bootstrap never share
 // _CS_DARWIN_USER_DIR: root lsd owns the system store while the login lsd owns
 // a per-user store. MacWS has to submit both jobs to one outer launchd domain
@@ -14599,49 +14598,6 @@ static size_t macws_confstr_new(int name, char *buffer, size_t length) {
         }
     }
     return confstr(name, buffer, length);
-}
-
-// launchdchrootexec can correctly enter the chroot as uid/gid 501, but the
-// restored Ventura rootfs has no uid-501 account (`id -P mobile` and
-// getpwuid(501) both return no record).  Runtime-confirmed consequences are
-// upstream of 7DTD: a genuine uid-501 cfprefsd agent starts, yet a stock
-// `defaults write` round-trip reports "Could not write domain" because
-// CoreFoundation cannot resolve that login agent's home.
-//
-// Supply the missing login identity only to explicitly tagged uid-501
-// processes.  A native directory-service record always wins.  No preference
-// result, write status or application value is fabricated; cfprefsd still
-// performs its normal plist I/O and atomic replacement below /Users/mobile.
-static bool macws_synthetic_mobile_user_enabled(void) {
-    const char *enabled = getenv("MACWS_SYNTHETIC_MOBILE_USER");
-    return geteuid() == 501 && enabled && strcmp(enabled, "1") == 0;
-}
-
-static struct passwd g_macws_mobile_passwd = {
-    .pw_name = "mobile",
-    .pw_passwd = "*",
-    .pw_uid = 501,
-    .pw_gid = 501,
-    .pw_change = 0,
-    .pw_class = "",
-    .pw_gecos = "Mobile User",
-    .pw_dir = "/Users/mobile",
-    .pw_shell = "/bin/bash",
-    .pw_expire = 0,
-};
-
-static struct passwd *macws_getpwuid(uid_t uid) {
-    struct passwd *record = getpwuid(uid);
-    if (record || uid != 501 || !macws_synthetic_mobile_user_enabled())
-        return record;
-    return &g_macws_mobile_passwd;
-}
-
-static struct passwd *macws_getpwnam(const char *name) {
-    struct passwd *record = getpwnam(name);
-    if (record || !name || strcmp(name, "mobile") != 0 ||
-        !macws_synthetic_mobile_user_enabled()) return record;
-    return &g_macws_mobile_passwd;
 }
 
 static id (*macws_lsd_database_store_url_orig)(id, SEL) = NULL;
@@ -15100,42 +15056,9 @@ xpc_connection_t macws_xpc_connection_create_early(
         macws_track_quicklook_satellite_connection(connection);
         return connection;
     }
-    if (name && !strcmp(name, MACWS_FRONTBOARD_SYSTEM_ORIG)) {
-        return macws_xpc_connection_create_mach_service_raw(
-            MACWS_FRONTBOARD_SYSTEM_NEW, targetq, 0);
-    }
-    // Ventura normally runs ViewBridgeAuxiliary as a per-user XPC service.
-    // MacWS cannot launch that service through a setuid chroot proxy:
-    // runtime oslog on 2026-08-04 recorded libxpc terminating it with
-    // "running setugid(), which is not allowed".  A root launchd job starts
-    // the identical proxy without any credential transition and publishes
-    // this private Mach endpoint.  Preserve the ViewBridge wire protocol and
-    // change only how the endpoint is resolved.
-    if (name && !strcmp(name, MACWS_VIEWBRIDGE_AUXILIARY_ORIG)) {
-        return macws_xpc_connection_create_mach_service_raw(
-            MACWS_VIEWBRIDGE_AUXILIARY_NEW, targetq, 0);
-    }
-    // ExtensionFoundation normally activates extensionkitservice by its XPC
-    // bundle identifier.  Runtime routing evidence on 2026-08-04 showed that
-    // this unqualified request reached the already-running iPadOS service and
-    // returned zero identities even though Ventura LaunchServices could
-    // resolve Appearance's platform-1 record by identifier.  Route only this
-    // colliding service to the root Ventura listener; query objects and reply
-    // payloads remain the stock ExtensionFoundation protocol.
-    if (name && !strcmp(name, MACWS_EXTENSIONKIT_SERVICE_ORIG)) {
-        return macws_xpc_connection_create_mach_service_raw(
-            MACWS_EXTENSIONKIT_SERVICE_NEW, targetq, 0);
-    }
-    // HIServices is shipped as an XPCService, but a freestanding chroot
-    // proxy cannot preserve its per-process XPC domain across exec.  Starting
-    // that proxy as an ordinary launchd job without adapting xpc_main is also
-    // rejected verbatim by libxpc: "An XPC Service cannot be run directly."
-    // Route the unchanged HIServices wire protocol to the same root-owned
-    // private Mach-listener shape already used for ViewBridge/ExtensionKit.
-    if (name && !strcmp(name, MACWS_HISERVICES_SERVICE_ORIG)) {
-        return macws_xpc_connection_create_mach_service_raw(
-            MACWS_HISERVICES_SERVICE_NEW, targetq, 0);
-    }
+    const char *listener = MacWSDesktopMachListener(name);
+    if (listener)
+        return macws_xpc_connection_create_mach_service_raw(listener, targetq, 0);
     // RE-confirmed by Ventura 13.4 authd.xpc's Info.plist and its actual
     // executable strings: Authorization clients connect to com.apple.authd.
     // Runtime-confirmed on iPadOS 16.3.1: a minimal AuthorizationCreate call
@@ -15146,15 +15069,6 @@ xpc_connection_t macws_xpc_connection_create_early(
     if (name && !strcmp(name, AUTHD_SERVICE_ORIG)) {
         return macws_xpc_connection_create_mach_service_raw(
             AUTHD_SERVICE_NEW, targetq, 0);
-    }
-    // CarbonCore resolves its named-data helper with xpc_connection_create,
-    // not the Mach-service constructor used by lsd/IconServices. Route this
-    // early static-interpose entry point explicitly so Dock cannot cache a
-    // failed public XPC-bundle lookup before Metal_hooks installs its broader
-    // runtime name mapper.
-    if (name && !strcmp(name, MACWS_CSNAMEDDATA_ORIG)) {
-        return macws_xpc_connection_create_mach_service_raw(
-            MACWS_CSNAMEDDATA_NEW, targetq, 0);
     }
     // Dock's DockHelperConnection uses -[NSXPCConnection initWithServiceName:]
     // for the embedded Application-type XPC bundle.  The custom root launchd
@@ -15174,13 +15088,6 @@ xpc_connection_t macws_xpc_connection_create_early(
         // launchd-provided XPC context in the original task.
         macws_register_dock_helper_bundle_if_needed();
         return xpc_connection_create(MACWS_DOCK_HELPER_SERVICE_NEW, targetq);
-    }
-    // Ventura's GeoServices client resolves geod as a per-user XPC service.
-    // MacWS publishes the matching Ventura executable as a private launchd
-    // Mach service because the public name is already owned by iPadOS geod.
-    if (name && !strcmp(name, MACWS_GEOD_XPC_SERVICE)) {
-        return macws_xpc_connection_create_mach_service_raw(
-            MACWS_GEOD_XPC_SERVICE_NEW, targetq, 0);
     }
     return xpc_connection_create(name, targetq);
 }
@@ -24446,6 +24353,8 @@ DYLD_INTERPOSE(vproc_swap_string_new, vproc_swap_string);
 DYLD_INTERPOSE(macws_confstr_new, confstr);
 DYLD_INTERPOSE(macws_getpwuid, getpwuid);
 DYLD_INTERPOSE(macws_getpwnam, getpwnam);
+DYLD_INTERPOSE(macws_getpwuid_r, getpwuid_r);
+DYLD_INTERPOSE(macws_getpwnam_r, getpwnam_r);
 
 // XPC-borrow the AGX io_connect_t from macwsallocd. The helper is iOS-Apple-
 // signed-equivalent so the kernel runs the full privileged UC-init (sets

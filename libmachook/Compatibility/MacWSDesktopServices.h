@@ -83,6 +83,37 @@ static inline const char *MacWSIconService(const char *name) {
 #define MACWS_GEOD_XPC_SERVICE "com.apple.geod"
 #define MACWS_GEOD_XPC_SERVICE_NEW "com.apple.macosbooter.geod"
 
+// A Mach listener and a bundle with the same name have different launch
+// contracts. These Ventura services have dedicated Mach listeners. Resolve
+// both the name and the transport before calling either libxpc constructor.
+// Never infer a service from a prefix, a scanned bundle, or a failed lookup.
+// Keep multi-instance Quick Look, application-scoped Dock and session relays
+// in their existing adapters. They also own activation or connection state.
+static inline const char *MacWSDesktopMachListener(const char *name) {
+    if (!name) return NULL;
+    static const struct { const char *service, *listener; } routes[] = {
+        {MACWS_FRONTBOARD_SYSTEM_ORIG, MACWS_FRONTBOARD_SYSTEM_NEW},
+        // On 2026-08-04, ViewBridge XPC activation reported
+        // "running setugid(), which is not allowed". The installed listener
+        // serves the original wire protocol without a credential transition.
+        {MACWS_VIEWBRIDGE_AUXILIARY_ORIG, MACWS_VIEWBRIDGE_AUXILIARY_NEW},
+        // The iOS service returned zero records for the registered macOS
+        // Appearance extension. Keep the query in Ventura's LS namespace.
+        {MACWS_EXTENSIONKIT_SERVICE_ORIG, MACWS_EXTENSIONKIT_SERVICE_NEW},
+        // HIServices needs the macOS Mach listener adapter at xpc_main.
+        {MACWS_HISERVICES_SERVICE_ORIG, MACWS_HISERVICES_SERVICE_NEW},
+        // CarbonCore's _initSeedService resolves its named-data helper by
+        // bundle name. The Ventura CSSeed v0x10001 transaction is unchanged.
+        {MACWS_CSNAMEDDATA_ORIG, MACWS_CSNAMEDDATA_NEW},
+        // The iPadOS geod returned GEOErrorDomain -10 ("No resources in
+        // request") to Ventura Maps. Both sides use the Ventura listener.
+        {MACWS_GEOD_XPC_SERVICE, MACWS_GEOD_XPC_SERVICE_NEW},
+    };
+    for (size_t i = 0; i < sizeof(routes) / sizeof(*routes); i++)
+        if (!strcmp(name, routes[i].service)) return routes[i].listener;
+    return NULL;
+}
+
 // macOS and iOS publish several identically named bootstrap services with
 // different protocol/data contracts. Runtime-confirmed on iPadOS 16.3:
 // SystemStatus's three original names remain active in user/501, and
@@ -205,15 +236,6 @@ static inline const char *MacWSDesktopServiceName(const char *name, const char *
     // bundle activation domain.
     if (!strcmp(name, MACWS_QUICKLOOK_SATELLITE_ORIG))
         return MACWS_QUICKLOOK_SATELLITE_NEW;
-    if (!strcmp(name, MACWS_CSNAMEDDATA_ORIG))
-        return MACWS_CSNAMEDDATA_NEW;
-    // RE-confirmed from Ventura 13.4 CarbonCore's _initSeedService and the
-    // stock com.apple.coreservicesd launch plist: CoreDrag asks this daemon
-    // for the CSSeed v0x10001 client table before it creates a drag session.
-    // Runtime-confirmed on the target: without this service CoreDragCreate
-    // returns -900 after _CSCreateSeed("com.apple.coredragseed", ...).
-    // Isolate the real Ventura daemon from any iPadOS CarbonCore endpoint;
-    // both its bootstrap check-in and every injected client traverse here.
     if (!strcmp(name, "com.apple.CoreServices.coreservicesd"))
         return "com.apple.macosbooter.CoreServices.coreservicesd";
     if (!strcmp(name, MACWS_DOCK_HELPER_SERVICE_ORIG))
@@ -243,14 +265,6 @@ static inline const char *MacWSDesktopServiceName(const char *name, const char *
     // Ventura provider graph without replacing CLLocationManager results.
     if (!strcmp(name, "com.apple.locationd.simulation"))
         return "com.apple.macosbooter.locationd.simulation";
-    // GeoServices wire formats are release-specific.  Runtime-confirmed on
-    // iPadOS 16.3: Ventura Maps reached iOS geod but received GEOErrorDomain
-    // Code=-10 ("No resources in request") and rendered only the empty tile
-    // grid.  Route both the stock Ventura listener and its clients to a
-    // collision-free endpoint; payloads still terminate in Ventura's real
-    // com.apple.geod executable.
-    if (!strcmp(name, MACWS_GEOD_XPC_SERVICE))
-        return MACWS_GEOD_XPC_SERVICE_NEW;
     // FrontBoard's BSServiceConnection resolves its domain endpoint with raw
     // bootstrap_look_up rather than xpc_connection_create_mach_service.
     // Mac Catalyst clients and Ventura's UIKitSystem publish the same
@@ -269,15 +283,8 @@ static inline const char *MacWSDesktopServiceName(const char *name, const char *
     // inspected the surrounding iOS launchd namespace.  iOS runningboardd
     // already owns the real process identity; only the scene workspace needs
     // to cross into Ventura UIKitSystem.
-    if (!strcmp(name, MACWS_FRONTBOARD_SYSTEM_ORIG))
-        return MACWS_FRONTBOARD_SYSTEM_NEW;
-    if (!strcmp(name, MACWS_VIEWBRIDGE_AUXILIARY_ORIG))
-        return MACWS_VIEWBRIDGE_AUXILIARY_NEW;
-    if (!strcmp(name, MACWS_EXTENSIONKIT_SERVICE_ORIG))
-        return MACWS_EXTENSIONKIT_SERVICE_NEW;
-    if (!strcmp(name, MACWS_HISERVICES_SERVICE_ORIG))
-        return MACWS_HISERVICES_SERVICE_NEW;
-    return name;
+    const char *listener = MacWSDesktopMachListener(name);
+    return listener ? listener : name;
 }
 
 #endif
