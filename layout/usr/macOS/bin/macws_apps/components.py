@@ -68,18 +68,19 @@ def inspect_components(contents, main, check):
     report = dict(count=0, kinds=kinds, attention=0, samples=[], truncated=False)
     remaining = _MAX_ENTRIES
 
-    def entries(base, folder, visit):
+    def entries(base, folder, visit, prefix=("Contents",)):
         # scandir is lazy. Bound even directories full of irrelevant files.
         nonlocal remaining
         try:
-            with directory(base, *folder.split("/")) as fd, os.scandir(fd) as items:
+            parts = tuple(folder.split("/"))
+            with directory(base, *parts) as fd, os.scandir(fd) as items:
                 for item in items:
                     if not remaining:
                         raise _LimitReached
                     remaining -= 1
                     if not item.name.startswith("."):
                         try:
-                            visit(fd, item)
+                            visit(fd, item, prefix + parts)
                         except InterruptedError:
                             raise
                         except OSError:
@@ -91,7 +92,7 @@ def inspect_components(contents, main, check):
         except (OSError, NotImplementedError):
             report["truncated"] = True
 
-    def candidate(parent, item, *, tools=False):
+    def candidate(parent, item, prefix, *, tools=False):
         kind = _KINDS.get(os.path.splitext(item.name)[1].lower())
         if not kind:
             if not tools or not item.is_file(follow_symlinks=False):
@@ -101,20 +102,28 @@ def inspect_components(contents, main, check):
                 return
         if report["count"] >= _MAX_COMPONENTS:
             raise _LimitReached
-        result = check(parent, item.name, loose=not kind)
+        loader = prefix + (item.name, "Contents", "MacOS") if kind else prefix
+        result = check(parent, item.name, loader, loose=not kind)
         if result is None:
             return
         reason = result.get("reason")
         kind = kind or "helper"
         report["count"] += 1
         kinds[kind] += 1
+        if "linked" in result:
+            imports = report.setdefault("imports", dict(checked=0, linked=0))
+            imports["checked"] += 1
+            imports["linked"] += result["linked"]
+            report["truncated"] |= result["truncated"]
         if reason:
             report["attention"] += 1
-            if len(report["samples"]) < 3:
-                label = item.name[:64] if item.name.isprintable() and "\\" not in item.name else "?"
-                report["samples"].append(dict(kind=kind, name=label, reason=reason))
+            label = item.name[:64] if item.name.isprintable() and "\\" not in item.name else "?"
+            sample = dict(kind=kind, name=label, reason=reason)
+            if "dependency" in result:
+                sample["dependency"] = result["dependency"]
+            report["samples"].append(sample)
 
-    def locations(base, *, aliases=False):
+    def locations(base, prefix=("Contents",), *, aliases=False):
         for folder in ("XPCServices", "PlugIns", "Helpers"):
             if aliases:
                 try:
@@ -123,23 +132,24 @@ def inspect_components(contents, main, check):
                     continue
                 if stat.S_ISLNK(mode):
                     continue  # Usually points to Versions/Current/<folder>.
-            entries(base, folder, tool_or_bundle if folder == "Helpers" else candidate)
+            entries(base, folder, tool_or_bundle if folder == "Helpers" else candidate, prefix)
 
-    def tool_or_bundle(parent, item):
-        candidate(parent, item, tools=True)
+    def tool_or_bundle(parent, item, prefix):
+        candidate(parent, item, prefix, tools=True)
 
-    def version(parent, item):
+    def version(parent, item, prefix):
         if item.is_dir(follow_symlinks=False):
             with directory(parent, item.name) as fd:
-                locations(fd)
+                locations(fd, prefix + (item.name,))
 
-    def framework(parent, item):
+    def framework(parent, item, prefix):
         if not item.name.lower().endswith(".framework"):
-            candidate(parent, item)
+            candidate(parent, item, prefix)
             return
         with directory(parent, item.name) as fd:
-            entries(fd, "Versions", version)
-            locations(fd, aliases=True)
+            path = prefix + (item.name,)
+            entries(fd, "Versions", version, path)
+            locations(fd, path, aliases=True)
 
     try:
         locations(contents)
@@ -149,4 +159,15 @@ def inspect_components(contents, main, check):
         entries(contents, "MacOS", tool_or_bundle)
     except _LimitReached:
         report["truncated"] = True
+    # Unconfirmed rpaths and repeated framework versions must not crowd out
+    # distinct, concrete findings. Keep total counts independent of samples.
+    samples = sorted(report["samples"], key=lambda row: row["reason"] == "unresolved-dependency")
+    seen = set()
+    report["samples"] = []
+    for sample in samples:
+        if sample["name"] not in seen:
+            seen.add(sample["name"])
+            report["samples"].append(sample)
+            if len(seen) == 3:
+                break
     return report

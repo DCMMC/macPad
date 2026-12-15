@@ -14183,39 +14183,15 @@ DYLD_INTERPOSE(objc_alloc_trace, objc_alloc);
 // WS and clients, so both rewrites are consistent.
 #define CARENDER_ORIG "com.apple.CARenderServer"
 #define CARENDER_NEW  "com.apple.macosbooter.CARenderServer"
-#define FRONTBOARD_SYSTEM_ORIG "com.apple.frontboard.systemappservices"
-#define FRONTBOARD_SYSTEM_NEW  "com.apple.macosbooter.frontboard.systemappservices"
-#define VIEWBRIDGE_AUXILIARY_ORIG "com.apple.ViewBridgeAuxiliary"
-#define VIEWBRIDGE_AUXILIARY_NEW  "com.apple.macosbooter.ViewBridgeAuxiliary"
-#define EXTENSIONKIT_SERVICE_ORIG "com.apple.extensionkitservice"
-#define EXTENSIONKIT_SERVICE_NEW  "com.apple.macosbooter.extensionkitservice"
-#define HISERVICES_SERVICE_ORIG "com.apple.hiservices-xpcservice"
-#define HISERVICES_SERVICE_NEW  "com.apple.macosbooter.hiservices-xpcservice"
+#define DISKARBITRATIOND_SERVICE_ORIG \
+    "com.apple.DiskArbitration.diskarbitrationd"
+#define DISKARBITRATIOND_SERVICE_NEW \
+    "com.apple.macosbooter.DiskArbitration.diskarbitrationd"
 #define AUTHD_SERVICE_ORIG "com.apple.authd"
 #define AUTHD_SERVICE_NEW  "com.apple.macosbooter.authd"
-#define CORESERVICESD_SERVICE_ORIG "com.apple.CoreServices.coreservicesd"
-#define CORESERVICESD_SERVICE_NEW \
-    "com.apple.macosbooter.CoreServices.coreservicesd"
-#define QUICKLOOK_THUMBNAILS_ORIG "com.apple.quicklook.ThumbnailsAgent"
-#define QUICKLOOK_THUMBNAILS_NEW \
-    "com.apple.macosbooter.quicklook.ThumbnailsAgent"
-#define QUICKLOOK_THUMBNAILS_CACHE_DELETE_ORIG \
-    "com.apple.quicklook.ThumbnailsAgent.CacheDelete"
-#define QUICKLOOK_THUMBNAILS_CACHE_DELETE_NEW \
-    "com.apple.macosbooter.quicklook.ThumbnailsAgent.CacheDelete"
-#define QUICKLOOK_SERVICE_ORIG "com.apple.quicklook"
-#define QUICKLOOK_SERVICE_NEW "com.apple.macosbooter.quicklook"
-#define QUICKLOOKD_XPC_SERVICE_ORIG "com.apple.quicklookd.xpc"
-#define QUICKLOOKD_XPC_SERVICE_NEW "com.apple.macosbooter.quicklookd.xpc"
-#define QUICKLOOK_SATELLITE_ORIG "com.apple.quicklook.satellite"
-#define QUICKLOOK_SATELLITE_NEW "com.apple.macosbooter.quicklook.satellite"
-#define PLUGINKIT_PKD_SERVICE_ORIG "com.apple.pluginkit.pkd"
-#define PLUGINKIT_PKD_SERVICE_NEW "com.apple.macosbooter.pluginkit.pkd"
 #define DESKTOP_SERVICES_HELPER_ORIG "com.apple.DesktopServicesHelper"
 #define DESKTOP_SERVICES_HELPER_NEW \
     "com.apple.macosbooter.DesktopServicesHelper"
-#define DOCK_HELPER_SERVICE_ORIG "com.apple.dock.helper"
-#define DOCK_HELPER_SERVICE_NEW  "com.apple.macosbooter.dock.helper"
 
 static void macws_register_filecoordination_bundle_if_needed(
         const char *name) {
@@ -14249,194 +14225,14 @@ static void macws_register_dock_helper_bundle_if_needed(void) {
              "/var/jb/usr/macOS/Frameworks");
     xpc_add_bundle(path, 2);
 }
-#define GEOD_XPC_SERVICE "com.apple.geod"
-#define GEOD_XPC_SERVICE_NEW "com.apple.macosbooter.geod"
-#define DISKARBITRATIOND_SERVICE_ORIG \
-    "com.apple.DiskArbitration.diskarbitrationd"
-#define DISKARBITRATIOND_SERVICE_NEW \
-    "com.apple.macosbooter.DiskArbitration.diskarbitrationd"
-#define LOCATIOND_DESKTOP_AGENT_ORIG \
-    "com.apple.locationd.desktop.agent"
-#define LOCATIOND_DESKTOP_AGENT_NEW \
-    "com.apple.macosbooter.locationd.desktop.agent"
-#define LOCATIOND_DESKTOP_REGISTRATION_ORIG \
-    "com.apple.locationd.desktop.registration"
-#define LOCATIOND_DESKTOP_REGISTRATION_NEW \
-    "com.apple.macosbooter.locationd.desktop.registration"
-#define LOCATIOND_DESKTOP_SPI_ORIG \
-    "com.apple.locationd.desktop.spi"
-#define LOCATIOND_DESKTOP_SPI_NEW \
-    "com.apple.macosbooter.locationd.desktop.spi"
-#define LOCATIOND_DESKTOP_SYNCHRONOUS_ORIG \
-    "com.apple.locationd.desktop.synchronous"
-#define LOCATIOND_DESKTOP_SYNCHRONOUS_NEW \
-    "com.apple.macosbooter.locationd.desktop.synchronous"
-#define LOCATIOND_SIMULATION_ORIG "com.apple.locationd.simulation"
-#define LOCATIOND_SIMULATION_NEW \
-    "com.apple.macosbooter.locationd.simulation"
-static const char *macws_private_bootstrap_lsd_service_name(const char *name) {
-    if (!name) return name;
-    static const char lsdPrefix[] = "com.apple.lsd.";
-    bool isLsdService = !strncmp(name, lsdPrefix, sizeof(lsdPrefix) - 1);
-    bool isTranslocation = !strcmp(name, "com.apple.security.translocation");
-    if (!isLsdService && !isTranslocation) return name;
-
-    const char *role = getenv("MACWS_LSD_ROLE");
-    bool systemFamily = role && !strcmp(role, "system");
-    const char *suffix = isLsdService
-        ? name + sizeof(lsdPrefix) - 1 : "security.translocation";
-    if (role && !strcmp(role, "session") &&
-        (!strcmp(suffix, "dissemination") || !strcmp(suffix, "encryption")))
-        systemFamily = true;
-    if (isTranslocation && !systemFamily)
-        return "com.apple.macosbooter.security.translocation";
-
-    static _Thread_local char rewritten[192];
-    int length = snprintf(rewritten, sizeof(rewritten),
-                          systemFamily
-                              ? "com.apple.macosbooter.lsd.system.%s"
-                              : "com.apple.macosbooter.lsd.%s",
-                          suffix);
-    return length > 0 && (size_t)length < sizeof(rewritten)
-        ? rewritten : name;
-}
 
 static const char *macws_private_bootstrap_service_name(const char *name) {
     if (!name) return name;
-    // The settings-extension launch proxy is the first iOS image submitted to
-    // RunningBoard, so launchd allocates its managed endpoints under the proxy
-    // unique bundle identifier. Ventura derives each peer name from the real
-    // pane's LSApplicationExtensionRecord. Runtime `launchctl procinfo` showed
-    // the corresponding carrier endpoint pair; map names only, preserving the
-    // original managed ports and ExtensionKit/ViewBridge wire protocols.
-    const char *settingsEndpoint =
-        MacWSSettingsExtensionEndpoint(name, getprogname());
-    if (settingsEndpoint != name) return settingsEndpoint;
-    if (!strcmp(name, CARENDER_ORIG))
-        return CARENDER_NEW;
-    // Keep the static-interpose route complete.  Most clients also pass
-    // through Metal_hooks.x's libxpc hooks, but hosted ExtensionKit processes
-    // deliberately cannot dirty libxpc text after their sandbox is installed.
-    // Runtime-confirmed by appearance-debug-marker-oslog.txt (2026-08-04):
-    // Appearance issued 243 lookups for com.apple.lsd.modifydb which the
-    // extension sandbox rejected with error 159, followed by
-    // +[LSBundleRecord bundleRecordForCurrentProcess] returning nil.  These
-    // names are the exact MachServices published by MacWS's Ventura daemons;
-    // rewriting at dyld's bootstrap/xpc interpose boundary keeps the stock LS,
-    // preferences, IconServices and SystemStatus protocols intact.
-    const char *statusEndpoint = MacWSSystemStatusService(name);
-    if (statusEndpoint != name) return statusEndpoint;
-    if (!strcmp(name, "com.apple.coreservices.launchservicesd"))
-        return "com.apple.macosbooter.coreservices.launchservicesd";
-    if (!strcmp(name, "com.apple.cfprefsd.daemon")) {
-        const char *mobileIdentity =
-            getenv("MACWS_SYNTHETIC_MOBILE_USER");
-        if (geteuid() == 501 && mobileIdentity &&
-            strcmp(mobileIdentity, "1") == 0)
-            return "com.apple.macosbooter.cfprefsd.agent.501";
-        return "com.apple.macosbooter.cfprefsd.daemon";
-    }
-    if (!strcmp(name, "com.apple.cfprefsd.agent")) {
-        // A real macOS login session owns one cfprefsd agent per uid.  iOS
-        // has no user launchd domains, so MacWS publishes uid 0 and uid 501
-        // agents under distinct outer-bootstrap names.  Route only processes
-        // carrying the explicit synthetic uid-501 identity contract; root
-        // desktop clients retain the established endpoint.
-        const char *mobileIdentity =
-            getenv("MACWS_SYNTHETIC_MOBILE_USER");
-        if (geteuid() == 501 && mobileIdentity &&
-            strcmp(mobileIdentity, "1") == 0)
-            return "com.apple.macosbooter.cfprefsd.agent.501";
-        return "com.apple.macosbooter.cfprefsd.agent";
-    }
-    // iPadOS publishes the AudioComponentRegistrar protocol from
-    // mediaserverd.  Runtime-confirmed on 2026-09-15: an unisolated Ventura
-    // AudioComponentFindNext request was serviced by mediaserverd pid 380 and
-    // returned the iOS component catalog; DefaultOutput was absent even
-    // though Ventura coreaudiod exposed a live Loopback output stream.  Keep
-    // the unchanged Ventura registrar and all chroot clients on their own
-    // bootstrap endpoint so AudioToolbox receives the matching macOS catalog.
-    if (!strcmp(name, "com.apple.audio.AudioComponentRegistrar"))
-        return "com.apple.macosbooter.audio.AudioComponentRegistrar";
-    const char *iconEndpoint = MacWSIconService(name);
-    if (iconEndpoint != name) return iconEndpoint;
-    // Ventura Quick Look discovers both modern preview/thumbnail extensions
-    // through pkd. Runtime oslog on the target showed those requests reaching
-    // the iPadOS pkd (pid 1836), whose LaunchServices store has neither macOS
-    // extension point. Keep PluginKit's protocol intact and isolate only the
-    // colliding bootstrap name so clients and the stock Ventura pkd share the
-    // same macOS LaunchServices database.
-    if (!strcmp(name, PLUGINKIT_PKD_SERVICE_ORIG))
-        return PLUGINKIT_PKD_SERVICE_NEW;
-    // Runtime-confirmed via the target process image UUID and crash report:
-    // Finder's public lookup activated iPadOS's uid-501 thumbnail agent
-    // (BA2DE509-...), not the installed Ventura agent (6FF47A91-...). Keep the
-    // stock QuickLookThumbnailing protocol and isolate only its two bootstrap
-    // names so the Ventura client and listener meet in the same namespace.
-    if (!strcmp(name, QUICKLOOK_THUMBNAILS_ORIG))
-        return QUICKLOOK_THUMBNAILS_NEW;
-    if (!strcmp(name, QUICKLOOK_THUMBNAILS_CACHE_DELETE_ORIG))
-        return QUICKLOOK_THUMBNAILS_CACHE_DELETE_NEW;
-    if (!strcmp(name, QUICKLOOK_SERVICE_ORIG))
-        return QUICKLOOK_SERVICE_NEW;
-    if (!strcmp(name, QUICKLOOKD_XPC_SERVICE_ORIG))
-        return QUICKLOOKD_XPC_SERVICE_NEW;
-    // RE-confirmed in Ventura 13.4 QuickLook UUID represented by the loaded
-    // image at -[QLServerSatellite _connect]+0x68: legacy thumbnails create an
-    // XPC-service connection to this exact bundle identifier. Runtime LLDB on
-    // the iPad showed _connect and _sendSetupMessage... each run once while no
-    // QuickLookSatellite process appeared and neither completion nor failure
-    // handler fired. macos_gui.sh publishes the unchanged satellite protocol
-    // as a root launchd Mach service because the chroot has no per-user XPC
-    // bundle activation domain.
-    if (!strcmp(name, QUICKLOOK_SATELLITE_ORIG))
-        return QUICKLOOK_SATELLITE_NEW;
-    if (!strcmp(name, "com.apple.carboncore.csnameddata"))
-        return "com.apple.macosbooter.carboncore.csnameddata";
-    // RE-confirmed from Ventura 13.4 CarbonCore's _initSeedService and the
-    // stock com.apple.coreservicesd launch plist: CoreDrag asks this daemon
-    // for the CSSeed v0x10001 client table before it creates a drag session.
-    // Runtime-confirmed on the target: without this service CoreDragCreate
-    // returns -900 after _CSCreateSeed("com.apple.coredragseed", ...).
-    // Isolate the real Ventura daemon from any iPadOS CarbonCore endpoint;
-    // both its bootstrap check-in and every injected client traverse here.
-    if (!strcmp(name, CORESERVICESD_SERVICE_ORIG))
-        return CORESERVICESD_SERVICE_NEW;
-    if (!strcmp(name, DOCK_HELPER_SERVICE_ORIG))
-        return DOCK_HELPER_SERVICE_NEW;
-    const char *lsdEndpoint = macws_private_bootstrap_lsd_service_name(name);
-    if (lsdEndpoint != name) return lsdEndpoint;
-    // Ventura's four desktop CoreLocation endpoints are a different protocol
-    // surface from iPadOS 16's similarly named services.  Runtime logs on the
-    // target first showed `getLocationServicesCapableWithReplyBlock:` rejected
-    // by the iOS synchronous NSXPC interface.  A subsequent run of Ventura's
-    // real locationd reached CLLocationController only after its uid-205
-    // cache tree existed, but then exited cleanly because this interposer also
-    // rewrote the daemon's own desktop check-ins to the already-owned iOS
-    // names.  Give all four desktop endpoints collision-free names and apply
-    // the mapping symmetrically to the stock daemon and its stock clients.
-    if (!strcmp(name, LOCATIOND_DESKTOP_AGENT_ORIG))
-        return LOCATIOND_DESKTOP_AGENT_NEW;
-    if (!strcmp(name, LOCATIOND_DESKTOP_REGISTRATION_ORIG))
-        return LOCATIOND_DESKTOP_REGISTRATION_NEW;
-    if (!strcmp(name, LOCATIOND_DESKTOP_SPI_ORIG))
-        return LOCATIOND_DESKTOP_SPI_NEW;
-    if (!strcmp(name, LOCATIOND_DESKTOP_SYNCHRONOUS_ORIG))
-        return LOCATIOND_DESKTOP_SYNCHRONOUS_NEW;
-    // Ventura's simulation controller is the stock, typed ingestion point for
-    // CLLocation objects.  Keep it separate from iPadOS locationd's endpoint
-    // so the native MacWS provider can feed the real iPad location into the
-    // Ventura provider graph without replacing CLLocationManager results.
-    if (!strcmp(name, LOCATIOND_SIMULATION_ORIG))
-        return LOCATIOND_SIMULATION_NEW;
-    // GeoServices wire formats are release-specific.  Runtime-confirmed on
-    // iPadOS 16.3: Ventura Maps reached iOS geod but received GEOErrorDomain
-    // Code=-10 ("No resources in request") and rendered only the empty tile
-    // grid.  Route both the stock Ventura listener and its clients to a
-    // collision-free endpoint; payloads still terminate in Ventura's real
-    // com.apple.geod executable.
-    if (!strcmp(name, GEOD_XPC_SERVICE))
-        return GEOD_XPC_SERVICE_NEW;
+    const char *endpoint = MacWSDesktopServiceName(name, getprogname());
+    if (endpoint != name) return endpoint;
+
+    // These endpoints are specific to the bootstrap interpose.
+    if (!strcmp(name, CARENDER_ORIG)) return CARENDER_NEW;
     // CoreFoundation's Ventura _CFVolumeObserver asks DiskArbitration for the
     // initial mounted-volume set and a terminal "existing events received"
     // event.  Runtime sampling of the stock Ventura sharedfilelistd on
@@ -14448,19 +14244,6 @@ static const char *macws_private_bootstrap_service_name(const char *name) {
     // and leaves iPadOS diskarbitrationd and its storage clients untouched.
     if (!strcmp(name, DISKARBITRATIOND_SERVICE_ORIG))
         return DISKARBITRATIOND_SERVICE_NEW;
-    // FrontBoard's BSServiceConnection resolves its domain endpoint with raw
-    // bootstrap_look_up rather than xpc_connection_create_mach_service.
-    // Keep this mapping identical to macws_private_chroot_service_name() so
-    // Maps reaches Ventura UIKitSystem instead of iPadOS SpringBoard regardless
-    // of which public transport wrapper the framework selects.
-    if (!strcmp(name, FRONTBOARD_SYSTEM_ORIG))
-        return FRONTBOARD_SYSTEM_NEW;
-    if (!strcmp(name, VIEWBRIDGE_AUXILIARY_ORIG))
-        return VIEWBRIDGE_AUXILIARY_NEW;
-    if (!strcmp(name, EXTENSIONKIT_SERVICE_ORIG))
-        return EXTENSIONKIT_SERVICE_NEW;
-    if (!strcmp(name, HISERVICES_SERVICE_ORIG))
-        return HISERVICES_SERVICE_NEW;
     if (!strcmp(name, AUTHD_SERVICE_ORIG))
         return AUTHD_SERVICE_NEW;
     // RE-confirmed against Ventura 13.4 DesktopServicesPriv at
@@ -15285,7 +15068,7 @@ xpc_connection_t macws_xpc_connection_create_mach_service_early(
 //       -> xpc_connection_create_listener("com.apple.geod", targetq)
 //
 // The public name is already owned by iPadOS geod, while MacWS publishes the
-// unmodified Ventura protocol on GEOD_XPC_SERVICE_NEW.  Apply the same
+// unmodified Ventura protocol on MACWS_GEOD_XPC_SERVICE_NEW.  Apply the same
 // collision-free name translation used by every other bootstrap/XPC entry
 // point; listener queue, handler, activation and all request/reply objects stay
 // under stock GEODaemon control.
@@ -15310,16 +15093,16 @@ xpc_connection_t macws_xpc_connection_create_listener_early(
 xpc_connection_t macws_xpc_connection_create_early(
     const char *name, dispatch_queue_t targetq) {
     macws_trace_xpc_name("xpc_service", name);
-    if (name && !strcmp(name, QUICKLOOK_SATELLITE_ORIG)) {
+    if (name && !strcmp(name, MACWS_QUICKLOOK_SATELLITE_ORIG)) {
         xpc_connection_t connection =
             macws_xpc_connection_create_mach_service_raw(
-            QUICKLOOK_SATELLITE_NEW, targetq, 0);
+            MACWS_QUICKLOOK_SATELLITE_NEW, targetq, 0);
         macws_track_quicklook_satellite_connection(connection);
         return connection;
     }
-    if (name && !strcmp(name, FRONTBOARD_SYSTEM_ORIG)) {
+    if (name && !strcmp(name, MACWS_FRONTBOARD_SYSTEM_ORIG)) {
         return macws_xpc_connection_create_mach_service_raw(
-            FRONTBOARD_SYSTEM_NEW, targetq, 0);
+            MACWS_FRONTBOARD_SYSTEM_NEW, targetq, 0);
     }
     // Ventura normally runs ViewBridgeAuxiliary as a per-user XPC service.
     // MacWS cannot launch that service through a setuid chroot proxy:
@@ -15328,9 +15111,9 @@ xpc_connection_t macws_xpc_connection_create_early(
     // the identical proxy without any credential transition and publishes
     // this private Mach endpoint.  Preserve the ViewBridge wire protocol and
     // change only how the endpoint is resolved.
-    if (name && !strcmp(name, VIEWBRIDGE_AUXILIARY_ORIG)) {
+    if (name && !strcmp(name, MACWS_VIEWBRIDGE_AUXILIARY_ORIG)) {
         return macws_xpc_connection_create_mach_service_raw(
-            VIEWBRIDGE_AUXILIARY_NEW, targetq, 0);
+            MACWS_VIEWBRIDGE_AUXILIARY_NEW, targetq, 0);
     }
     // ExtensionFoundation normally activates extensionkitservice by its XPC
     // bundle identifier.  Runtime routing evidence on 2026-08-04 showed that
@@ -15339,9 +15122,9 @@ xpc_connection_t macws_xpc_connection_create_early(
     // resolve Appearance's platform-1 record by identifier.  Route only this
     // colliding service to the root Ventura listener; query objects and reply
     // payloads remain the stock ExtensionFoundation protocol.
-    if (name && !strcmp(name, EXTENSIONKIT_SERVICE_ORIG)) {
+    if (name && !strcmp(name, MACWS_EXTENSIONKIT_SERVICE_ORIG)) {
         return macws_xpc_connection_create_mach_service_raw(
-            EXTENSIONKIT_SERVICE_NEW, targetq, 0);
+            MACWS_EXTENSIONKIT_SERVICE_NEW, targetq, 0);
     }
     // HIServices is shipped as an XPCService, but a freestanding chroot
     // proxy cannot preserve its per-process XPC domain across exec.  Starting
@@ -15349,9 +15132,9 @@ xpc_connection_t macws_xpc_connection_create_early(
     // rejected verbatim by libxpc: "An XPC Service cannot be run directly."
     // Route the unchanged HIServices wire protocol to the same root-owned
     // private Mach-listener shape already used for ViewBridge/ExtensionKit.
-    if (name && !strcmp(name, HISERVICES_SERVICE_ORIG)) {
+    if (name && !strcmp(name, MACWS_HISERVICES_SERVICE_ORIG)) {
         return macws_xpc_connection_create_mach_service_raw(
-            HISERVICES_SERVICE_NEW, targetq, 0);
+            MACWS_HISERVICES_SERVICE_NEW, targetq, 0);
     }
     // RE-confirmed by Ventura 13.4 authd.xpc's Info.plist and its actual
     // executable strings: Authorization clients connect to com.apple.authd.
@@ -15369,9 +15152,9 @@ xpc_connection_t macws_xpc_connection_create_early(
     // early static-interpose entry point explicitly so Dock cannot cache a
     // failed public XPC-bundle lookup before Metal_hooks installs its broader
     // runtime name mapper.
-    if (name && !strcmp(name, "com.apple.carboncore.csnameddata")) {
+    if (name && !strcmp(name, MACWS_CSNAMEDDATA_ORIG)) {
         return macws_xpc_connection_create_mach_service_raw(
-            "com.apple.macosbooter.carboncore.csnameddata", targetq, 0);
+            MACWS_CSNAMEDDATA_NEW, targetq, 0);
     }
     // Dock's DockHelperConnection uses -[NSXPCConnection initWithServiceName:]
     // for the embedded Application-type XPC bundle.  The custom root launchd
@@ -15381,7 +15164,7 @@ xpc_connection_t macws_xpc_connection_create_early(
     // popupWithMenu:...withReply: call goes through this connection, and the
     // missing reply leaves Dock's MenuGroup non-null so all later mouse events
     // intentionally take the early-exit path.
-    if (name && !strcmp(name, DOCK_HELPER_SERVICE_ORIG)) {
+    if (name && !strcmp(name, MACWS_DOCK_HELPER_SERVICE_ORIG)) {
         // Preserve XPC bundle activation here. DockHelper is an Application
         // service whose NSXPCListener main-queue contract is established by
         // xpcproxy; treating it as a freestanding Mach service delivers the
@@ -15390,14 +15173,14 @@ xpc_connection_t macws_xpc_connection_create_early(
         // raw chroot+exec transition, so the stock service consumes the
         // launchd-provided XPC context in the original task.
         macws_register_dock_helper_bundle_if_needed();
-        return xpc_connection_create(DOCK_HELPER_SERVICE_NEW, targetq);
+        return xpc_connection_create(MACWS_DOCK_HELPER_SERVICE_NEW, targetq);
     }
     // Ventura's GeoServices client resolves geod as a per-user XPC service.
     // MacWS publishes the matching Ventura executable as a private launchd
     // Mach service because the public name is already owned by iPadOS geod.
-    if (name && !strcmp(name, GEOD_XPC_SERVICE)) {
+    if (name && !strcmp(name, MACWS_GEOD_XPC_SERVICE)) {
         return macws_xpc_connection_create_mach_service_raw(
-            GEOD_XPC_SERVICE_NEW, targetq, 0);
+            MACWS_GEOD_XPC_SERVICE_NEW, targetq, 0);
     }
     return xpc_connection_create(name, targetq);
 }
@@ -15518,27 +15301,26 @@ void macws_xpc_main(xpc_connection_handler_t handler) {
     const char *privateMachService = NULL;
     if (program && strcmp(program, "ViewBridgeAuxiliary") == 0 &&
         service && strcmp(service, "com.macwsguide.viewbridge") == 0) {
-        privateMachService = VIEWBRIDGE_AUXILIARY_NEW;
+        privateMachService = MACWS_VIEWBRIDGE_AUXILIARY_NEW;
     } else if (program && strcmp(program, "extensionkitservice") == 0 &&
                service &&
                strcmp(service, "com.macwsguide.extensionkit") == 0) {
-        privateMachService = EXTENSIONKIT_SERVICE_NEW;
+        privateMachService = MACWS_EXTENSIONKIT_SERVICE_NEW;
     } else if (program &&
                strcmp(program, "com.apple.hiservices-xpcservice") == 0 &&
                service && strcmp(service, "com.macwsguide.hiservices") == 0) {
-        privateMachService = HISERVICES_SERVICE_NEW;
+        privateMachService = MACWS_HISERVICES_SERVICE_NEW;
     } else if (program && strcmp(program, "csnameddatad") == 0 &&
                service &&
                strcmp(service, "com.macwsguide.csnameddatad") == 0) {
-        privateMachService =
-            "com.apple.macosbooter.carboncore.csnameddata";
+        privateMachService = MACWS_CSNAMEDDATA_NEW;
     } else if (program && strcmp(program, "authd") == 0 && service &&
                strcmp(service, "com.macwsguide.authd") == 0) {
         privateMachService = AUTHD_SERVICE_NEW;
     } else if (program && strcmp(program, "QuickLookSatellite") == 0 &&
                service && strcmp(service,
                     "com.macwsguide.quicklook-satellite") == 0) {
-        privateMachService = QUICKLOOK_SATELLITE_NEW;
+        privateMachService = MACWS_QUICKLOOK_SATELLITE_NEW;
         (void)macws_install_qlsatellite_connection_owner();
     }
     if (privateMachService && getuid() == 0 && geteuid() == 0) {

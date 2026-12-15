@@ -14,7 +14,7 @@
 #import <sys/un.h>
 
 #import "../include/macws_host_protocol.h"
-#import "../include/macws_extension_catalog.h"
+#import "MacWSUserCatalog.h"
 #import "../include/macws_settings_paths.h"
 
 extern char **environ;
@@ -616,161 +616,7 @@ static int RegisterSettingsExtensions(BOOL registerRecords) {
         return 1;
     }
 
-    void *launchServices = dlopen(
-        "/System/Library/Frameworks/CoreServices.framework/Versions/A/"
-        "Frameworks/LaunchServices.framework/Versions/A/LaunchServices",
-        RTLD_NOW | RTLD_LOCAL);
-    typedef int32_t (*LSRegisterPluginURL)(CFURLRef);
-    LSRegisterPluginURL registerPluginURL = launchServices
-        ? (LSRegisterPluginURL)dlsym(launchServices,
-                                     "_LSRegisterPluginURL")
-        : NULL;
-    if (!registerPluginURL) {
-        fprintf(stderr,
-                "macwsworkspacectl: LaunchServices plug-in registrar is "
-                "unavailable: %s\n", dlerror() ?: "unknown error");
-        if (launchServices) dlclose(launchServices);
-        return 69;
-    }
-
-    Class recordClass = NSClassFromString(@"LSApplicationExtensionRecord");
-    if (!recordClass) {
-        fprintf(stderr,
-                "macwsworkspacectl: LSApplicationExtensionRecord is "
-                "unavailable\n");
-        dlclose(launchServices);
-        return 69;
-    }
-
-    if (registerRecords) {
-        for (NSDictionary *candidate in candidates) {
-            NSURL *url = candidate[@"url"];
-            int32_t status = registerPluginURL((__bridge CFURLRef)url);
-            if (status != 0) {
-                fprintf(stderr, "macwsworkspacectl: stock LaunchServices registration "
-                        "failed status=%d identifier=%s path=%s\n", status,
-                        [candidate[@"identifier"] UTF8String], url.path.fileSystemRepresentation);
-                dlclose(launchServices);
-                return 1;
-            }
-        }
-    }
-
-    // LaunchServices commits plug-in registrations as one database
-    // transaction.  Runtime evidence on the iPad was explicit: registering
-    // AppleIDSettings returned status 0, but an initWithURL:error: performed
-    // before later plug-ins were submitted still returned -10814.  Aborting
-    // there left the catalog with only the first five records and made System
-    // Settings show only Appearance.  Once the remaining URLs were submitted,
-    // the stock enumerator returned all 48 matching records.
-    //
-    // Keep status checking on every stock registration, then validate only
-    // after the complete candidate set has been submitted.  No failure is
-    // accepted as success: every record must still resolve to the exact
-    // platform-1 identifier and URL before services are published.
-    NSUInteger registeredCount = 0;
-    NSUInteger validationAttempts = registerRecords ? 41 : 1;
-    NSString *failedExpected = nil;
-    NSString *failedIdentifier = nil;
-    NSString *failedURL = nil;
-    NSString *failedError = nil;
-    unsigned failedPlatform = 0;
-    for (NSUInteger attempt = 0; attempt < validationAttempts; attempt++) {
-        registeredCount = 0;
-        failedExpected = nil;
-        failedIdentifier = nil;
-        failedURL = nil;
-        failedError = nil;
-        failedPlatform = 0;
-        for (NSDictionary<NSString *, id> *candidate in candidates) {
-            @autoreleasepool {
-                NSURL *url = candidate[@"url"];
-                NSString *expectedIdentifier = candidate[@"identifier"];
-                NSError *recordError = nil;
-                id record = ((id (*)(id, SEL))objc_msgSend)(
-                    (id)recordClass, sel_registerName("alloc"));
-                record = record
-                    ? ((id (*)(id, SEL, id, id *))objc_msgSend)(
-                          record, sel_registerName("initWithURL:error:"),
-                          url, &recordError)
-                    : nil;
-                NSString *identifier = record
-                    ? ((id (*)(id, SEL))objc_msgSend)(
-                          record, sel_registerName("bundleIdentifier"))
-                    : nil;
-                unsigned platform = record
-                    ? ((unsigned (*)(id, SEL))objc_msgSend)(
-                          record, sel_registerName("platform"))
-                    : 0;
-                NSURL *recordURL = record
-                    ? ((id (*)(id, SEL))objc_msgSend)(
-                          record, sel_registerName("URL"))
-                    : nil;
-                BOOL valid =
-                    [identifier isEqualToString:expectedIdentifier] &&
-                    platform == 1 &&
-                    [recordURL.path isEqualToString:url.path];
-                if (!valid) {
-                    failedExpected = expectedIdentifier;
-                    failedIdentifier = identifier;
-                    failedPlatform = platform;
-                    failedURL = recordURL.path;
-                    failedError = recordError.description;
-                    break;
-                }
-                registeredCount++;
-            }
-        }
-        if (registeredCount == candidates.count) break;
-        // Runtime-confirmed via launchservices-reactivation-ab.log on
-        // 2026-08-23: _LSRegisterPluginURL accepted all 48 URLs, while an
-        // immediate LSApplicationExtensionRecord lookup could still return
-        // -10814 midway through the same asynchronous database commit. A
-        // second process one second later verified all 48. Wait on the actual
-        // records here for at most two seconds; success still requires every
-        // exact identifier, platform and URL, so this is not a check bypass.
-        if (attempt + 1 < validationAttempts) usleep(50 * 1000);
-    }
-
-    if (registeredCount != candidates.count) {
-        fprintf(stderr,
-                "macwsworkspacectl: registered settings record failed "
-                "validation expected=%s identifier=%s platform=%u url=%s "
-                "error=%s attempts=%lu\n",
-                failedExpected.UTF8String ?: "<nil>",
-                failedIdentifier.UTF8String ?: "<nil>", failedPlatform,
-                failedURL.UTF8String ?: "<nil>",
-                failedError.UTF8String ?: "none",
-                (unsigned long)validationAttempts);
-        dlclose(launchServices);
-        return 1;
-    }
-    for (NSDictionary<NSString *, id> *candidate in candidates) {
-        NSURL *url = candidate[@"url"];
-        NSString *identifier = candidate[@"identifier"];
-        fprintf(stdout,
-                "settings-extension-%s identifier=%s platform=1 path=%s\n",
-                registerRecords ? "ready" : "verified",
-                identifier.UTF8String, url.path.fileSystemRepresentation);
-    }
-
-    NSUInteger candidateCount = candidates.count;
-    if (candidateCount == 0 || registeredCount != candidateCount) {
-        fprintf(stderr,
-                "macwsworkspacectl: settings extension registration is "
-                "incomplete candidates=%lu registered=%lu\n",
-                (unsigned long)candidateCount,
-                (unsigned long)registeredCount);
-        dlclose(launchServices);
-        return 1;
-    }
-    fprintf(stdout,
-            "settings-extensions-%s candidates=%lu records=%lu\n",
-            registerRecords ? "ready" : "verified",
-            (unsigned long)candidateCount,
-            (unsigned long)registeredCount);
-    dlclose(launchServices);
-    return 0;
+    return CheckExtensionRecords(candidates, "settings", registerRecords, YES);
 }
 
 static int CleanSeedLaunchServicesCatalog(void) {
@@ -1389,6 +1235,9 @@ int main(int argc, const char *argv[]) {
             strcmp(argv[1], "configure-airplay-power") == 0) {
             return ConfigureAirPlayPowerDefaults();
         }
+        if (argc == 3 && (!strcmp(argv[1], "verify-user-application") ||
+                          !strcmp(argv[1], "register-user-application")))
+            return MacWSUserCatalog(@(argv[2]), !strcmp(argv[1], "register-user-application"));
         if (argc == 4 && strcmp(argv[1], "resolve-document") == 0)
             return ResolveDocumentApplication(argv[2], argv[3]);
         if (argc >= 2 && strcmp(argv[1], "set-wallpaper") == 0) {
@@ -1468,6 +1317,7 @@ int main(int argc, const char *argv[]) {
                 "ensure-navigation-spaces | create-space | "
                 "repair-launchservices-catalog | "
                 "register-settings-extensions | "
+                "verify-user-application PATH | register-user-application PATH | "
                 "verify-launchservices-catalog | "
                 "shared-file-list-ready | "
                 "shared-file-list-inspect | "

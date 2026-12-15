@@ -56,6 +56,7 @@
 #include "../include/macws_power_lifecycle.h"
 
 #import "Applications/MacWSApplicationPath.h"
+#import "Applications/MacWSUserEnvironment.h"
 #import "Applications/MacWSProcessIdentity.h"
 #import "Applications/MacWSApplicationSessions.h"
 #import "Applications/MacWSLaunchChecks.h"
@@ -258,7 +259,7 @@ static NSString *gActiveAppID = @"";
 // one-shot repairs.
 static MacWSApplicationSessions *gApplicationSessions;
 static dispatch_source_t gApplicationSupervisorTimer;
-static pid_t gObservedOrphanOverlayPID;
+static MacWSProcessGeneration gObservedOrphanOverlay;
 static CFAbsoluteTime gObservedOrphanOverlaySince;
 // Steam's overlay is discovered while a Steam session is live and then
 // followed by exact PID/path identity.  Do not rescan every process once per
@@ -1382,27 +1383,32 @@ static BOOL StartOrReuseWorkspace(BOOL experimental, NSString **message) {
 
 static BOOL StopGUI(NSString **message) {
     if (![gApplicationSessions stopStandaloneApplications:message]) return NO;
+    // macos_gui.sh already stops the managed GUI jobs. Capture the two
+    // carrier processes before unloading so a later same-name process or
+    // recycled PID never inherits the old workspace's shutdown signal.
+    MacWSApplicationSessions *carriers = [MacWSApplicationSessions new];
+    for (NSString *path in @[@(kUIKitSystemExecutable),
+            @"/var/jb/Applications/MacWSCatalystLauncher.app/MacWSCatalystLauncher"]) {
+        pid_t pid = FindRunningRootExecutable(path);
+        if (pid > 1 && [RootExecutablePathForPID(pid) isEqualToString:path])
+            [carriers trackIdentifier:@"carrier" executable:path pid:pid];
+    }
     const char *argv[] = {kBash, kGUI, "stop", NULL};
     int rc = RunCommand(argv, YES);
     const char *unloadUIKitSystem[] = {
         kLaunchctl, "unload", kUIKitSystemPlist, NULL,
     };
     (void)RunCommand(unloadUIKitSystem, YES);
-    const char *appNames[] = {"GlassDemo", "Terminal", "Activity Monitor",
-                              "Finder", "System Settings", "Maps",
-                              "Amadine", "Microsoft Word", "Microsoft Excel",
-                              "Microsoft PowerPoint",
-                              "MacWSCatalystLauncher", "UIKitSystem"};
-    for (NSUInteger i = 0; i < sizeof(appNames) / sizeof(appNames[0]); i++) {
-        const char *killArgv[] = {kKillall, "-9", appNames[i], NULL};
-        (void)RunCommand(killArgv, YES);
+    for (MacWSApplicationSession *carrier in carriers.snapshot) {
+        if ([RootExecutablePathForPID(carrier.pid) isEqualToString:carrier.rootPath] &&
+            carrier.matchesLiveProcess) (void)kill(carrier.pid, SIGKILL);
     }
     os_unfair_lock_lock(&gStateLock);
     gActiveAppPID = 0;
     gActiveAppID = @"";
     os_unfair_lock_unlock(&gStateLock);
     [gApplicationSessions removeAllObjects];
-    gObservedOrphanOverlayPID = 0;
+    gObservedOrphanOverlay = (MacWSProcessGeneration){0};
     gObservedOrphanOverlaySince = 0;
     gKnownSteamOverlayPID = 0;
     gKnownStrayPID = 0;
@@ -1457,13 +1463,10 @@ static NSString *ShortcutBundleForInspection(const char *identifier) {
     return [bundle.pathExtension.lowercaseString isEqual:@"app"] ? bundle : nil;
 }
 
-static BOOL IsThirdPartyAppIdentifier(const char *identifier) {
-    return identifier &&
-        (strcmp(identifier, "amadine") == 0 ||
-         strcmp(identifier, "word") == 0 ||
-         strcmp(identifier, "excel") == 0 ||
-         strcmp(identifier, "powerpoint") == 0 ||
-         strcmp(identifier, "sublime") == 0);
+// Ordinary catalog apps and explicit paths use the same launch transaction.
+static BOOL UsesGenericAppLaunch(const char *identifier, NSString *path) {
+    return !strcmp(identifier, "custom-path") || [path hasPrefix:@"/Applications/"] ||
+        [path hasPrefix:@MACWS_USER_APP_ROOT];
 }
 
 // A native Host launch is complete when AppInputBridge has published at least
@@ -1599,6 +1602,7 @@ static BOOL WaitForWindowMetrics(pid_t pid, NSTimeInterval timeout,
 // WNOHANG exit witness while guaranteeing every long-lived app is reaped.
 static void BeginApplicationChildReaper(pid_t pid, NSString *identifier) {
     if (pid <= 1) return;
+    MacWSApplicationSession *owner = [gApplicationSessions sessionForPID:pid];
     NSString *identifierCopy = [identifier copy] ?: @"app";
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         int status = 0;
@@ -1615,6 +1619,8 @@ static void BeginApplicationChildReaper(pid_t pid, NSString *identifier) {
             HostLog(@"launch-app reaped id=%@ pid=%d result=%@",
                     identifierCopy, pid, result);
             dispatch_async(gControlQueue, ^{
+                // A delayed callback may arrive after PID reuse or a restart.
+                if (!owner || [gApplicationSessions sessionForPID:pid] != owner) return;
                 ApplicationSessionObservedExit(
                     pid, identifierCopy,
                     [@"waitpid:" stringByAppendingString:result]);
@@ -2135,13 +2141,11 @@ static NSArray<NSDictionary *> *CollectWorkspaceApplicationProcesses(void) {
     }
 
     for (MacWSApplicationSession *session in gApplicationSessions.snapshot) {
+        if (!session.matchesLiveProcess) continue;
         pid_t pid = session.pid;
         NSString *identifier = session.identifier ?: @"application";
         AddWorkspaceProcessAndDescendants(processes, pid, identifier);
     }
-    if (gActiveAppPID > 1)
-        AddWorkspaceProcessAndDescendants(
-            processes, gActiveAppPID, gActiveAppID ?: @"active-application");
 
     return [processes.allValues sortedArrayUsingComparator:
         ^NSComparisonResult(NSDictionary *left, NSDictionary *right) {
@@ -2373,7 +2377,7 @@ static NSString *ApplicationSessionIdentifierForPath(NSString *rootPath) {
 }
 
 // Track the concrete process that owns one user-visible application session.
-// Process identity is always the resolved executable path plus PID; a Dock
+// Identity includes the exact path, PID, process birth time and UID. A Dock
 // label, p_comm string or a stale LaunchServices record is never accepted as
 // proof that the session is reusable.
 static void TrackApplicationSession(NSString *identifier,
@@ -2423,6 +2427,11 @@ static BOOL ApplicationSessionPIDMatchesPath(pid_t pid, NSString *rootPath,
     return [actualPath isEqualToString:rootPath];
 }
 
+static BOOL CheckOverlayIdentity(MacWSProcessGeneration overlay) {
+    return [RootExecutablePathForPID(overlay.pid) isEqualToString:@(kSteamOverlayExecutable)] &&
+        MacWSSameProcess(overlay, MacWSReadProcessGeneration(overlay.pid));
+}
+
 static void RetireConfirmedSteamOverlayOrphan(void) {
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     pid_t steamPID = 0;
@@ -2454,10 +2463,9 @@ static void RetireConfirmedSteamOverlayOrphan(void) {
         transitionNeedsDiscovery ||
         (steamPID > 1 && now >= gNextSteamProcessDiscovery);
     if (discoveryDue) {
-        // These are the only full process-table walks in this lifecycle.  One
-        // runs when hostd starts, one every five seconds while Steam is live,
-        // and one when its tracked owner disappears so a still-live Stray is
-        // not mistaken for an orphaned overlay owner.
+        // Periodically refresh while Steam is active and once when its
+        // last tracked owner disappears. A surviving Stray still owns the
+        // overlay after Steam quits.
         gKnownSteamOverlayPID =
             FindRunningRootExecutable(@(kSteamOverlayExecutable));
         gKnownStrayPID = FindRunningRootExecutable(@(kStrayExecutable));
@@ -2470,12 +2478,14 @@ static void RetireConfirmedSteamOverlayOrphan(void) {
     pid_t overlayPID = gKnownSteamOverlayPID;
     pid_t strayPID = gKnownStrayPID;
     if (overlayPID <= 1 || steamPID > 1 || strayPID > 1) {
-        gObservedOrphanOverlayPID = 0;
+        gObservedOrphanOverlay = (MacWSProcessGeneration){0};
         gObservedOrphanOverlaySince = 0;
         return;
     }
-    if (gObservedOrphanOverlayPID != overlayPID) {
-        gObservedOrphanOverlayPID = overlayPID;
+    MacWSProcessGeneration overlay = MacWSReadProcessGeneration(overlayPID);
+    if (!overlay.pid) return;
+    if (!MacWSSameProcess(gObservedOrphanOverlay, overlay)) {
+        gObservedOrphanOverlay = overlay;
         gObservedOrphanOverlaySince = now;
         HostLog(@"app-session orphan-observed id=steam-overlay pid=%d "
                 "owners=absent grace=2s", overlayPID);
@@ -2488,6 +2498,19 @@ static void RetireConfirmedSteamOverlayOrphan(void) {
     // CPU and ignored SIGTERM.  Only the exact installed overlay executable
     // reaches this path, and both of its legitimate owners must remain absent
     // for a complete grace interval before the bounded TERM/KILL transaction.
+    // Discover late owners at the end of the grace period. This includes
+    // Steam launches from inside the desktop that predate session recovery.
+    pid_t lateSteam = FindRunningSteamExecutable();
+    if (lateSteam > 1) {
+        TrackApplicationSession(@"steam", RootExecutablePathForPID(lateSteam), lateSteam);
+        gObservedOrphanOverlay = (MacWSProcessGeneration){0};
+        return;
+    }
+    gKnownStrayPID = FindRunningRootExecutable(@(kStrayExecutable));
+    if (gKnownStrayPID > 1 || !CheckOverlayIdentity(overlay)) {
+        gObservedOrphanOverlay = (MacWSProcessGeneration){0};
+        return;
+    }
     HostLog(@"app-session orphan-retire id=steam-overlay pid=%d signal=TERM",
             overlayPID);
     if (kill(overlayPID, SIGTERM) != 0 && errno != ESRCH) return;
@@ -2498,13 +2521,14 @@ static void RetireConfirmedSteamOverlayOrphan(void) {
         usleep(50000);
     }
     errno = 0;
-    if (kill(overlayPID, 0) == 0 || errno != ESRCH) {
+    if (kill(overlayPID, 0) == 0 && FindRunningSteamExecutable() <= 1 &&
+        FindRunningRootExecutable(@(kStrayExecutable)) <= 1 && CheckOverlayIdentity(overlay)) {
         HostLog(@"app-session orphan-retire id=steam-overlay pid=%d "
                 "signal=KILL reason=term-timeout", overlayPID);
         (void)kill(overlayPID, SIGKILL);
     }
     gKnownSteamOverlayPID = 0;
-    gObservedOrphanOverlayPID = 0;
+    gObservedOrphanOverlay = (MacWSProcessGeneration){0};
     gObservedOrphanOverlaySince = 0;
 }
 
@@ -2521,6 +2545,8 @@ static void SeedApplicationSessions(void) {
         char extra = 0;
         if (sscanf(entry.UTF8String, "macws_window_metrics.%d.bin%c",
                    &pid, &extra) != 1 || pid <= 1) continue;
+        MacWSProcessGeneration generation = MacWSReadProcessGeneration(pid);
+        if (!generation.pid || !ReadWindowMetricsGeneration(pid)) continue;
         NSString *rootPath = RootExecutablePathForPID((pid_t)pid);
         if (![rootPath containsString:@".app/Contents/MacOS/"]) continue;
         if ([rootPath containsString:@"/Dock.app/"] ||
@@ -2535,9 +2561,17 @@ static void SeedApplicationSessions(void) {
         // a recovered generic session can participate in workspace stop.
         NSString *identifier = ApplicationSessionIdentifierForPath(rootPath);
         if (!ShortcutForGuestExecutable(rootPath) && MacWSIsLibraryExecutable(rootPath) &&
-            ![rootPath isEqualToString:@(kGeekbenchExecutable)] && IsAppInputSocket(pid))
+            ![rootPath isEqualToString:@(kGeekbenchExecutable)]) {
+            NSString *socket = [metricsDirectory stringByAppendingFormat:
+                @"/macws_app_input.%d.sock", pid];
+            struct stat st;
+            if (lstat(socket.fileSystemRepresentation, &st) ||
+                !S_ISSOCK(st.st_mode) || st.st_uid != generation.uid ||
+                st.st_mtimespec.tv_sec < (time_t)generation.seconds) continue;
             identifier = @"custom-path";
-        TrackApplicationSession(identifier, rootPath, (pid_t)pid);
+        }
+        if (MacWSSameProcess(generation, MacWSReadProcessGeneration(pid)))
+            TrackApplicationSession(identifier, rootPath, (pid_t)pid);
     }
     pid_t vscodePID = FindRunningRootExecutable(@(kVSCodeExecutable));
     if (vscodePID > 1)
@@ -2563,7 +2597,7 @@ static void StartApplicationSessionSupervisor(void) {
             pid_t pid = session.pid;
             NSString *identifier = session.identifier ?: @"app";
             NSString *rootPath = session.rootPath ?: @"";
-            if (ApplicationSessionPIDMatchesPath(
+            if (session.matchesLiveProcess && ApplicationSessionPIDMatchesPath(
                     pid, rootPath, identifier)) continue;
             ApplicationSessionObservedExit(
                 pid, identifier, @"supervisor:path-or-process-absent");
@@ -3961,6 +3995,63 @@ static pid_t TrackedApplicationOwner(NSString *rootPath) {
     return [gApplicationSessions liveOwnerOfExecutable:rootPath];
 }
 
+static BOOL CheckLaunchIdentity(MacWSProcessGeneration owner, NSString *path,
+                                NSString **message) {
+    if (owner.pid > 1 && (![path hasPrefix:@MACWS_USER_APP_ROOT] || owner.uid == 501) &&
+        [RootExecutablePathForPID(owner.pid) isEqualToString:path] &&
+        MacWSSameProcess(owner, MacWSReadProcessGeneration(owner.pid))) return YES;
+    if (message) *message = @"应用进程身份已变化或无法确认，已取消本次打开操作。";
+    return NO;
+}
+
+static int RunUserWorkspaceTask(const char *operation, NSString *path, NSString *output) {
+    const char *argv[] = {
+        "/var/jb/usr/bin/timeout", "-k", "2", "15", kChrootExec, "501", "501", kRootFS,
+        kWorkspaceCtl, operation, path.fileSystemRepresentation, output.fileSystemRepresentation, NULL
+    };
+    const char *additions[MacWSUserEnvironmentCount];
+    size_t count = MacWSUserEnvironment(kRootFS, additions);
+    char **environment = CopyEnvironmentAdding(additions, count);
+    int result = environment ? RunCommandWithEnvironment(argv, environment, YES) : -1;
+    FreeCopiedEnvironment(environment);
+    return result;
+}
+
+// On the control queue, coalesce work for this exact process generation.
+// A denied executable never publishes handlers. Registration does not block
+// the visible window or document ACK and never sends another open event.
+static void RefreshUserApplicationRecord(NSString *executable, MacWSProcessGeneration owner) {
+    if (![executable hasPrefix:@MACWS_USER_APP_ROOT]) return;
+    MacWSApplicationSession *session = [gApplicationSessions sessionForPID:owner.pid];
+    if (!session || session.catalogScheduled || ![session.rootPath isEqual:executable] ||
+        !MacWSSameProcess(session.generation, owner)) return;
+    session.catalogScheduled = YES;
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("org.macws.user-catalog", DISPATCH_QUEUE_SERIAL);
+    });
+    dispatch_async(queue, ^{
+        @autoreleasepool {
+            int result = 75;
+            int library = MacWSLockUserApplication(kRootFS, executable, NULL);
+            if (library >= 0) {
+                if (CheckLaunchIdentity(owner, executable, NULL)) {
+                    NSString *app = executable.stringByDeletingLastPathComponent
+                        .stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+                    result = RunUserWorkspaceTask("register-user-application", app, nil);
+                    if (!result) result = RunUserWorkspaceTask("verify-user-application", app, nil);
+                }
+                close(library);
+            }
+            HostLog(@"user-catalog pid=%d result=%d", owner.pid, result);
+            if (result) dispatch_async(gControlQueue, ^{
+                session.catalogScheduled = NO;
+            });
+        }
+    });
+}
+
 static BOOL LaunchRootExecutable(const char *identifier,
                                  NSString *rootPath,
                                  const char *logPath,
@@ -3987,10 +4078,14 @@ static BOOL LaunchRootExecutable(const char *identifier,
 
     pid_t existingPID = TrackedApplicationOwner(rootPath);
     if (!existingPID) existingPID = FindRunningRootExecutable(rootPath);
-    if (existingPID > 1) {
+    BOOL retiredWindowless = NO;
+    while (existingPID > 1) {
+        MacWSProcessGeneration owner = MacWSReadProcessGeneration(existingPID);
+        if (!CheckLaunchIdentity(owner, rootPath, message)) return NO;
         if (documentOpenPending) {
             BOOL endpointReady = WaitForAppInputEndpoint(
                 existingPID, MIN(timeout, 5.0));
+            if (!CheckLaunchIdentity(owner, rootPath, message)) return NO;
             if (!endpointReady) {
                 HostLog(@"launch-document reuse pid=%d executable=%@ "
                         "result=no-appinput-endpoint", existingPID,
@@ -4003,6 +4098,7 @@ static BOOL LaunchRootExecutable(const char *identifier,
             gActiveAppID = [@(identifier) copy];
             os_unfair_lock_unlock(&gStateLock);
             TrackApplicationSession(@(identifier), rootPath, existingPID);
+            RefreshUserApplicationRecord(rootPath, owner);
             HostLog(@"launch-document reuse id=%s pid=%d executable=%@ "
                     "endpoint=ready", identifier, existingPID, rootPath);
             *message = @"目标应用已在运行，文稿投递端点已就绪";
@@ -4043,7 +4139,8 @@ static BOOL LaunchRootExecutable(const char *identifier,
             // second never answered during the old 2.5-second grace either;
             // the additional wait only delayed the replacement launch.
             existingWindow = ReopenForPresentation(existingPID, 1.0, workspacePanel, &exitStatus);
-        if (!existingWindow && userLibrary) {
+        if (!CheckLaunchIdentity(owner, rootPath, message)) return NO;
+        if (!existingWindow && (userLibrary || retiredWindowless)) {
             *message = @"应用仍在运行，未发现独立窗口。请在完整工作区检查，已保留现有进程。";
             return NO;
         }
@@ -4057,13 +4154,17 @@ static BOOL LaunchRootExecutable(const char *identifier,
             if (!TerminateWindowlessRootExecutable(existingPID, rootPath,
                                                     message))
                 return NO;
-            existingPID = 0;
+            // A second instance might have a usable window. Never retire
+            // multiple applications in response to one open request.
+            retiredWindowless = YES;
+            existingPID = TrackedApplicationOwner(rootPath);
         } else {
             os_unfair_lock_lock(&gStateLock);
             gActiveAppPID = existingPID;
             gActiveAppID = [@(identifier) copy];
             os_unfair_lock_unlock(&gStateLock);
             TrackApplicationSession(@(identifier), rootPath, existingPID);
+            RefreshUserApplicationRecord(rootPath, owner);
             HostLog(@"launch-app reuse id=%s pid=%d executable=%@ "
                     "identity=proc_pidpath",
                     identifier, existingPID, rootPath);
@@ -4104,14 +4205,8 @@ static BOOL LaunchRootExecutable(const char *identifier,
     pid_t pid = 0;
     char **childEnvironment = environ;
     char **ownedEnvironment = NULL;
-    const char *additions[10];
-    size_t additionCount = 0;
-    if (userLibrary) {
-        additions[additionCount++] = "HOME=/Users/mobile";
-        additions[additionCount++] = "USER=mobile";
-        additions[additionCount++] = "LOGNAME=mobile";
-        additions[additionCount++] = "TMPDIR=/tmp";
-    }
+    const char *additions[MacWSUserEnvironmentCount + 6];
+    size_t additionCount = userLibrary ? MacWSUserEnvironment(kRootFS, additions) : 0;
     BOOL nativeAGX = strcmp(identifier, "glassdemo") == 0 ||
         RootApplicationRequiresNativeMetal(rootPath);
     if (nativeAGX) {
@@ -4132,11 +4227,9 @@ static BOOL LaunchRootExecutable(const char *identifier,
         additions[additionCount++] = "CA_VSYNC_OFF=1";
         additions[additionCount++] = "MACWS_APP_DISPLAY_SETTLE_MS=750";
     }
-    if (strcmp(identifier, "glassdemo") == 0 ||
-        strcmp(identifier, "activity-monitor") == 0 ||
-               strcmp(identifier, "finder") == 0 ||
-               strcmp(identifier, "custom-path") == 0 ||
-               IsThirdPartyAppIdentifier(identifier)) {
+    if (!userLibrary && (!strcmp(identifier, "glassdemo") ||
+        !strcmp(identifier, "activity-monitor") || !strcmp(identifier, "finder") ||
+        UsesGenericAppLaunch(identifier, rootPath))) {
         // Runtime-confirmed by Amadine-2026-08-11-141854.ips: creating a
         // document made AppKit resolve a NIB image through NSWorkspace, which
         // dispatched LaunchServices bundle registration and recursively
@@ -4176,28 +4269,34 @@ static BOOL LaunchRootExecutable(const char *identifier,
         *message = [NSString stringWithFormat:@"拉起应用失败: %s", strerror(error)];
         return NO;
     }
+    // Capture the child's birth immediately. launchdchrootexec can still
+    // be switching to the requested login; publish only the final identity.
+    MacWSProcessGeneration owner = MacWSReadProcessGeneration(pid);
+    owner.uid = userLibrary ? 501 : 0;
     HostLog(@"launch-app id=%s pid=%d executable=%@", identifier, pid,
             rootPath);
     os_unfair_lock_lock(&gStateLock);
     gActiveAppPID = pid;
     gActiveAppID = [@(identifier) copy];
     os_unfair_lock_unlock(&gStateLock);
-    TrackApplicationSession(@(identifier), rootPath, pid);
     if (JobHasPID(kDisplayLabel, NULL)) {
         if (documentOpenPending) {
             BOOL endpointReady = WaitForAppInputEndpoint(pid,
                                                           MIN(timeout, 10.0));
-            if (!endpointReady) {
+            BOOL verified = CheckLaunchIdentity(owner, rootPath, message);
+            if (verified) TrackApplicationSession(@(identifier), rootPath, pid);
+            if (!endpointReady || !verified) {
                 os_unfair_lock_lock(&gStateLock);
                 if (gActiveAppPID == pid) {
                     gActiveAppPID = 0;
                     gActiveAppID = @"";
                 }
                 os_unfair_lock_unlock(&gStateLock);
-                *message = @"目标应用已启动，但文稿投递端点未就绪";
+                if (verified) *message = @"目标应用已启动，但文稿投递端点未就绪";
                 BeginApplicationChildReaper(pid, @(identifier));
                 return NO;
             }
+            RefreshUserApplicationRecord(rootPath, owner);
             HostLog(@"launch-document process-ready id=%s pid=%d "
                     "executable=%@ endpoint=ready", identifier, pid,
                     rootPath);
@@ -4209,8 +4308,7 @@ static BOOL LaunchRootExecutable(const char *identifier,
         BOOL finder = strcmp(identifier, "finder") == 0;
         BOOL reopenLifecycle = strcmp(identifier, "system-settings") == 0 ||
                                strcmp(identifier, "maps") == 0;
-        BOOL customPath = strcmp(identifier, "custom-path") == 0 ||
-                          IsThirdPartyAppIdentifier(identifier);
+        BOOL customPath = UsesGenericAppLaunch(identifier, rootPath);
         BOOL windowReady = NO;
         if (finder) {
             windowReady = RequestFinderBrowserWindow(pid, timeout);
@@ -4232,18 +4330,24 @@ static BOOL LaunchRootExecutable(const char *identifier,
         } else {
             windowReady = WaitForWindowMetrics(pid, timeout, &exitStatus);
         }
-        if (windowReady && strcmp(identifier, "system-settings") == 0 &&
+        BOOL verified = CheckLaunchIdentity(owner, rootPath, message);
+        if (verified) TrackApplicationSession(@(identifier), rootPath, pid);
+        if (verified && windowReady && strcmp(identifier, "system-settings") == 0 &&
             !CheckSettingsExtensionProcess(pid, 12.0, message)) {
             BeginApplicationChildReaper(pid, @(identifier));
             return NO;
         }
-        if (!windowReady) {
+        if (!windowReady || !verified) {
             os_unfair_lock_lock(&gStateLock);
             if (gActiveAppPID == pid) {
                 gActiveAppPID = 0;
                 gActiveAppID = @"";
             }
             os_unfair_lock_unlock(&gStateLock);
+            if (windowReady && !verified) {
+                BeginApplicationChildReaper(pid, @(identifier));
+                return NO;
+            }
             if (exitStatus >= 0 && WIFEXITED(exitStatus)) {
                 *message = [NSString stringWithFormat:
                     @"%s 在发布 AppKit 窗口前退出（状态 %d）",
@@ -4265,6 +4369,7 @@ static BOOL LaunchRootExecutable(const char *identifier,
             BeginApplicationChildReaper(pid, @(identifier));
             return NO;
         }
+        RefreshUserApplicationRecord(rootPath, owner);
         if (workspacePanel && *workspacePanel) {
             HostLog(@"launch-app workspace-panel id=%s pid=%d", identifier, pid);
             *message = @"应用面板已显示，请在完整工作区中继续";
@@ -4386,9 +4491,16 @@ static BOOL LaunchRequestedPath(const char *requestedPath,
         return LaunchGeekbench(message);
     const char *shortcut = ShortcutForGuestExecutable(rootPath);
     if (shortcut) return LaunchAllowedApp(shortcut, documentOpenPending, message);
-    return LaunchRootExecutable("custom-path", rootPath,
+    int library = -1;
+    if ([rootPath hasPrefix:@MACWS_USER_APP_ROOT]) {
+        library = MacWSLockUserApplication(kRootFS, rootPath, message);
+        if (library < 0) return NO;
+    }
+    BOOL launched = LaunchRootExecutable("custom-path", rootPath,
         "/var/mobile/Library/Logs/CustomApp.host.log", 30.0,
         documentOpenPending, message, workspacePanel);
+    if (library >= 0) close(library);
+    return launched;
 }
 
 static BOOL LaunchAllowedApp(const char *identifier, BOOL documentOpenPending,
@@ -4453,23 +4565,14 @@ static NSString *ResolveImportedDocumentApplication(NSString *path,
                                                      NSString **message) {
     // Resolve inside macOS LaunchServices, not against iOS's file handlers.
     // This subprocess only resolves; it must not call hostd while hostd waits.
-    NSString *output = [@"/tmp/macws-document-handler-"
+    NSString *output = [@"/private/tmp/macws-document-handler-"
         stringByAppendingFormat:@"%@.plist", NSUUID.UUID.UUIDString];
     NSString *hostOutput = [@(kRootFS) stringByAppendingString:output];
-    const char *arguments[] = {
-        "/var/jb/usr/bin/timeout", "-k", "2", "15",
-        "/var/jb/usr/macOS/bin/launchdchrootexec", "0", "0", kRootFS,
-        "/usr/local/bin/macwsworkspacectl", "resolve-document",
-        path.fileSystemRepresentation, output.fileSystemRepresentation, NULL
-    };
-    int result = RunCommand(arguments, YES);
-    NSDictionary *resolved = result == 0
-        ? [NSDictionary dictionaryWithContentsOfFile:hostOutput] : nil;
+    int result = RunUserWorkspaceTask("resolve-document", path, output);
+    NSString *application = result == 0
+        ? MacWSReadDocumentHandler(kRootFS, hostOutput, path) : nil;
     (void)unlink(hostOutput.fileSystemRepresentation);
-    NSString *application = [resolved[@"application_path"]
-        isKindOfClass:NSString.class] ? resolved[@"application_path"] : nil;
-    if (![resolved[@"document_path"] isEqual:path] ||
-        !application.isAbsolutePath) {
+    if (!application) {
         if (message) *message = @"macOS 没有找到此文件的打开方式；导入副本仍保留在 MacWS Imports 中";
         return nil;
     }
@@ -4486,7 +4589,7 @@ static pid_t DocumentApplicationOwner(NSString *rootPath) {
     if ([rootPath isEqualToString:@(kSteamOuterExecutable)] ||
         [rootPath isEqualToString:@(kSteamLiveExecutable)])
         return FindRunningSteamExecutable();
-    return TrackedApplicationOwner(rootPath);
+    return [gApplicationSessions selectedOwnerOfExecutable:rootPath];
 }
 
 static BOOL LaunchDocumentApplication(const char *application, NSString **executable,

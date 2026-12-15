@@ -15,6 +15,7 @@ from xml.parsers.expat import ExpatError
 
 from . import bundle
 from .components import directory as _directory, executable_header, inspect_components
+from .diagnostics import ProbeBudget
 
 
 _ROOTS = {"/Applications", "/Users/mobile/Applications", "/Users/root/Applications",
@@ -79,25 +80,29 @@ def guest_version(root):
         return None
 
 
-def _scan_bundle(app, guest, *, child_name=None):
+def _bundle_image(contents, guest, app, *, child_name=None, loader=None, budget=None):
+    info = _plist(contents, "Info.plist")
+    # Some helper bundles omit the key and use the exact bundle stem.
+    # This fallback is advisory only. Main app resolution stays strict.
+    executable = info.get("CFBundleExecutable", child_name)
+    if not isinstance(executable, str) or len(bundle.parts_of(executable)) != 1:
+        raise ValueError("invalid executable")
+    with _directory(contents, "MacOS") as folder:
+        with _file(folder, executable, 4 << 30) as (stream, st):
+            return _scan_image(stream, st, guest, info, app, loader=loader, budget=budget), st
+
+
+def _scan_bundle(app, guest, *, check_imports):
     with _directory(app, "Contents") as contents:
-        info = _plist(contents, "Info.plist")
-        # Some helper bundles omit the key and use the exact bundle stem.
-        # This fallback is advisory only. Main app resolution stays strict.
-        executable = info.get("CFBundleExecutable", child_name)
-        if not isinstance(executable, str) or len(bundle.parts_of(executable)) != 1:
-            raise ValueError("invalid executable")
-        with _directory(contents, "MacOS") as folder:
-            with _file(folder, executable, 4 << 30) as (stream, st):
-                result = _scan_image(stream, st, guest, info, None if child_name else app)
-        if child_name is None and "diagnostics" in result:
-            children = result["components"] = _components(contents, guest, st)
+        result, st = _bundle_image(contents, guest, app)
+        if "diagnostics" in result:
+            children = result["components"] = _components(contents, guest, st, app if check_imports else None)
             if result["preflight"] == "unknown" and (children["attention"] or children["truncated"]):
                 result["preflight"] = "attention"
         return result
 
 
-def _scan_image(stream, st, guest, info, app=None):
+def _scan_image(stream, st, guest, info, app, *, loader=None, budget=None):
     if stream.read(2) == b"#!":
         return dict(preflight="unsupported", reason="script-launcher")
     images = _imports(stream, st.st_size)
@@ -114,12 +119,6 @@ def _scan_image(stream, st, guest, info, app=None):
     linked = len(imports.loads)
     if platform == "macOS":
         required = max(required, deployment) if required else deployment
-    if app is None:
-        # A child may inherit search paths from the enclosing application.
-        # Do not call missing imports on the basis of its image in isolation.
-        if required and required > bundle.version(guest):
-            return dict(reason="requires-newer-macos")
-        return {} if st.st_mode & 0o111 else dict(reason="missing-execute-bit")
     if platform == "Mac Catalyst":
         # Catalyst deployment targets (e.g. 16.5 on Ventura 13.4) are not
         # macOS minima. Use only the macOS version declared by the bundle.
@@ -128,6 +127,20 @@ def _scan_image(stream, st, guest, info, app=None):
         imports.loads = {s: None for s in imports.loads
                          if not s.startswith(("/System/iOSSupport/System/Library/",
                                               "/System/iOSSupport/usr/lib/"))}
+    if loader is not None:
+        if required and required > bundle.version(guest):
+            return dict(reason="requires-newer-macos")
+        if not st.st_mode & 0o111:
+            return dict(reason="missing-execute-bit")
+        if app is None:
+            return {}
+        report = imports.report(app, component_loader=loader, budget=budget)
+        child = dict(linked=linked, truncated=report["truncated"])
+        for key in ("missing", "unresolved"):
+            if report[key]:
+                child.update(reason=key + "-dependency", dependency=report[key][0])
+                break
+        return child
     report = imports.report(app)
     report["linked"] = linked
     if platform == "Mac Catalyst" and report["runtime"] in ("Native", "Unknown"):
@@ -144,8 +157,10 @@ def _scan_image(stream, st, guest, info, app=None):
     return row
 
 
-def _components(contents, guest, main):
-    def check(parent, name, loose):
+def _components(contents, guest, main, app):
+    budget = ProbeBudget()
+
+    def check(parent, name, loader, loose):
         known_image = not loose
         try:
             if loose:
@@ -154,10 +169,12 @@ def _components(contents, guest, main):
                         return None
                     known_image = True
                     stream.seek(0)
-                    return _scan_image(stream, st, guest, {})
-            with _directory(parent, name) as child:
+                    return _scan_image(stream, st, guest, {}, app, loader=loader, budget=budget)
+            with _directory(parent, name, "Contents") as child:
                 stem = os.path.splitext(name)[0]
-                return _scan_bundle(child, guest, child_name=stem)
+                result, _ = _bundle_image(child, guest, app, child_name=stem,
+                                          loader=loader, budget=budget)
+                return result
         except InterruptedError:
             raise
         except FileNotFoundError:
@@ -174,7 +191,8 @@ def inspect_row(root, guest, path, *, matrix=False):
         return dict(acceptance="untested", preflight="unavailable", reason="invalid-path")
     try:
         with _directory(root, *path[1:].split("/")) as app:
-            result = _scan_bundle(app, guest)
+            user_app = path.startswith(("/Users/mobile/Applications/", "/Applications/"))
+            result = _scan_bundle(app, guest, check_imports=user_app)
     except InterruptedError:
         raise
     except _ERRORS as error:
@@ -228,6 +246,10 @@ def _advice(row):
     if children["attention"]:
         sample = children["samples"][0]
         name = sample["name"]
+        if sample["reason"] in ("missing-dependency", "unresolved-dependency"):
+            return ("请核对辅助程序或扩展的依赖并测试相关功能。静态检查不能确认该组件是否会运行。",
+                    "Check the component dependencies and test affected features. "
+                    "The app might not use every component.")
         zh, en = {
             "missing-file": ("缺少清单或程序文件", "has a missing manifest or executable"),
             "no-arm64-image": ("未找到 arm64 架构", "has no arm64 executable"),

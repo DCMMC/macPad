@@ -10,6 +10,7 @@ import zipfile
 
 # Run with python3 -I -B. Only packaged modules are added to the search path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from macws_apps import maintenance
 from macws_apps.install import install
 from macws_apps.inspection import inspect_installed
 
@@ -24,23 +25,46 @@ def _terminate(signum, frame):
 
 def main():
     signal.signal(signal.SIGTERM, _terminate)
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--select")
     parser.add_argument("--inspect-installed", action="store_true",
                         help="read a guest app's metadata and imports without installing or launching")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--remove", metavar="RECEIPT", help="move a managed app to private backup")
+    actions.add_argument("--restore", metavar="RECEIPT", help="restore to the original empty location")
+    actions.add_argument("--list-removed", action="store_true", help="list reversible app backups")
+    actions.add_argument("--offer-update", action="store_true",
+                         help="install if absent, otherwise return a matching update proposal")
+    actions.add_argument("--update", metavar="TOKEN", help="apply a confirmed update proposal")
     # Keep raw guest path components intact until the inspector validates them.
-    parser.add_argument("source")
+    parser.add_argument("source", nargs="?")
     args = parser.parse_args()
     try:
         if os.geteuid() == 0:
             raise ValueError("请使用普通用户导入应用")
-        if args.inspect_installed:
-            if args.preview or args.select is not None:
+        if (args.list_removed or args.remove is not None or args.restore is not None):
+            if (args.select is not None or args.preview or args.inspect_installed
+                    or args.list_removed != (args.source is None)):
+                raise ValueError("应用管理参数不完整或冲突")
+            if args.list_removed:
+                result = {"backups": maintenance.removed(ROOT)}
+            else:
+                result = maintenance.move(ROOT, args.source, args.remove or args.restore,
+                                          restore=args.restore is not None)
+        elif not args.source:
+            raise ValueError("请选择应用")
+        elif args.inspect_installed:
+            if args.preview or args.select is not None or args.offer_update or args.update is not None:
                 raise ValueError("检查已安装应用时不能选择或导入安装包")
             result = inspect_installed(ROOT, args.source)
+            if "error" not in result:
+                receipt = maintenance.receipt_for(ROOT, args.source)
+                if receipt:
+                    result["receipt"] = receipt
         else:
-            result = install(Path(args.source), ROOT, preview=args.preview, selected=args.select)
+            result = install(Path(args.source), ROOT, preview=args.preview, selected=args.select,
+                             offer_update=args.offer_update, update=args.update)
     except (UnicodeError, plistlib.InvalidFileException, zipfile.BadZipFile,
             EOFError, KeyError, OverflowError, NotImplementedError) as exc:
         result = {"error": "文件不完整或格式不受支持，请重新下载。", "type": type(exc).__name__}

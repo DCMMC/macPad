@@ -361,7 +361,7 @@ Application-specific memory:
   custom-path sessions. Exclude nested helpers and managed jobs and recheck
   executable identity before signaling, including after a TERM grace period.
   Failure to confirm ownership must preserve the process.
-- The four phases cover capabilities. See `docs/macpad-compatibility.md`.
+- The earlier four phases cover capabilities. See `docs/macpad-compatibility.md`.
   On the M1, a 12-app read-only pass inspected 28 components. All results
   remained untested. Safari showed its shell while WebKit XPC lookups were
   denied. LaunchServices exposed 49 Settings records including the nested
@@ -383,6 +383,33 @@ Application-specific memory:
   resolved function and the bound framework import. On the original Weather
   capture a Swift task consumed 0.681 of 0.682 CPU seconds. A later populated
   weather view had a different workload. Do not use this as a power A/B.
+
+- Native user-session follow-up, 2026-12-15. Use
+  `macwshostd/Applications/MacWSUserEnvironment.h` for user-library launches,
+  document resolution and user catalog work. UID 501 alone missed
+  PersistentPreferencesReady on 20D67. With the session marker the read
+  returned 1. Keep the real UID and home, the private temporary directory
+  when available and the shared DesktopServices rules. Never apply the
+  marker to privileged profiles as a substitute for correct ownership.
+- Library launch holds the shared Applications directory lock across the
+  final manifest check and launch. Maintenance takes the exclusive lock.
+  Only the declared executable in a visible top-level application is a
+  user launch target. Never launch a backup, staging tree or helper by
+  path. Keep receipts private and backups reversible. Do not adopt older
+  copies or equate name and ID with publisher authenticity.
+- Keep executable, PID, effective UID and process birth together on reuse,
+  retirement and reaping. Coalesce catalog work per live instance. Register
+  only after the process and its window or document endpoint are verified.
+  Use a fresh reader for exact URL and platform checks. Two same-process
+  lookups stayed stale for two seconds on the M1. A successful registration
+  does not imply exec or XPC delivery. Preview from an imported snapshot
+  never acknowledges a document or changes a Quick Look failure.
+- The M1 imported HFS+, APFS and app-only PKG test payloads intact. Both
+  previously unadapted vendor samples (iTerm2 3.7.9 and Moonlight 6.1.0)
+  failed OS admission. The Mac XPC replay passed and the iPad copy was
+  denied before the first request. Safari still had two WebKit service
+  denials. See `docs/evidence/macpad-native-session-20261215.md` for the
+  seven-stage matrix, limits, artifact identities and outstanding tests.
 
 - The optional M2 CS2 runtime has separate game-side and native Host GPU
   failure modes. After `MTLCommandBufferErrorAccessRevoked` / raw

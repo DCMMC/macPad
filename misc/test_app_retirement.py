@@ -33,7 +33,7 @@ NSString *RootExecutablePathForPID(pid_t pid) {
 static int sendSignal(pid_t pid, int sig) {
     assert(pid == 42);
     if (!sig) {
-        if (scenario == 1 || (signals && scenario != 3 && scenario != 5) || signals == 2) {
+        if (scenario == 1 || (signals && scenario != 3 && scenario != 5 && scenario != 6) || signals == 2) {
             errno = ESRCH;
             return -1;
         }
@@ -44,11 +44,17 @@ static int sendSignal(pid_t pid, int sig) {
     signals++;
     return 0;
 }
+#import "Applications/MacWSProcessGeneration.h"
+static MacWSProcessGeneration observedOwner(pid_t pid) {
+    // The replacement has the same executable, UID and PID.
+    return (MacWSProcessGeneration){pid, 501, 100, scenario == 6 && signals ? 100 : 50};
+}
+#define MacWSReadProcessGeneration observedOwner
 #define kill sendSignal
 #import "Applications/MacWSApplicationRetirement.m"
 int main(void) { @autoreleasepool {
     for (int reason = 0; reason <= 1; reason++) {
-        for (scenario = 0; scenario <= 5; scenario++) {
+        for (scenario = 0; scenario <= 6; scenario++) {
             signals = 0;
             NSString *message = nil;
             MacWSJobMatches job = nil;
@@ -56,9 +62,9 @@ int main(void) { @autoreleasepool {
                 return pid == 42 && [actual isEqual:@"./relative"];
             };
             BOOL ok = MacWSRetireApplication(42, expected, reason, job, &message);
-            assert(ok == (scenario != 2 && scenario != 3));
+            assert(ok == (scenario != 2 && scenario != 3 && scenario != 6));
             assert(ok == !message);
-            assert(signals == ((int[]){1,0,0,1,1,2})[scenario]);
+            assert(signals == ((int[]){1,0,0,1,1,2,1})[scenario]);
         }
     }
     assert(!MacWSRetireApplication(getpid(), expected, 0, nil, NULL));

@@ -18,6 +18,8 @@ class StopUserApps(unittest.TestCase):
         stop = daemon.split("static BOOL StopGUI(NSString **message) {", 1)[1].split("\n}", 1)[0]
         self.assertLess(stop.index("stopStandaloneApplications:message"), stop.index("RunCommand("))
         self.assertIn("if (![gApplicationSessions stopStandaloneApplications:message]) return NO;", stop)
+        self.assertNotIn("kKillall", stop)
+        self.assertIn("carrier.matchesLiveProcess", stop)
 
     def test_identity_revalidation_and_failed_stop(self):
         program = r"""
@@ -81,19 +83,23 @@ int main(void) { @autoreleasepool {
     [sessions trackIdentifier:@"custom-path" executable:helper pid:untouched];
     [sessions trackIdentifier:@"managed-job" executable:other pid:swapped];
     assert(![sessions liveOwnerOfExecutable:app]);
+    assert([sessions liveOwnerOfExecutable:other] == swapped);
+    assert([[sessions sessionForPID:swapped].identifier isEqual:@"managed-job"]);
     NSString *message = nil;
     for (int i = 0; i < 2; i++) {
         changed = NO;
         owner = startChild(i);
-        [sessions trackIdentifier:@"TextEdit" executable:editor pid:owner];
         [sessions trackIdentifier:@"custom-path" executable:editor pid:owner];
-        assert(sessions.count == 4 && [sessions liveOwnerOfExecutable:editor] == owner);
+        MacWSApplicationSession *first = [sessions sessionForPID:owner];
+        [sessions trackIdentifier:@"custom-path" executable:editor pid:owner];
+        assert([sessions sessionForPID:owner] == first);
+        assert(sessions.count == 3 && [sessions liveOwnerOfExecutable:editor] == owner);
         if (!i) {
             assert([sessions stopStandaloneApplications:&message] && changed && !message);
             assert(![sessions liveOwnerOfExecutable:editor]);
         } else {
             assert(![sessions stopStandaloneApplications:&message] && !changed);
-            assert([message containsString:@"TextEdit"] && sessions.count == 4);
+            assert([message containsString:@"TextEdit"] && sessions.count == 3);
             cleanup(owner);
         }
         assert([[sessions removePID:owner] isEqualToString:@"custom-path"]);
@@ -113,3 +119,88 @@ int main(void) { @autoreleasepool {
                             APPS / "MacWSApplicationSessions.m", "-o", path],
                            input=program, text=True, check=True)
             subprocess.run([path], timeout=8, check=True)
+
+    def test_reused_pid_independent_instances_and_managed_owners(self):
+        program = r"""
+#define proc_pidinfo processInfo
+#import "MacWSApplicationSessions.h"
+#import "../MacWSHostLog.h"
+#include <assert.h>
+#include <signal.h>
+#include <unistd.h>
+static NSString *app = @"/Users/mobile/Applications/Editor.app/Contents/MacOS/Editor";
+static NSString *helper = @"/Users/mobile/Applications/Editor.app/Contents/Helpers/A.app/Contents/MacOS/A";
+static int signals[9], births[9], uids[9];
+static BOOL zombie[9], stale[9];
+int processInfo(int pid, int flavor, uint64_t arg, void *buffer, int size) {
+    assert(pid >= 10 && pid <= 18 && flavor == 3 && arg == 0);
+    assert(size == sizeof(MacWSProcBSDInfo));
+    int i = pid - 10;
+    if (i == 8) return size - 4;
+    *(MacWSProcBSDInfo *)buffer = (MacWSProcBSDInfo) {
+        .pbi_pid = pid, .pbi_uid = uids[i], .pbi_status = zombie[i] ? SZOMB : 2,
+        .pbi_start_tvsec = 10, .pbi_start_tvusec = births[i],
+    };
+    return size;
+}
+void HostLog(NSString *format, ...) { (void)format; }
+NSString *RootExecutablePathForPID(pid_t pid) {
+    return pid == 14 || stale[pid-10] ? helper : app;
+}
+static int signalOwner(pid_t pid, int sig) {
+    if (!sig) return 0;
+    assert(sig == SIGTERM && (pid == 10 || pid == 11));
+    signals[pid-10]++;
+    births[pid-10]++; // same PID, UID and executable, immediately after TERM
+    return 0;
+}
+#define kill signalOwner
+#import "MacWSApplicationSessions.m"
+int main(void) { @autoreleasepool {
+    MacWSApplicationSessions *sessions = [MacWSApplicationSessions new];
+    for (int i = 0; i < 9; i++) uids[i] = 501;
+    [sessions trackIdentifier:@"custom-path" executable:app pid:10];
+    [sessions trackIdentifier:@"custom-path" executable:app pid:11];
+    assert(sessions.count == 2 && [sessions selectedOwnerOfExecutable:app] == 11);
+    MacWSApplicationSession *prior = [sessions sessionForPID:11];
+    births[1]++;
+    assert(!prior.matchesLiveProcess);
+    assert(![sessions selectedOwnerOfExecutable:app]); // document may not change owners
+    assert([sessions liveOwnerOfExecutable:app] == 10); // subsequent open may reuse the sibling
+    [sessions trackIdentifier:@"custom-path" executable:app pid:11];
+    assert(prior != [sessions sessionForPID:11]);
+    assert([sessions liveOwnerOfExecutable:app] == 11 && sessions.count == 2);
+    [sessions trackIdentifier:@"custom-path" executable:app pid:10];
+    assert([sessions selectedOwnerOfExecutable:app] == 10);
+    assert([[sessions removePID:10] isEqual:@"custom-path"]);
+    assert([sessions selectedOwnerOfExecutable:app] == 11 && sessions.count == 1);
+    [sessions trackIdentifier:@"custom-path" executable:app pid:10];
+    [sessions trackIdentifier:@"managed-job" executable:app pid:12];
+    [sessions trackIdentifier:@"custom-path" executable:app pid:12];
+    assert([[sessions sessionForPID:12].identifier isEqual:@"managed-job"]);
+    [sessions trackIdentifier:@"custom-path" executable:app pid:13];
+    births[3]++;
+    [sessions trackIdentifier:@"custom-path" executable:helper pid:14];
+    [sessions trackIdentifier:@"custom-path" executable:app pid:15];
+    uids[5] = 0;
+    assert(![sessions selectedOwnerOfExecutable:app]);
+    [sessions trackIdentifier:@"custom-path" executable:app pid:15];
+    assert(![sessions selectedOwnerOfExecutable:app]);
+    [sessions trackIdentifier:@"custom-path" executable:app pid:16];
+    stale[6] = YES;
+    zombie[7] = YES;
+    [sessions trackIdentifier:@"custom-path" executable:app pid:17];
+    [sessions trackIdentifier:@"custom-path" executable:app pid:18];
+    assert(sessions.count == 7);
+    assert([sessions stopStandaloneApplications:NULL]);
+    assert(signals[0] == 1 && signals[1] == 1);
+    assert([sessions liveOwnerOfExecutable:app] == 12);
+    puts("multi-instance siblings=2 reaped=independent stale=refused managed=preserved");
+} }
+"""
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "sessions"
+            subprocess.run(["clang", "-fobjc-arc", "-framework", "Foundation", "-I",
+                            APPS, "-Wall", "-Wextra", "-Werror", "-x", "objective-c",
+                            "-", "-o", path], input=program, text=True, check=True)
+            subprocess.run([path], timeout=5, check=True)

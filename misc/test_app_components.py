@@ -3,20 +3,31 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "layout/usr/macOS/bin"))
-from macws_apps import components, inspection
+from macws_apps import components, diagnostics, inspection
 sys.path.pop(0)
 
 
-def image(*, cpu=0x0100000c, target=1, minimum=0x0c0000):
-    header = struct.pack("<8I", 0xfeedfacf, cpu, 0, 2, 1, 24, 0, 0)
-    return header + struct.pack("<6I", 0x32, 24, target, minimum, 0, 0)
+def load(name, tag=0xC):
+    data = name.encode() + b"\0"
+    offset = 12 if tag == 0x8000001C else 24
+    size = (offset + len(data) + 7) & ~7
+    return (struct.pack("<III", tag, size, offset) + bytes(offset - 12) +
+            data + bytes(size - offset - len(data)))
+
+
+def image(*loads, cpu=0x0100000c, target=1, minimum=0x0c0000):
+    commands = struct.pack("<6I", 0x32, 24, target, minimum, 0, 0) + b"".join(loads)
+    header = struct.pack("<8I", 0xfeedfacf, cpu, 0, 2, 1 + len(loads), len(commands), 0, 0)
+    return header + commands
 
 
 class AppComponents(unittest.TestCase):
@@ -163,3 +174,103 @@ class AppComponents(unittest.TestCase):
         with patch.object(components.os, "scandir", side_effect=InterruptedError):
             with self.assertRaises(InterruptedError):
                 self.inspect()
+
+    def test_child_imports_use_exact_image_folder_and_outer_boundary(self):
+        service = self.bundle(self.contents / "XPCServices/Login.xpc", image(
+            load("@loader_path/Local.dylib", 0x8000001F),
+            load("@executable_path/../../../..//Frameworks/Common"),
+            load("@loader_path/Optional.dylib", 0x80000018),
+            load("/usr/lib/libSystem.B.dylib")))
+        (self.contents / "Frameworks").mkdir()
+        (self.contents / "Frameworks/Common").touch()
+        (self.main.parent / "Local.dylib").touch()  # Decoy at the app level.
+        panel = self.bundle(self.contents / "PlugIns/Panel.appex", image(
+            load("@executable_path/Local.dylib"), load("@loader_path/Absent.dylib", 0x80000023)))
+        panel.with_name("Local.dylib").touch()
+        helper = self.bundle(self.contents / "Frameworks/Lib.framework/Versions/A/Helpers/Agent.app",
+                             image(load("@loader_path/Agent.dylib")))
+        helper.with_name("Agent.dylib").touch()
+        row = self.inspect()
+        self.assertEqual(row["diagnostics"]["status"], "unknown")
+        self.assertEqual(row["preflight"], "attention")
+        checks = row["components"]
+        self.assertEqual(checks["imports"], {"checked": 3, "linked": 6})
+        self.assertEqual({(s["name"], s["reason"], s["dependency"]) for s in checks["samples"]},
+                         {("Login.xpc", "missing-dependency", "Local.dylib"),
+                          ("Panel.appex", "missing-dependency", "Absent.dylib")})
+        service.with_name("Local.dylib").touch()
+        panel.with_name("Absent.dylib").touch()
+        self.assertEqual(self.inspect()["preflight"], "unknown")
+
+    def test_inherited_rpath_and_escaping_link_are_unknown_never_missing(self):
+        panel = self.bundle(self.contents / "PlugIns/Panel.appex", image(
+            load("@rpath/Kit"), load("@loader_path/../Frameworks", 0x8000001C)))
+        folder = panel.parents[1] / "Frameworks"
+        folder.mkdir()
+        helper = self.contents / "Helpers/tool"
+        helper.parent.mkdir()
+        helper.write_bytes(image(load("@loader_path/External")))
+        helper.chmod(0o755)
+        helper.with_name("External").symlink_to("../../../external")
+        (self.root / "Applications/external").touch()
+        row = self.inspect()
+        self.assertEqual({(s["reason"], s["dependency"]) for s in row["components"]["samples"]},
+                         {("unresolved-dependency", "Kit"), ("unresolved-dependency", "External")})
+        (folder / "Kit").touch()
+        self.assertEqual(self.inspect()["components"]["attention"], 1)
+        helper.with_name("External").unlink()
+        helper.with_name("External").touch()
+        self.assertEqual(self.inspect()["preflight"], "unknown")
+
+    def test_component_dependency_budget_shared_and_system_apps_unchanged(self):
+        for i in range(4):
+            self.bundle(self.contents / f"Helpers/Worker{i}.app", image(
+                load("@loader_path/A"), load("@loader_path/B")))
+        self.bundle(self.contents / "XPCServices/S.xpc", image(
+            load("/System/iOSSupport/usr/lib/Swift"), target=6, minimum=0x100500))
+        with patch.object(diagnostics, "_MAX_PROBES", 3), \
+                patch.object(diagnostics, "_local_file", wraps=diagnostics._local_file) as check:
+            row = self.inspect()
+            self.assertEqual(check.call_count, 3)
+        self.assertTrue(row["components"]["truncated"])
+        self.assertEqual(row["components"]["imports"]["checked"], 5)
+        self.assertEqual(row["components"]["attention"], 4)
+        self.assertNotIn("Swift", json.dumps(row))
+        self.path = "/System/Applications/Mystery.app"
+        target = self.root / self.path[1:]
+        target.parent.mkdir()
+        self.contents.parent.rename(target)
+        with patch.object(diagnostics, "_local_file", side_effect=AssertionError("system probe")):
+            result = self.inspect()
+        self.assertNotIn("imports", result["components"])
+        self.assertEqual(result["preflight"], "unknown")
+
+    def test_repeated_versions_never_hide_concrete_missing_file(self):
+        versions = self.contents / "Frameworks/Lib.framework/Versions"
+        for name in ("A", "B", "C", "D"):
+            self.bundle(versions / name / "Helpers/Agent.app", image(load("@rpath/Kit")))
+        self.bundle(self.contents / "Library/LoginItems/Login.app", image(load("@loader_path/File")))
+        report = self.inspect()["components"]
+        self.assertEqual(report["attention"], 5)
+        self.assertEqual([row["name"] for row in report["samples"]], ["Login.app", "Agent.app"])
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("clang"), "Apple tools required")
+    def test_real_arm64_service_imports_without_dependent_dylib_traversal(self):
+        self.path = "/Users/mobile/Applications/Mystery.app"
+        target = self.root / self.path[1:]
+        target.parent.mkdir(parents=True)
+        self.contents.parent.rename(target)
+        helper = self.bundle(target / "Contents/XPCServices/Read.xpc")
+        dylib = self.root / "libFixture.dylib"
+        cc = ["clang", "-arch", "arm64", "-mmacosx-version-min=12", "-x", "c", "-"]
+        subprocess.run(cc + ["-dynamiclib", "-install_name", "@loader_path/libFixture.dylib",
+                             "-o", dylib], input=b"int value(void){return 1;}", check=True)
+        subprocess.run(cc + ["-x", "none", dylib, "-o", helper],
+                       input=b"int value(void); int main(void){return value();}", check=True)
+        before = helper.read_bytes()
+        row = self.inspect()
+        self.assertEqual(row["components"]["samples"], [
+            dict(kind="xpc", name="Read.xpc", reason="missing-dependency", dependency=dylib.name)])
+        dylib.rename(helper.with_name(dylib.name))
+        self.assertEqual(self.inspect()["preflight"], "unknown")
+        self.assertEqual(helper.read_bytes(), before)

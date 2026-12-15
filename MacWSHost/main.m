@@ -35,7 +35,7 @@
 #import "ControlCenter/MacWSControlCenter.h"
 #import "ControlCenter/MacWSControlStyle.h"
 #import "MacWSInteropClient.h"
-#import "MacWSImportPath.h"
+#import "MacWSImportPreview.h"
 #import "MacWSMenuClient.h"
 #import "MacWSPerformanceMonitor.h"
 #import "MacWSPerformanceGestureScenario.h"
@@ -308,6 +308,112 @@ static NSDictionary *MacWSPublishInitialSceneSizeRequest(
         @"initial_scene_minimum_height": @(minimum.height),
     };
 }
+
+// Preview never sends a document event. The user can still choose a handler
+// from here, even when the imported copy is too large or can't be decoded.
+@interface MacWSImportPreviewController : UIViewController <UIScrollViewDelegate>
+@property(nonatomic, copy) NSString *document;
+@property(nonatomic, copy) dispatch_block_t chooseApp;
+@property(nonatomic, weak) UIImageView *page;
+@end
+
+@implementation MacWSImportPreviewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = self.document.lastPathComponent;
+    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(done)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithTitle:MacWSLocalized(@"打开方式…", @"Open With…")
+        style:UIBarButtonItemStylePlain target:self action:@selector(openWith)];
+    UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc]
+        initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
+    spinner.center = self.view.center;
+    spinner.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
+        UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [self.view addSubview:spinner];
+    [spinner startAnimating];
+
+    // Bound concurrent decodes even if several Scenes open sheets at once.
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("com.macwsguide.import-preview", DISPATCH_QUEUE_SERIAL);
+    });
+    __weak typeof(self) weakSelf = self;
+    NSString *guest = self.document;
+    MacWSPreviewKind kind = MacWSPreviewKindForPath(guest);
+    dispatch_async(queue, ^{ @autoreleasepool {
+        if (!weakSelf) return;
+        BOOL tooLarge;
+        NSData *data = MacWSPreviewSnapshot(MacWSRootFSHostPrefix, guest, &tooLarge);
+        NSString *text = data && kind == MacWSPreviewText ? MacWSPreviewPlainText(data) : nil;
+        CGImageRef pixels = MacWSCreateImportPreview(data, kind);
+        UIImage *image = pixels ? [UIImage imageWithCGImage:pixels] : nil;
+        if (pixels) CGImageRelease(pixels);
+        BOOL loaded = data != nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) owner = weakSelf;
+            if (!owner) return;
+            [spinner removeFromSuperview];
+            if (image) {
+                if (kind == MacWSPreviewPDF)
+                    owner.navigationItem.prompt = MacWSLocalized(@"第 1 页", @"First page");
+                [owner displayImage:image];
+                return;
+            }
+            UITextView *body = [[UITextView alloc] initWithFrame:owner.view.bounds];
+            body.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            body.editable = NO;
+            body.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+            body.adjustsFontForContentSizeCategory = YES;
+            body.textContainerInset = UIEdgeInsetsMake(16, 16, 16, 16);
+            if (tooLarge)
+                body.text = kind == MacWSPreviewText
+                    ? MacWSLocalized(@"仅可预览 256 KiB 以内的文本。", @"Text preview is limited to 256 KiB.")
+                    : MacWSLocalized(@"仅可预览 16 MiB 以内的文件。", @"Preview is limited to 16 MiB.");
+            else if (!loaded)
+                body.text = MacWSLocalized(@"无法安全读取导入副本。", @"Could not safely read the imported copy.");
+            else
+                body.text = text ?: MacWSLocalized(@"无法预览此内容。请使用其他应用打开。",
+                    @"This content cannot be previewed. Try Open With.");
+            [owner.view addSubview:body];
+        });
+    }});
+}
+
+- (void)displayImage:(UIImage *)image {
+    UIScrollView *scroll = [UIScrollView new];
+    scroll.delegate = self;
+    scroll.maximumZoomScale = 4;
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:scroll];
+    UIImageView *content = [[UIImageView alloc] initWithImage:image];
+    content.contentMode = UIViewContentModeScaleAspectFit;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:content];
+    self.page = content;
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+        [content.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
+        [content.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
+        [content.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
+        [content.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+        [content.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
+        [content.heightAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.heightAnchor]
+    ]];
+}
+
+- (UIView *)viewForZoomingInScrollView:(UIScrollView *)scroll { return self.page; }
+- (void)done { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)openWith { [self dismissViewControllerAnimated:YES completion:self.chooseApp]; }
+@end
 
 @interface MacWSViewController : UIViewController
     <MacWSMetalViewStatusDelegate, MacWSInteropClientDelegate,
@@ -3469,6 +3575,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         presented = ((UINavigationController *)presented).topViewController;
     return _controlCenter.appSearchField.isFirstResponder ||
         [presented isKindOfClass:UIAlertController.class] ||
+        [presented isKindOfClass:MacWSImportPreviewController.class] ||
         [presented isKindOfClass:MacWSAppCatalogPicker.class] ||
         [presented isKindOfClass:MacWSAppInstaller.class] ||
         [presented isKindOfClass:UIDocumentPickerViewController.class];
@@ -4109,48 +4216,13 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
 }
 
 - (UIImage *)crossAppDragPDFThumbnailAtURL:(NSURL *)url {
-    CGPDFDocumentRef document = CGPDFDocumentCreateWithURL(
-        (__bridge CFURLRef)url);
+    CGPDFDocumentRef document = CGPDFDocumentCreateWithURL((__bridge CFURLRef)url);
     if (!document) return nil;
-    CGPDFPageRef page = CGPDFDocumentGetPage(document, 1);
-    if (!page) {
-        CGPDFDocumentRelease(document);
-        return nil;
-    }
-    CGRect box = CGPDFPageGetBoxRect(page, kCGPDFCropBox);
-    if (CGRectIsEmpty(box)) box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
-    if (CGRectIsEmpty(box)) {
-        CGPDFDocumentRelease(document);
-        return nil;
-    }
-
-    CGSize canvasSize = CGSizeMake(180, 180);
-    UIGraphicsImageRendererFormat *format =
-        [UIGraphicsImageRendererFormat preferredFormat];
-    format.scale = 1.0;
-    format.opaque = YES;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc]
-        initWithSize:canvasSize format:format];
-    UIImage *thumbnail = [renderer imageWithActions:
-        ^(UIGraphicsImageRendererContext *rendererContext) {
-        [UIColor.whiteColor setFill];
-        UIRectFill((CGRect){CGPointZero, canvasSize});
-        CGFloat scale = MIN(canvasSize.width / CGRectGetWidth(box),
-                            canvasSize.height / CGRectGetHeight(box));
-        CGFloat width = CGRectGetWidth(box) * scale;
-        CGFloat height = CGRectGetHeight(box) * scale;
-        CGContextRef context = rendererContext.CGContext;
-        CGContextSaveGState(context);
-        CGContextTranslateCTM(context,
-            (canvasSize.width - width) * 0.5,
-            (canvasSize.height - height) * 0.5 + height);
-        CGContextScaleCTM(context, scale, -scale);
-        CGContextTranslateCTM(context, -CGRectGetMinX(box),
-                              -CGRectGetMinY(box));
-        CGContextDrawPDFPage(context, page);
-        CGContextRestoreGState(context);
-    }];
+    CGImageRef image = MacWSCreatePDFPreview(document, 180);
     CGPDFDocumentRelease(document);
+    if (!image) return nil;
+    UIImage *thumbnail = [UIImage imageWithCGImage:image];
+    CGImageRelease(image);
     return thumbnail;
 }
 
@@ -4182,16 +4254,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     CGImageSourceRef source = CGImageSourceCreateWithURL(
         (__bridge CFURLRef)url, NULL);
     if (!source) return nil;
-    NSDictionary *options = @{
-        (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways:
-            @YES,
-        (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform:
-            @YES,
-        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @180,
-        (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES
-    };
-    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(
-        source, 0, (__bridge CFDictionaryRef)options);
+    CGImageRef image = MacWSCreateImageThumbnail(source, 180);
     CFRelease(source);
     if (!image) return nil;
     UIImage *thumbnail = [UIImage imageWithCGImage:image];
@@ -5476,21 +5539,40 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"取消", @"Cancel")
         style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"选择其他应用…", @"Open With…")
-        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-            typeof(self) owner = weakSelf;
-            if (!owner) return;
-            [owner->_metalView releaseHardwareKeyboardState];
-            [MacWSAppCatalogPicker presentFrom:owner query:@"" english:MacWSControlCenterUsesEnglish()
-                document:document.lastPathComponent open:^(NSString *guestPath) {
-                    [weakSelf ensureWorkspaceForOpen:^(BOOL ready) {
-                        if (!ready) return;
-                        [weakSelf runOperation:@MACWS_CONTROL_OP_OPEN_DOCUMENTS
-                            arguments:@{@MACWS_CONTROL_KEY_APP_PATH: guestPath,
-                                        @MACWS_CONTROL_KEY_DOCUMENT_PATHS: @[document]}];
-                    }];
+    dispatch_block_t chooseApp = ^{
+        typeof(self) owner = weakSelf;
+        if (!owner.viewIfLoaded.window ||
+            owner.view.window.windowScene.activationState != UISceneActivationStateForegroundActive)
+            return;
+        [owner->_metalView releaseHardwareKeyboardState];
+        [MacWSAppCatalogPicker presentFrom:owner query:@"" english:MacWSControlCenterUsesEnglish()
+            document:document.lastPathComponent open:^(NSString *guestPath) {
+                [weakSelf ensureWorkspaceForOpen:^(BOOL ready) {
+                    if (!ready) return;
+                    [weakSelf runOperation:@MACWS_CONTROL_OP_OPEN_DOCUMENTS
+                        arguments:@{@MACWS_CONTROL_KEY_APP_PATH: guestPath,
+                                    @MACWS_CONTROL_KEY_DOCUMENT_PATHS: @[document]}];
                 }];
-        }]];
+            }];
+    };
+    [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"选择其他应用…", @"Open With…")
+        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) { chooseApp(); }]];
+    if (MacWSPreviewKindForPath(document) != MacWSPreviewNone) {
+        [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"预览", @"Preview")
+            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                typeof(self) owner = weakSelf;
+                if (!owner.viewIfLoaded.window ||
+                    owner.view.window.windowScene.activationState != UISceneActivationStateForegroundActive)
+                    return;
+                [owner->_metalView releaseHardwareKeyboardState];
+                MacWSImportPreviewController *preview = [MacWSImportPreviewController new];
+                preview.document = document;
+                preview.chooseApp = chooseApp;
+                UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:preview];
+                nav.modalPresentationStyle = UIModalPresentationPageSheet;
+                [owner presentViewController:nav animated:YES completion:nil];
+            }]];
+    }
     [self presentViewController:alert animated:YES completion:nil];
 }
 

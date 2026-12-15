@@ -2,16 +2,26 @@
 #import <Foundation/Foundation.h>
 #import "macws_app_bundle.h"
 
-// Discover one extension point from explicit system and containing-app roots.
+// A nil point selects both ExtensionKit and NSExtension declarations in
+// one containing app. A named point keeps the exact ExtensionKit contract.
 // Do not load plug-ins, recurse into helpers, or silently collapse two copies
 // of an identifier. The caller owns registration and checks the exact URL
 // returned by LaunchServices. Return nil on an incomplete enumeration.
 static inline NSString *MacWSExtensionIdentifier(NSDictionary *info, NSString *point) {
     NSDictionary *attributes = info[@"EXAppExtensionAttributes"];
-    if (![attributes isKindOfClass:NSDictionary.class] ||
-        ![point isEqual:attributes[@"EXExtensionPointIdentifier"]]) return nil;
+    id ex = [attributes isKindOfClass:NSDictionary.class]
+        ? attributes[@"EXExtensionPointIdentifier"] : nil;
+    if (point && ![point isEqual:ex]) return nil;
+    if (!point) {
+        NSDictionary *legacy = info[@"NSExtension"];
+        id ns = [legacy isKindOfClass:NSDictionary.class]
+            ? legacy[@"NSExtensionPointIdentifier"] : nil;
+        if ((ex && ns && ![ex isEqual:ns]) ||
+            ![(ex ?: ns) isKindOfClass:NSString.class] || ![ex ?: ns length]) return @"";
+    }
     NSString *identifier = info[@"CFBundleIdentifier"];
-    return [identifier isKindOfClass:NSString.class] ? identifier : @"";
+    return [identifier isKindOfClass:NSString.class] && identifier.length <= 255 &&
+        [identifier rangeOfString:@"\0"].location == NSNotFound ? identifier : @"";
 }
 
 static inline NSArray<NSDictionary *> *MacWSExtensionCandidates(
@@ -28,6 +38,11 @@ static inline NSArray<NSDictionary *> *MacWSExtensionCandidates(
             if (error) *error = failure;
             return nil;
         }
+        if (!point && contents.count > 256) {
+            if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain
+                code:NSFileReadTooLargeError userInfo:@{NSURLErrorKey:root}];
+            return nil;
+        }
         contents = [contents sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
             return [a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
         }];
@@ -40,7 +55,8 @@ static inline NSArray<NSDictionary *> *MacWSExtensionCandidates(
             if (fd >= 0) close(fd);
             NSString *identifier = MacWSExtensionIdentifier(info, point);
             if (info && !identifier) continue; // A different extension point.
-            if (!identifier.length || [seen containsObject:identifier]) {
+            if (!identifier.length || [seen containsObject:identifier] ||
+                (!point && rows.count >= 32)) {
                 if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain
                     code:NSFileReadCorruptFileError userInfo:@{NSURLErrorKey:url}];
                 return nil;

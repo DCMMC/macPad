@@ -30,13 +30,17 @@ print(json.dumps({'args':sys.argv[1:]}))
 int main(void) { @autoreleasepool {
     NSString *path = @"/Applications/Two Words.app";
     NSURL *source = [NSURL fileURLWithPath:@"/input/Archive.zip"];
-    assert(!RunHelper(source, nil, path));
-    assert(!RunHelper(nil, nil, @"relative.app"));
-    NSDictionary *check = RunHelper(nil, nil, path);
+    assert(!RunHelper(@[@"arg", @"arg", @"arg", @"arg", @"arg", @"arg", @"arg"], 1));
+    assert(!RunHelper(@[@"a\0b"], 1));
     NSArray *expected = @[@"--inspect-installed", @"--", path];
-    assert([check[@"args"] isEqual:expected]);
-    expected = @[@"--select", @"Two Words.app", @"--", @"/input/Archive.zip"];
-    assert([MacWSRunInstaller(source, @"Two Words.app")[@"args"] isEqual:expected]);
+    assert([RunHelper(expected, 8)[@"args"] isEqual:expected]);
+    expected = @[@"--offer-update", @"--select", @"Two Words.app", @"--", @"/input/Archive.zip"];
+    assert([MacWSRunInstaller(source, @"Two Words.app", nil)[@"args"] isEqual:expected]);
+    expected = @[@"--update", @"token", @"--select", @"Two Words.app", @"--", @"/input/Archive.zip"];
+    assert([MacWSRunInstaller(source, @"Two Words.app", @"token")[@"args"] isEqual:expected]);
+    expected = @[@"--remove", @"token", @"--", path];
+    assert([RunHelper(expected, 8)[@"args"] isEqual:expected]);
+    assert(!MacWSRunInstaller([NSURL URLWithString:@"https://example.com/app"], nil, nil));
     NSMutableDictionary *row = [@{
         @"scope":@"static-only", @"path":path, @"version":@"1.2",
         @"guest":@"13.4", @"minimum":NSNull.null, @"preflight":@"unknown",
@@ -56,6 +60,17 @@ int main(void) { @autoreleasepool {
     row[@"components"] = @{@"count":@3, @"attention":@1, @"truncated":@YES};
     assert([InspectionSummary(row, path, NO, NO) containsString:@"3 个组件，1 个需确认"]);
     assert([InspectionSummary(row, path, YES, NO) containsString:@"Partial component scan"]);
+    row[@"components"] = @{@"count":@3, @"attention":@2, @"samples":@[
+        @{@"name":@"Read.xpc", @"reason":@"missing-dependency", @"dependency":@"libRead.dylib"},
+        @{@"name":@"Preview.appex", @"reason":@"unresolved-dependency", @"dependency":@"kit"},
+        NSNull.null
+    ]};
+    NSString *en = InspectionSummary(row, path, YES, NO);
+    NSString *zh = InspectionSummary(row, path, NO, NO);
+    assert([en containsString:@"Read.xpc · Missing in bundle libRead.dylib"]);
+    assert([en containsString:@"Preview.appex · Path unverified kit"]);
+    assert([zh containsString:@"Read.xpc · 包内缺少依赖 libRead.dylib"]);
+    assert([zh containsString:@"Preview.appex · 依赖路径待确认 kit"]);
     row[@"components"] = @{@"count":NSNull.null, @"attention":@5};
     assert(![InspectionSummary(row, path, YES, NO) containsString:@"Components checked"]);
     return 0;
@@ -115,7 +130,7 @@ int main(void) { @autoreleasepool {
         self.assertIn('if (request != self->_pendingApplicationRequest) return;', host)
         self.assertIn('if (revision == self->_statusRevision)', host)
         self.assertIn('MacWSInspectApp(path, YES', host)
-        self.assertIn('MacWSInspectApp(path, NO', (LAUNCH / "MacWSAppCatalogPicker.m").read_text())
+        self.assertIn('MacWSInspectLibraryApp(path,', (LAUNCH / "MacWSAppCatalogPicker.m").read_text())
         self.assertIn('MACWS_CONTROL_KEY_APP_PATH', (HOST / "MacWSControlClient.m").read_text())
         self.assertIn('components,diagnostics,inspection', (ROOT / "misc/device_pipeline.sh").read_text())
 

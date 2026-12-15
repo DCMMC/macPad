@@ -126,7 +126,7 @@ def inspect(app: Path, guest_version: str):
     identifier = info.get("CFBundleIdentifier", "")
     if not isinstance(identifier, str) or len(identifier) > 255:
         raise ValueError("应用标识符无效")
-    return dict(name=app.name, identifier=identifier, minimum=needed,
+    return dict(name=app.name, executable=name, identifier=identifier, minimum=needed,
                 diagnostics=imports.report(app),
                 architecture="arm64e" if arch == 2 else "arm64",
                 version=str(info.get("CFBundleShortVersionString", ""))[:80])

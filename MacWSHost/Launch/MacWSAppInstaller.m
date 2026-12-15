@@ -136,11 +136,11 @@ static NSString *Text(NSString *zh, NSString *en) {
     } else if (!_source) {
         [self chooseFile];
     } else {
-        [self installSelection:nil];
+        [self installSelection:nil update:nil];
     }
 }
 
-- (void)installSelection:(NSString *)selection {
+- (void)installSelection:(NSString *)selection update:(NSString *)token {
     if (!_action.enabled) return;
     self.navigationController.modalInPresentation = YES;
     self.navigationItem.leftBarButtonItem.enabled = NO;
@@ -154,15 +154,15 @@ static NSString *Text(NSString *zh, NSString *en) {
         NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
         NSError *error = nil;
         [coordinator coordinateReadingItemAtURL:source options:0 error:&error byAccessor:^(NSURL *url) {
-            result = MacWSRunInstaller(url, selection);
+            result = MacWSRunInstaller(url, selection, token);
         }];
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self showResult:result error:error];
+            [self showResult:result error:error selection:selection];
         });
     });
 }
 
-- (void)showResult:(NSDictionary *)result error:(NSError *)error {
+- (void)showResult:(NSDictionary *)result error:(NSError *)error selection:(NSString *)selection {
     [_progress stopAnimating];
     self.navigationController.modalInPresentation = NO;
     self.navigationItem.leftBarButtonItem.enabled = YES;
@@ -175,7 +175,7 @@ static NSString *Text(NSString *zh, NSString *en) {
         for (NSString *choice in choices) {
             if (![choice isKindOfClass:NSString.class]) continue;
             [list addAction:[UIAlertAction actionWithTitle:choice style:UIAlertActionStyleDefault
-                handler:^(__unused UIAlertAction *action) { [self installSelection:choice]; }]];
+                handler:^(__unused UIAlertAction *action) { [self installSelection:choice update:nil]; }]];
         }
         [list addAction:[UIAlertAction actionWithTitle:Text(@"取消", @"Cancel")
             style:UIAlertActionStyleCancel handler:nil]];
@@ -183,6 +183,27 @@ static NSString *Text(NSString *zh, NSString *en) {
         return;
     }
     NSString *path = result[@"path"];
+    NSString *proposal = result[@"update"];
+    if ([proposal isKindOfClass:NSString.class] && proposal.length == 64 &&
+        [path isKindOfClass:NSString.class] && !error) {
+        [self showSource];
+        NSString *note = Text(
+            @"请先保存文稿并退出应用。仅在信任新版本来源时继续。名称和标识符相同不能验证发布者。原版本将保存在「已安装应用」的「备份」中，仍占用储存空间。",
+            @"Save your work and quit the app. Only continue if you trust the source. The same name and ID do not verify the publisher. Installed Apps → Backups keeps the previous version on disk.");
+        NSString *message = [NSString stringWithFormat:@"%@\n%@ → %@\n\n%@", path,
+            result[@"previous"] ?: @"", result[@"version"] ?: @"", note];
+        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:
+            Text(@"安装这个版本？", @"Install This Version?") message:message
+            preferredStyle:UIAlertControllerStyleAlert];
+        [sheet addAction:[UIAlertAction actionWithTitle:Text(@"取消", @"Cancel")
+            style:UIAlertActionStyleCancel handler:nil]];
+        [sheet addAction:[UIAlertAction actionWithTitle:Text(@"备份并安装", @"Back Up and Install")
+            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                [self installSelection:selection update:proposal];
+            }]];
+        [self presentViewController:sheet animated:YES completion:nil];
+        return;
+    }
     if ([result[@"installed"] boolValue] && [path isKindOfClass:NSString.class] &&
         [path.stringByDeletingLastPathComponent isEqualToString:@"/Users/mobile/Applications"] &&
         [path.pathExtension.lowercaseString isEqualToString:@"app"]) {

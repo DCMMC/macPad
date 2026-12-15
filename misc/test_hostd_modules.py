@@ -1,5 +1,6 @@
 """Exercise the actual bundle resolver and Steam control dispatch with local fixtures."""
 import os
+import fcntl
 from pathlib import Path
 import plistlib
 import re
@@ -24,12 +25,23 @@ class ApplicationPathTests(unittest.TestCase):
 #import "Applications/MacWSApplicationPath.h"
 #import "MacWSHostLog.h"
 #include <stdio.h>
+#include <unistd.h>
 #include <string.h>
 void HostLog(NSString *format, ...) { (void)format; }
 int main(int argc, const char **argv) { @autoreleasepool {
+    if (argc == 4) {
+        NSString *app = MacWSReadDocumentHandler(argv[1], @(argv[2]), @(argv[3]));
+        if (app) puts(app.UTF8String);
+        return app ? 0 : 1;
+    }
     if (argc != 3) return 2;
     NSString *message = @"stale";
     NSString *path = ResolveExecutableRootPath(argv[1], argv[2], &message);
+    if ([path hasPrefix:@"/Users/mobile/Applications/"]) {
+        int library = MacWSLockUserApplication(argv[1], path, &message);
+        if (library >= 0) close(library);
+        else path = nil;
+    }
     if ((path && message) || (!path && (!message.length || [message isEqual:@"stale"]))) return 3;
     printf("%s\n", (path ?: message).UTF8String);
     return path ? 0 : 1;
@@ -116,6 +128,83 @@ int main(int argc, const char **argv) { @autoreleasepool {
         binary.symlink_to(self.launcher)
         self.resolve(app)
         self.resolve(app + "/" + relative)
+
+    def test_only_installed_declared_app_can_launch_outside_maintenance(self):
+        self.plist.write_bytes(plistlib.dumps({"CFBundleExecutable": self.launcher.name}))
+        home = self.root / "Users/mobile"
+        apps = home / "Applications"
+        apps.mkdir(parents=True)
+        app = apps / "Tool.app"
+        shutil.copytree(self.contents.parent, app)
+        path = "/Users/mobile/Applications/Tool.app"
+        self.resolve(path, path + "/Contents/MacOS/" + self.launcher.name)
+        fd = os.open(apps, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.resolve(path)
+        finally:
+            os.close(fd)
+        (app / "Contents/MacOS/Other").touch(mode=0o755)
+        self.resolve(path + "/Contents/MacOS/Other")
+        (self.root / "alias").symlink_to(app)
+        self.resolve("/alias")
+        app.rename(apps / ".hidden.app")
+        self.resolve("/Users/mobile/Applications/.hidden.app")
+        backup = home / ".macpad-library/token"
+        backup.mkdir(parents=True)
+        (apps / ".hidden.app").rename(backup / app.name)
+        self.resolve("/Users/mobile/.macpad-library/token/Tool.app")
+        self.resolve("/Users/mobile/.macpad-library/token/Tool.app/Contents/MacOS/Other")
+
+    def test_default_open_requires_exact_document_and_canonical_app(self):
+        self.plist.write_bytes(plistlib.dumps({"CFBundleExecutable": self.launcher.name}))
+        (self.root / "Applications/Alias.app").symlink_to(self.contents.parent)
+        result = self.root / "handler.plist"
+        def check(expected=1):
+            reply = subprocess.run([self.probe, self.root, result, "/demo"],
+                                   capture_output=True, text=True, timeout=3)
+            self.assertEqual(reply.returncode, expected, reply.stderr)
+            return reply.stdout.strip()
+        def encode(path, document="/demo"):
+            result.write_bytes(plistlib.dumps({"application_path": path, "document_path": document},
+                                               fmt=plistlib.FMT_BINARY))
+        encode(self.app)
+        self.assertEqual(check(0), self.app)
+        encode(self.app, "/different")
+        check()
+        for name in (False, [self.app], "/Applications/Alias.app", "/Applications/../Applications/工具 App.app",
+                     self.app + "/Contents/MacOS/" + self.launcher.name, "/unmanaged.app", self.app+"\0.app"):
+            encode(name)
+            check()
+        encode(self.app)
+        result.write_bytes(result.read_bytes() + b" " * 65536)
+        check()
+        encode(self.app)
+        result.rename(self.root / "original")
+        result.symlink_to(self.root / "original")
+        check()
+        result.unlink()
+        os.mkfifo(result)
+        check()
+
+    def test_ventura_document_handler_requires_exact_cryptex_copy(self):
+        self.plist.write_bytes(plistlib.dumps({"CFBundleExecutable": self.launcher.name}))
+        safari = "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"
+        target = self.root / safari[1:]
+        shutil.copytree(self.contents.parent, target)
+        result = self.root / "safari.plist"
+        for url in [safari, "/Applications/Safari.app", "/System/Applications/Safari.app",
+                    "/System/Cryptexes/App/System/Applications/Safari.app", "/Applications/Other.app"]:
+            link = self.root / url[1:]
+            if link != target:
+                link.parent.mkdir(exist_ok=True, parents=True)
+                link.symlink_to(target)
+            result.write_bytes(plistlib.dumps({"application_path": url, "document_path": "/demo"}))
+            reply = subprocess.run([self.probe, self.root, result, "/demo"],
+                                   capture_output=True, text=True, timeout=3)
+            self.assertEqual(reply.returncode, int(url.endswith("Other.app")))
+            if not reply.returncode:
+                self.assertEqual(reply.stdout.strip(), safari)
 
     def test_missing_target_invalid_arguments_mode_and_canonical_boundary(self):
         self.plist.write_bytes(plistlib.dumps({"CFBundleExecutable": "Gone"}))

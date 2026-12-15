@@ -1,5 +1,6 @@
 """Compile hostd's real path routing, startup and document transaction on macOS."""
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,8 @@ PREAMBLE = r"""
 #include "macws_control_protocol.h"
 #include "macws_host_protocol.h"
 #include "MacWSApplicationPath.h"
+#include "MacWSUserEnvironment.h"
+#include "MacWSProcessGeneration.h"
 #include "Documents/MacWSDocumentDelivery.h"
 extern char **environ;
 static const char *kRootFS = ".", *kChrootExec = "/unused";
@@ -52,20 +55,55 @@ static pid_t TrackedApplicationOwner(NSString *path) {
         ([mode isEqual:@"replaced"] && transfers)) return 0;
     return registeredPID;
 }
+@interface SessionProbe : NSObject
++ (pid_t)selectedOwnerOfExecutable:(NSString *)path;
+@end
+@implementation SessionProbe
++ (pid_t)selectedOwnerOfExecutable:(NSString *)path {
+    return TrackedApplicationOwner(path);
+}
+@end
+#define gApplicationSessions SessionProbe
+static MacWSProcessGeneration generation;
+static NSString *image;
+static MacWSProcessGeneration ReadGeneration(pid_t pid) {
+    assert(pid == getppid());
+    MacWSProcessGeneration observed = generation;
+    if ([mode isEqual:@"recycled-before-endpoint"]) generation.micros++;
+    return observed;
+}
+#define MacWSReadProcessGeneration ReadGeneration
+#define RootExecutablePathForPID(pid) image
 static void TrackApplicationSession(NSString *label, NSString *path, pid_t pid) {
     registeredPID = pid;
     executable = path;
     // Simulate an unrelated frontmost app at delivery time.
     gActiveAppPID = 1;
 }
-static int spawnOwner(pid_t *pid, char *const args[]) {
+static int spawnOwner(pid_t *pid, char *const args[], char **environment) {
+    if ([@(args[4]) hasPrefix:@MACWS_USER_APP_ROOT]) {
+        const char *entries[MacWSUserEnvironmentCount];
+        size_t n = MacWSUserEnvironment(kRootFS, entries);
+        for (size_t i = 0; i < n; i++) {
+            int count = 0;
+            for (char **e = environment; *e; e++)
+                if (!strcmp(*e, entries[i])) count++;
+            assert(count == 1);
+        }
+        assert(!strcmp(entries[4], "MACWS_SYNTHETIC_MOBILE_USER=1"));
+        assert(!strcmp(entries[5], "MACWS_APP_MOUNT_COMPAT=1"));
+    }
     launches++;
     assert(!strcmp(args[1], [@(args[4]) hasPrefix:@MACWS_USER_APP_ROOT] ? "501" : "0"));
     *pid = getppid();
+    image = @(args[4]);
+    generation = (MacWSProcessGeneration){*pid, atoi(args[1]), 1234, 42};
+    if ([mode isEqual:@"wrong-launch-uid"]) generation.uid = 0;
     return 0;
 }
-#define SpawnMacOSApplication(pid,file,actions,args,env,app) spawnOwner(pid,args)
+#define SpawnMacOSApplication(pid,file,actions,args,env,app) spawnOwner(pid,args,env)
 #define HasExecutableFileMode(file) (access(file, X_OK) == 0)
+#define RefreshUserApplicationRecord(...) ((void)0)
 #define JobHasPID(...) YES
 #define FindRunningRootExecutable(...) 0
 #define FindRunningSteamExecutable() 1101
@@ -242,6 +280,8 @@ int main(int argc, char **argv) { @autoreleasepool {
             break;
         }
         assert(windows == 0 && launches == 1);
+        if ([mode isEqual:@"recycled-before-endpoint"] || [mode isEqual:@"wrong-launch-uid"])
+            assert(!registeredPID && !transfers && !sent);
         if (success) assert(sent == iteration + 1 && transfers == sent);
         if ([mode isEqual:@"stale"] || [mode isEqual:@"replaced"] ||
             [mode isEqual:@"chown-failed"] || [mode hasSuffix:@"process-uid"] ||
@@ -268,7 +308,8 @@ class DocumentLaunch(unittest.TestCase):
         helpers = "".join(function(name) for name in (
             "const char *ShortcutForGuestExecutable",
             "char **CopyEnvironmentAdding", "void FreeCopiedEnvironment",
-            "BOOL IsSocket", "BOOL WaitForAppInputEndpoint", "BOOL LaunchRootExecutable"))
+            "BOOL IsSocket", "BOOL WaitForAppInputEndpoint",
+            "BOOL CheckLaunchIdentity", "BOOL LaunchRootExecutable"))
         probe = PREAMBLE + constants(
             "kVSCodeExecutable", "kVSCodeBundleExecutable", "kSteamOuterExecutable",
             "kSteamLiveExecutable", "kWeatherExecutable", "kAsphaltExecutable",
@@ -296,6 +337,8 @@ class DocumentLaunch(unittest.TestCase):
                 file = base / app.lstrip('/')
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.touch(mode=0o755)
+                (file.parents[1] / "Info.plist").write_bytes(
+                    plistlib.dumps({"CFBundleExecutable": file.name}))
             (base / "sample.txt").touch()
             (base / "other.txt").touch()
             batch = base / "Users/Shared/MacWS Imports/6117A448-B351-4750-B080-2C4BA3487215"
@@ -314,7 +357,8 @@ class DocumentLaunch(unittest.TestCase):
                 self.run_probe("ok", path)
 
     def test_no_delivery_to_stale_or_changed_owner(self):
-        for mode in ("stale", "replaced", "wrong-process-uid", "wrong-endpoint-uid",
+        for mode in ("stale", "replaced", "wrong-launch-uid", "recycled-before-endpoint",
+                     "wrong-process-uid", "wrong-endpoint-uid",
                      "chown-failed", "send-failed"):
             with self.subTest(mode=mode):
                 self.run_probe(mode, "/Users/mobile/Applications/Editor.app/Contents/MacOS/Editor")

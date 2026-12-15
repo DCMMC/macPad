@@ -24,7 +24,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSArray *paths = @[[NSURL fileURLWithPath:@(argv[1]) isDirectory:YES],
                        [NSURL fileURLWithPath:@(argv[2]) isDirectory:YES]];
     NSError *error = nil;
-    NSArray *rows = MacWSExtensionCandidates(paths, @(argv[3]), &error);
+    NSArray *rows = MacWSExtensionCandidates(paths, *argv[3] ? @(argv[3]) : nil, &error);
     if (!rows) return error ? 1 : 3;
     for (NSDictionary *row in rows)
         printf("%s\t%s\n", [row[@"identifier"] UTF8String],
@@ -52,8 +52,8 @@ int main(int argc, char **argv) { @autoreleasepool {
         (url / "Contents/Info.plist").write_bytes(plistlib.dumps(data))
         return url
 
-    def scan(self, expected=0):
-        result = subprocess.run([self.tool, self.one, self.two, "example.viewer"],
+    def scan(self, expected=0, point="example.viewer"):
+        result = subprocess.run([self.tool, self.one, self.two, point],
                                 capture_output=True, text=True, timeout=4)
         self.assertEqual(result.returncode, expected, result.stderr)
         return result.stdout.splitlines()
@@ -76,3 +76,22 @@ int main(int argc, char **argv) { @autoreleasepool {
         self.two.mkdir()
         (self.two / "Alias.appex").symlink_to(self.a)
         self.assertFalse(self.scan(1))
+
+
+    def test_user_bundle_includes_legacy_declarations_and_rejects_conflicts(self):
+        url = self.extension(self.two, "Share", "example.share")
+        path = url / "Contents/Info.plist"
+        info = {"CFBundleIdentifier": "example.share",
+                "NSExtension": {"NSExtensionPointIdentifier": "com.apple.share-services"}}
+        path.write_bytes(plistlib.dumps(info))
+        self.assertEqual(len(self.scan()), 2)
+        self.assertEqual(len(self.scan(point="")), 3)
+        info["EXAppExtensionAttributes"] = {"EXExtensionPointIdentifier": "example.conflict"}
+        path.write_bytes(plistlib.dumps(info))
+        self.assertFalse(self.scan(1, point=""))
+
+    def test_user_extension_scan_never_publishes_partial_set(self):
+        for n in range(31):
+            self.extension(self.two, str(n), f"example.ext{n}")
+        self.assertFalse(self.scan(1, point=""))
+        self.assertEqual(len(self.scan()), 33)

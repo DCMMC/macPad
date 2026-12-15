@@ -1,4 +1,4 @@
-"""Advisory hints from the selected main executable, never an admission decision.
+"""Advisory hints from one selected executable, never an admission decision.
 
 Only inspect direct load commands and metadata inside the staged app. A system
 library may live in the shared cache. Even a complete set of local files says
@@ -43,14 +43,15 @@ def _runtime(loads):
     return "Unknown"
 
 
-def _local_file(app, path):
+def _local_file(app, path, loader):
     """Return True, False or None (indeterminate). Never follow an external link."""
-    # The caller has checked Contents/MacOS and both loader tokens refer to
-    # the main executable's directory. Walk one component at a time, resolving
-    # relative framework links and rejecting even temporary escapes.
+    # Only direct imports of MH_EXECUTE images are inspected. Both tokens
+    # refer to that executable's own directory. Walk from the outer bundle
+    # to permit shared frameworks without following links outside the app.
     if not path.startswith(("@loader_path/", "@executable_path/")):
         return None
-    todo = deque(["Contents", "MacOS"] + path.split("/")[1:])
+    todo = deque(loader)
+    todo.extend(path.split("/")[1:])
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     parents = []
     try:
@@ -92,6 +93,13 @@ def _local_file(app, path):
             os.close(fd)
 
 
+class ProbeBudget:
+    """A single budget can cover all optional images in the outer app."""
+
+    def __init__(self):
+        self.remaining = _MAX_PROBES
+
+
 class MainImports:
     """Collect hints during the existing, bounds-checked Mach-O command walk."""
 
@@ -126,25 +134,28 @@ class MainImports:
         self.truncated = True
         self.partial_rpaths |= rpath
 
-    def report(self, app):
+    def report(self, app, *, component_loader=None, budget=None):
         missing, unresolved = [], []
-        probes = 0
+        budget = budget or ProbeBudget()
+        loader = component_loader or ("Contents", "MacOS")
         truncated = self.truncated
         for load in self.loads:
             if load.startswith(("/System/Library/", "/usr/lib/")):
                 continue
             if load.startswith("@rpath/"):
                 candidates = [root + "/" + load[7:] for root in self.rpaths]
-                unknown = not candidates or self.partial_rpaths
+                # Additional host search roots may be available to a service
+                # at runtime. A local hit is useful, a miss is inconclusive.
+                unknown = component_loader is not None or not candidates or self.partial_rpaths
             else:
                 candidates = [load]
                 unknown = False
             for candidate in candidates:
-                if probes >= _MAX_PROBES:
+                if not budget.remaining:
                     truncated = unknown = True
                     continue
-                probes += 1
-                local = _local_file(app, candidate)
+                budget.remaining -= 1
+                local = _local_file(app, candidate, loader)
                 if local:
                     break
                 unknown |= local is None

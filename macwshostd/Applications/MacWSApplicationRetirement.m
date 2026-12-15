@@ -1,5 +1,6 @@
 #import "MacWSApplicationRetirement.h"
 #import "MacWSProcessIdentity.h"
+#import "MacWSProcessGeneration.h"
 #import "../MacWSHostLog.h"
 #include <errno.h>
 #include <signal.h>
@@ -16,12 +17,14 @@ BOOL MacWSRetireApplication(pid_t pid, NSString *path, MacWSRetirementReason rea
         ? @"catalog-refresh-retire" : @"windowless-retire";
     // Keep the existing grace periods. Re-read identity even after the
     // short TERM wait. An unreadable PID is not authority to signal it.
+    MacWSProcessGeneration owner = MacWSReadProcessGeneration(pid);
     NSProcessInfo *clock = NSProcessInfo.processInfo;
     for (int attempt = 0; attempt < 2; ++attempt) {
         int sig = attempt == 0 ? SIGTERM : SIGKILL;
         NSString *actual = RootExecutablePathForPID(pid);
-        if (![actual isEqualToString:path] &&
-            !(actual.length && jobMatches && jobMatches(pid, actual))) {
+        BOOL matches = [actual isEqualToString:path] ||
+            (actual.length && jobMatches && jobMatches(pid, actual));
+        if (!matches || !MacWSSameProcess(owner, MacWSReadProcessGeneration(pid))) {
             if (ProcessGone(pid)) return YES;
             HostLog(@"launch-app %@ pid=%d result=unconfirmed-owner", operation, pid);
             if (message) *message = @"无法确认原应用的进程身份，已保留进程。请手动退出后重试。";

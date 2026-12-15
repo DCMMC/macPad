@@ -141,11 +141,12 @@ Use **Installed Apps** to find the bundle by name or ID. The importer supports
 still depends on iPadOS policy and the macOS services the app requires.
 
 Tap **ⓘ** in **Installed Apps** to check a specific copy without launching it.
-If a document from Files has no working default handler, choose **Open With…**
-to pick another app for that copy. **Controls** contains touch, keyboard,
+For managed copies, use **Move to Backups** and **Restore** to switch versions.
+Backups still use disk space. If a document from Files fails to open, choose
+**Preview** or **Open With…** for the existing copy. **Controls** contains touch, keyboard,
 display and language settings. **System** contains workspace status and repair.
 
-[安装说明 / Installation guide](docs/app-installation.md) · [四阶段与验收 / Compatibility roadmap](docs/macpad-compatibility.md) · [Device tests and limitations](docs/evidence/macpad-compatibility-20261215.md)
+[安装说明 / Installation guide](docs/app-installation.md) · [七阶段与验收 / Compatibility roadmap](docs/macpad-compatibility.md) · [Device tests and limitations](docs/evidence/macpad-native-session-20261215.md)
 
 ## Develop and deploy changes
 

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 
 NSString *ResolveExecutableRootPath(const char *rootFS, const char *requestedPath,
                                     NSString **errorOut) {
@@ -90,13 +91,84 @@ NSString *ResolveExecutableRootPath(const char *rootFS, const char *requestedPat
         if (errorOut) *errorOut = @"无法读取应用的可执行文件名";
         return nil;
     }
-    if ([rootPath hasPrefix:@MACWS_USER_APP_ROOT] &&
-        (![guestPath hasPrefix:@MACWS_USER_APP_ROOT] ||
-         ![guestPath isEqualToString:[hostPath substringFromIndex:@(rootFS).length]])) {
-        if (errorOut) *errorOut = @"用户应用目录不允许使用链接重定向启动路径";
-        return nil;
+    // Never let an alias, staging tree or a removed copy select the
+    // administrator launch profile. Only visible top-level apps can run.
+    if ([rootPath.lowercaseString hasPrefix:@"/users/mobile/"] ||
+        [guestPath.lowercaseString hasPrefix:@"/users/mobile/"]) {
+        NSArray<NSString *> *parts = guestPath.pathComponents;
+        if (![rootPath hasPrefix:@MACWS_USER_APP_ROOT] ||
+            ![guestPath hasPrefix:@MACWS_USER_APP_ROOT] ||
+            ![guestPath isEqualToString:[hostPath substringFromIndex:@(rootFS).length]] ||
+            parts.count != 8 || [parts[4] hasPrefix:@"."] ||
+            ![parts[4].pathExtension.lowercaseString isEqual:@"app"] ||
+            ![parts[5] isEqual:@"Contents"] || ![parts[6] isEqual:@"MacOS"]) {
+            if (errorOut) *errorOut = @"请从用户应用目录打开已安装的应用";
+            return nil;
+        }
     }
     HostLog(@"launch-path accepted requested=%s executable=%s",
             requestedPath, resolved + rootLength);
     return guestPath;
+}
+
+int MacWSLockUserApplication(const char *rootFS, NSString *executable,
+                             NSString **errorOut) {
+    int root = open(rootFS, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int library = root < 0 ? -1 : openat(root, "Users/mobile/Applications",
+        O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
+    if (root >= 0) close(root);
+    struct stat st;
+    if (library < 0 || fstat(library, &st) ||
+        st.st_uid != (geteuid() ?: 501) || flock(library, LOCK_SH | LOCK_NB)) {
+        if (library >= 0) close(library);
+        if (errorOut) *errorOut = @"无法访问用户应用目录或正在维护应用，请稍后重试";
+        return -1;
+    }
+    NSString *bundle = executable.stringByDeletingLastPathComponent
+        .stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+    if (![bundle hasPrefix:@MACWS_USER_APP_ROOT] ||
+        ![ResolveExecutableRootPath(rootFS, bundle.fileSystemRepresentation, NULL)
+            isEqual:executable]) {
+        close(library);
+        if (errorOut) *errorOut = @"应用入口已变更，请刷新应用列表";
+        return -1;
+    }
+    return library;
+}
+
+NSString *MacWSReadDocumentHandler(const char *rootFS, NSString *file,
+                                    NSString *document) {
+    int fd = open(file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return nil;
+    struct stat st;
+    NSData *data = nil;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == (geteuid() ?: 501) &&
+        st.st_size > 0 && st.st_size <= 64 * 1024) {
+        NSFileHandle *handle = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:NO];
+        data = [handle readDataUpToLength:st.st_size error:NULL];
+    }
+    close(fd);
+    if (!data || data.length != (NSUInteger)st.st_size) return nil;
+    id result = [NSPropertyListSerialization propertyListWithData:data
+        options:NSPropertyListImmutable format:NULL error:NULL];
+    if (![result isKindOfClass:NSDictionary.class] ||
+        ![result[@"document_path"] isEqual:document]) return nil;
+    NSString *app = result[@"application_path"];
+    if (![app isKindOfClass:NSString.class] || !app.isAbsolutePath ||
+        ![app.pathExtension.lowercaseString isEqual:@"app"] ||
+        [app.lastPathComponent hasPrefix:@"."] ||
+        [app rangeOfString:@"\0"].location != NSNotFound) return nil;
+    // Ventura's system Safari entry is a link into the mounted Cryptex.
+    // Admit only its known aliases and require the exact canonical bundle.
+    NSString *cryptex = @"/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app";
+    BOOL safari = [app isEqual:cryptex] || [app isEqual:@"/System/Cryptexes/App/System/Applications/Safari.app"] ||
+        [app isEqual:@"/System/Applications/Safari.app"] || [app isEqual:@"/Applications/Safari.app"];
+    if (!safari && ![app isEqual:@"/System/Library/CoreServices/Finder.app"] &&
+        ![MacWSAppLibraryDirectories() containsObject:
+            [app.stringByDeletingLastPathComponent substringFromIndex:1]]) return nil;
+    NSString *target = ResolveExecutableRootPath(rootFS, app.fileSystemRepresentation, NULL);
+    NSString *bundle = target.stringByDeletingLastPathComponent
+        .stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+    if (safari && [bundle isEqual:cryptex]) return bundle;
+    return [app isEqual:bundle] ? app : nil;
 }

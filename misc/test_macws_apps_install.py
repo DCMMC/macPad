@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import fcntl
 import io
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -17,7 +18,7 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "layout/usr/macOS/bin"))
-from macws_apps import archive, bundle, install, tree
+from macws_apps import archive, bundle, install, maintenance, tree
 sys.path.pop(0)
 
 
@@ -272,6 +273,167 @@ class SignedAppInstall(Guest):
         self.assertFalse(result["installed"])
         self.assertEqual(list(self.apps.iterdir()), [])
         self.verify_copy(install.install(self.source, self.root))
+
+    def cli(self, *args, success=True):
+        # Use the production parser and output contract with a disposable guest.
+        program = ("import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
+                   "import macws_install_app as cli; cli.ROOT=Path(sys.argv[2]); "
+                   "sys.argv=['installer']+sys.argv[3:]; sys.exit(cli.main())")
+        script_dir = Path(__file__).resolve().parents[1] / "layout/usr/macOS/bin"
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", program, script_dir,
+                                 self.root, *args], capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0 if success else 1, result)
+        data = json.loads(result.stdout)
+        self.assertEqual("error" not in data, success)
+        return data
+
+    def test_cli_reversible_removal_never_overwrites_or_adopts_a_copy(self):
+        self.assertEqual(self.cli("--list-removed")["backups"], [])
+        result = self.cli("--offer-update", "--", self.source)
+        self.verify_copy(result)
+        path, token = result["path"], result["receipt"]
+        self.assertEqual(self.cli("--inspect-installed", "--", path)["receipt"], token)
+        store = self.apps.parent / maintenance.STORE
+        self.assertEqual((store / token).stat().st_mode & 0o077, 0)
+        self.assertTrue(self.cli("--remove", token, "--", path)["removed"])
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.cli("--list-removed")["backups"][0]["receipt"], token)
+        shutil.copytree(self.fixture, self.target, symlinks=True)
+        inode = self.target.stat().st_ino
+        self.assertNotIn("receipt", self.cli("--inspect-installed", "--", path))
+        self.cli("--restore", token, "--", path, success=False)
+        self.cli("--remove", token, "--", path, success=False)
+        self.cli("--offer-update", "--", self.source, success=False)
+        self.assertEqual(self.target.stat().st_ino, inode)
+        self.target.rename(self.tmp / "External.app")
+        self.assertTrue(self.cli("--restore", token, "--", path)["restored"])
+        self.assertEqual(self.cli("--list-removed")["backups"], [])
+        self.verify_copy(result)
+
+    def test_refuse_changed_bundles_unsafe_paths_links_and_busy_launch(self):
+        result = install.install(self.source, self.root)
+        path, token = result["path"], result["receipt"]
+        for name, receipt in ((path, "../bad"), ("/Applications/Example.app", token),
+                              (path.replace("/Sample", "/./Sample"), token)):
+            with self.assertRaises(ValueError):
+                maintenance.move(self.root, name, receipt, restore=False)
+        fd = os.open(self.apps, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(ValueError, "正在安装"):
+                maintenance.move(self.root, path, token, restore=False)
+        finally:
+            os.close(fd)
+        store = self.apps.parent / maintenance.STORE
+        store.rename(self.tmp / "Saved")
+        store.symlink_to(self.tmp / "Saved")
+        with self.assertRaises(OSError):
+            maintenance.move(self.root, path, token, restore=False)
+        store.unlink()
+        (self.tmp / "Saved").rename(store)
+        self.verify_copy(result)
+        (self.target / self.executable).write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            maintenance.move(self.root, path, token, restore=False)
+        self.assertEqual((self.target / self.executable).read_bytes(), b"changed")
+
+    def test_live_helper_blocks_removal(self):
+        result = install.install(self.source, self.root)
+        helper = self.target / "Contents/MacOS/Helper"
+        subprocess.run(["clang", "-x", "c", "-", "-o", helper], check=True,
+                       input=b"#include <unistd.h>\nint main(void) {return sleep(10);}")
+        with subprocess.Popen([helper]) as child:
+            try:
+                with self.assertRaisesRegex(ValueError, "退出应用"):
+                    maintenance.move(self.root, result["path"], result["receipt"], restore=False)
+                self.assertIsNone(child.poll())
+                self.assertTrue(self.target.exists())
+            finally:
+                child.terminate()
+
+    def test_external_replacement_during_process_scan_keeps_both_copies(self):
+        first, proposal = self.prepare_update()
+        saved = self.tmp / "Original.app"
+
+        def finder_swap(root, name):
+            self.target.rename(saved)
+            shutil.copytree(self.fixture, self.target, symlinks=True)
+
+        with patch.object(maintenance, "_ensure_closed", side_effect=finder_swap), \
+                patch.object(maintenance, "_move", side_effect=AssertionError("unexpected rename")):
+            with self.assertRaisesRegex(ValueError, "已变化"):
+                install.install(self.source, self.root, update=proposal)
+        self.assertTrue(saved.is_dir())
+        self.assertIsNone(maintenance.receipt_for(self.root, first["path"]))
+        self.assertEqual(maintenance.removed(self.root), [])
+        self.verify_copy(first)
+
+    def test_source_swap_at_rename_is_returned_exclusively(self):
+        first = install.install(self.source, self.root)
+        saved = self.tmp / "Original.app"
+        move = maintenance._move
+
+        def finder_swap(src, name, dst):
+            if not saved.exists():
+                self.target.rename(saved)
+                shutil.copytree(self.fixture, self.target, symlinks=True)
+            move(src, name, dst)
+
+        with patch.object(maintenance, "_move", side_effect=finder_swap):
+            with self.assertRaisesRegex(ValueError, "已变化"):
+                maintenance.move(self.root, first["path"], first["receipt"], restore=False)
+        self.assertTrue(saved.is_dir())
+        self.assertIsNone(maintenance.receipt_for(self.root, first["path"]))
+        self.assertEqual(maintenance.removed(self.root), [])
+        self.verify_copy(first)
+
+    def prepare_update(self):
+        first = install.install(self.source, self.root)
+        manifest = self.source / "Contents/Info.plist"
+        info = plistlib.loads(manifest.read_bytes())
+        info["CFBundleShortVersionString"] = "2.0"
+        manifest.write_bytes(plistlib.dumps(info))
+        subprocess.run(["codesign", "-f", "-s", "-", "--timestamp=none", self.source],
+                       check=True, capture_output=True)
+        offer = install.install(self.source, self.root, offer_update=True)
+        self.assertEqual(offer["previous"], "1.0")
+        self.assertFalse(offer["installed"])
+        self.verify_copy(first)
+        return first, offer["update"]
+
+    def test_update_binds_whole_candidate_and_keeps_previous_copy(self):
+        first, proposal = self.prepare_update()
+        resource = self.source / "Contents/Resources/Versions/A/Text"
+        resource.write_text("changed")
+        with self.assertRaises(ValueError):
+            install.install(self.source, self.root, update=proposal)
+        self.verify_copy(first)
+        resource.write_text("example")
+        second = self.cli("--update", proposal, "--", self.source)
+        self.assertTrue(second["installed"])
+        self.assertEqual(second["version"], "2.0")
+        self.assertNotEqual(first["receipt"], second["receipt"])
+        subprocess.run(["codesign", "--verify", "--strict", self.target], check=True)
+        self.assertEqual(maintenance.removed(self.root)[0]["receipt"], first["receipt"])
+        maintenance.move(self.root, second["path"], second["receipt"], restore=False)
+        maintenance.move(self.root, first["path"], first["receipt"], restore=True)
+        self.verify_copy(first)
+
+    def test_update_publication_failure_restores_previous_copy(self):
+        first, proposal = self.prepare_update()
+        move = maintenance._move
+
+        def interrupt(src, name, dst):
+            if publish.call_count == 2:
+                raise OSError("simulated publish error")
+            move(src, name, dst)
+
+        with patch.object(maintenance, "_move", side_effect=interrupt) as publish:
+            with self.assertRaisesRegex(OSError, "simulated"):
+                install.install(self.source, self.root, update=proposal)
+            self.assertEqual(publish.call_count, 3)
+        self.verify_copy(first)
+        self.assertEqual(maintenance.removed(self.root), [])
 
     def test_no_overwrite_including_empty_directory(self):
         self.target.mkdir()

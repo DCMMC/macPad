@@ -24081,143 +24081,19 @@ static void install_agx_init_redirect(Class agx) {
 
 const char *metalSimService = "com.apple.metal.simulator";
 
-// macOS and iOS publish several identically named bootstrap services with
-// different protocol/data contracts. Runtime-confirmed on iPadOS 16.3:
-// SystemStatus's three original names remain active in user/501, and
-// LaunchServices has the same collision: lsregister runtime-confirmed that a
-// chroot client opened iOS's container csstore, whose Bundle table was empty,
-// instead of a macOS database. Both chroot server listeners (flags=0x1) and
-// clients enter this hook, so isolate their names symmetrically.
-static const char *macws_private_lsd_service_name(const char *name) {
-    if (!name) return name;
-    static const char lsdPrefix[] = "com.apple.lsd.";
-    BOOL isLsdService = !strncmp(name, lsdPrefix, sizeof(lsdPrefix) - 1);
-    BOOL isTranslocation = !strcmp(name, "com.apple.security.translocation");
-    if (!isLsdService && !isTranslocation) return name;
-
-    // Ventura publishes two lsd jobs in different bootstrap domains.  The
-    // system daemon owns the durable store and the session agent owns the
-    // application-facing catalog.  iPadOS gives MacWS only one usable launchd
-    // domain, so preserve that split with two private name families.  The
-    // session agent is the sole client of the system dissemination/encryption
-    // endpoints; ordinary GUI clients always stay on the session family.
-    const char *role = getenv("MACWS_LSD_ROLE");
-    BOOL systemFamily = role && !strcmp(role, "system");
-    const char *suffix = isLsdService
-        ? name + sizeof(lsdPrefix) - 1 : "security.translocation";
-    if (role && !strcmp(role, "session") &&
-        (!strcmp(suffix, "dissemination") || !strcmp(suffix, "encryption")))
-        systemFamily = YES;
-    if (isTranslocation && !systemFamily)
-        return "com.apple.macosbooter.security.translocation";
-
-    static __thread char rewritten[192];
-    int length = snprintf(rewritten, sizeof(rewritten),
-                          systemFamily
-                              ? "com.apple.macosbooter.lsd.system.%s"
-                              : "com.apple.macosbooter.lsd.%s",
-                          suffix);
-    return length > 0 && (size_t)length < sizeof(rewritten)
-        ? rewritten : name;
-}
-
 static const char *macws_private_chroot_service_name(const char *name) {
     if (!name) return name;
-    // RunningBoard names the launchd endpoints from the registered iOS first
-    // image, while Ventura's ExtensionFoundation names them from the real
-    // application-extension record.  `launchctl procinfo` runtime-confirmed
-    // these carrier endpoints in the System Settings host's per-process
-    // bootstrap domain. Translate both peers at the service boundary; the
-    // launchd-managed ports and stock ExtensionKit protocols stay untouched.
-    const char *settingsEndpoint =
-        MacWSSettingsExtensionEndpoint(name, getprogname());
-    if (settingsEndpoint != name) return settingsEndpoint;
-    const char *statusEndpoint = MacWSSystemStatusService(name);
-    if (statusEndpoint != name) return statusEndpoint;
-    if (!strcmp(name, "com.apple.coreservices.launchservicesd"))
-        return "com.apple.macosbooter.coreservices.launchservicesd";
-    if (!strcmp(name, "com.apple.cfprefsd.daemon")) {
-        const char *mobileIdentity =
-            getenv("MACWS_SYNTHETIC_MOBILE_USER");
-        if (geteuid() == 501 && mobileIdentity &&
-            strcmp(mobileIdentity, "1") == 0)
-            return "com.apple.macosbooter.cfprefsd.agent.501";
-        return "com.apple.macosbooter.cfprefsd.daemon";
-    }
-    if (!strcmp(name, "com.apple.cfprefsd.agent")) {
-        const char *mobileIdentity =
-            getenv("MACWS_SYNTHETIC_MOBILE_USER");
-        if (geteuid() == 501 && mobileIdentity &&
-            strcmp(mobileIdentity, "1") == 0)
-            return "com.apple.macosbooter.cfprefsd.agent.501";
-        return "com.apple.macosbooter.cfprefsd.agent";
-    }
-    if (!strcmp(name, "com.apple.audio.AudioComponentRegistrar"))
-        return "com.apple.macosbooter.audio.AudioComponentRegistrar";
-    const char *iconEndpoint = MacWSIconService(name);
-    if (iconEndpoint != name) return iconEndpoint;
-    if (!strcmp(name, "com.apple.pluginkit.pkd"))
-        return "com.apple.macosbooter.pluginkit.pkd";
-    if (!strcmp(name, "com.apple.quicklook.ThumbnailsAgent"))
-        return "com.apple.macosbooter.quicklook.ThumbnailsAgent";
-    if (!strcmp(name, "com.apple.quicklook.ThumbnailsAgent.CacheDelete"))
-        return "com.apple.macosbooter.quicklook.ThumbnailsAgent.CacheDelete";
-    if (!strcmp(name, "com.apple.quicklook"))
-        return "com.apple.macosbooter.quicklook";
-    if (!strcmp(name, "com.apple.quicklookd.xpc"))
-        return "com.apple.macosbooter.quicklookd.xpc";
-    if (!strcmp(name, "com.apple.quicklook.satellite"))
-        return "com.apple.macosbooter.quicklook.satellite";
-    if (!strcmp(name, "com.apple.carboncore.csnameddata"))
-        return "com.apple.macosbooter.carboncore.csnameddata";
-    if (!strcmp(name, "com.apple.CoreServices.coreservicesd"))
-        return "com.apple.macosbooter.CoreServices.coreservicesd";
-    if (!strcmp(name, "com.apple.dock.helper"))
-        return "com.apple.macosbooter.dock.helper";
+    const char *endpoint = MacWSDesktopServiceName(name, getprogname());
+    if (endpoint != name) return endpoint;
+
+    // These Mach names belong to this route only. Early bootstrap clients
+    // still use the corresponding FileCoordination XPC bundles.
     if (!strcmp(name, "com.apple.FileCoordination"))
         return "com.apple.macosbooter.FileCoordination";
     if (!strcmp(name, "com.apple.FileCoordination.kernel.ipc"))
         return "com.apple.macosbooter.FileCoordination.kernel.ipc";
     if (!strcmp(name, "com.apple.ProgressReporting"))
         return "com.apple.macosbooter.ProgressReporting";
-    const char *lsdEndpoint = macws_private_lsd_service_name(name);
-    if (lsdEndpoint != name) return lsdEndpoint;
-    if (!strcmp(name, "com.apple.locationd.desktop.agent"))
-        return "com.apple.macosbooter.locationd.desktop.agent";
-    if (!strcmp(name, "com.apple.locationd.desktop.registration"))
-        return "com.apple.macosbooter.locationd.desktop.registration";
-    if (!strcmp(name, "com.apple.locationd.desktop.spi"))
-        return "com.apple.macosbooter.locationd.desktop.spi";
-    if (!strcmp(name, "com.apple.locationd.desktop.synchronous"))
-        return "com.apple.macosbooter.locationd.desktop.synchronous";
-    if (!strcmp(name, "com.apple.locationd.simulation"))
-        return "com.apple.macosbooter.locationd.simulation";
-    if (!strcmp(name, "com.apple.geod"))
-        return "com.apple.macosbooter.geod";
-    // Mac Catalyst clients and Ventura's UIKitSystem publish the same
-    // FrontBoard workspace Mach service name that iPadOS SpringBoard owns.
-    // Runtime-confirmed on 2026-08-03: an unisolated chroot Maps request went
-    // to SpringBoard, which rejected it with "requested scene creation but is
-    // not a daemon or lacks the entitlement".  Ventura's stock
-    // com.apple.uikitsystemapp.plist identifies UIKitSystem as the owner of
-    // this exact service.  Rewrite both the UIKitSystem listener and chroot
-    // clients symmetrically to the private launchd endpoint; the real
-    // FrontBoard workspace protocol remains unchanged.  RunningBoard is
-    // deliberately *not* isolated: a runtime sample of Maps on 2026-08-03
-    // showed UIApplication waiting in RBSConnection's synchronous handshake,
-    // while Ventura runningboardd repeatedly asserted in
-    // -[RBSEmbeddedAppProcessIdentity _initEmbeddedAppWithBundleID:] when it
-    // inspected the surrounding iOS launchd namespace.  iOS runningboardd
-    // already owns the real process identity; only the scene workspace needs
-    // to cross into Ventura UIKitSystem.
-    if (!strcmp(name, "com.apple.frontboard.systemappservices"))
-        return "com.apple.macosbooter.frontboard.systemappservices";
-    if (!strcmp(name, "com.apple.ViewBridgeAuxiliary"))
-        return "com.apple.macosbooter.ViewBridgeAuxiliary";
-    if (!strcmp(name, "com.apple.extensionkitservice"))
-        return "com.apple.macosbooter.extensionkitservice";
-    if (!strcmp(name, "com.apple.hiservices-xpcservice"))
-        return "com.apple.macosbooter.hiservices-xpcservice";
     return name;
 }
 

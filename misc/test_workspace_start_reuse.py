@@ -175,7 +175,8 @@ int main(void) { @autoreleasepool {
     assert(!TrackedApplicationOwner(copy));
     assert(!TrackedApplicationOwner(original));
     path = copy;
-    assert(TrackedApplicationOwner(copy) == getppid());
+    // The fixture uses the actual parent process on this Mac.
+    assert(TrackedApplicationOwner(copy) == (geteuid() == 501 ? getppid() : 0));
 } }
 """
         probe = self.dir / "route"
