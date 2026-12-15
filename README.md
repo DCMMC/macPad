@@ -137,8 +137,17 @@ Do not repeatedly restart WindowServer while it is looping.
 In **Control Center → Apps**, choose **Install App…** and select a trusted Apple silicon
 or Universal Mac application in Files. Confirm the import and choose **Open App**.
 Use **Installed Apps** to search by name, version or ID. The importer supports
-.app, ZIP, compatible HFS+/APFS DMG and app-only flat PKG files. Execution
-still depends on iPadOS policy and the macOS services the app requires.
+.app, ZIP, compatible HFS+/APFS DMG and a subset of offline flat PKG files,
+including packages with private app fonts. Review any license before installing.
+Execution still depends on iPadOS policy and the macOS services the app requires.
+
+Choose **Apps → Open Document…** to send a copy from Files to a Mac app.
+Use **System → Compatibility Check…** to test the user session and macOS
+WebKit offline. **Include Network Check** adds separate HTTPS and webpage
+checks against `https://example.com/`. On the tested M1, HTTPS returned the
+expected text, but native WebKit and Safari could not display the page.
+See the [installation guide](docs/app-installation.md) and
+[device results](docs/evidence/macpad-native-import-session-20261215.md).
 
 Tap **ⓘ** in **Installed Apps** to check a specific copy without launching it.
 When a launch fails, **Other Copies…** lists local alternatives if available.

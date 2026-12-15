@@ -20,8 +20,8 @@ def version(text):
     return tuple(map(int, (text + ".0.0").split(".")[:3]))
 
 
-def _inspect_slice(stream, start, length, *, allow_catalyst=False):
-    """Read one arm64 executable. Only installed-app diagnostics opt into Catalyst."""
+def _inspect_slice(stream, start, length, *, allow_catalyst=False, plugin=False):
+    """Only static plug-in diagnostics accept MH_BUNDLE and MH_DYLIB."""
     end = start + length
     header = read_at(stream, start, 32, start, end)
     magic, cpu, subtype, kind, count, size, _, _ = struct.unpack("<8I", header)
@@ -31,7 +31,7 @@ def _inspect_slice(stream, start, length, *, allow_catalyst=False):
         return None
     if (subtype & 0xffffff) not in (0, 1, 2):
         raise ValueError("无法识别此 arm64 主程序的处理器类型")
-    if kind != 2 or count > 4096 or size > 4 << 20:
+    if kind not in ((6, 8) if plugin else (2,)) or count > 4096 or size > 4 << 20:
         raise ValueError("主程序不是有效的 Mac 可执行文件")
     commands = read_at(stream, start + 32, size, start, end)
     offset = 0

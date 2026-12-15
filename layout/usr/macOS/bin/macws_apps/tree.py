@@ -13,6 +13,9 @@ MAX_BYTES = 8 * 1024**3
 MAX_ENTRIES = 100_000
 RESERVE = 512 * 1024**2
 BLOCK = 256 * 1024
+MAX_FONTS = 128
+MAX_FONT_BYTES = 32 << 20
+MAX_TOTAL_FONT_BYTES = 512 << 20
 
 
 def parts_of(name: str) -> list[str]:

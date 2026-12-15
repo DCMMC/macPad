@@ -1,5 +1,6 @@
 #import "MacWSControlCenter.h"
 #import "MacWSControlStyle.h"
+#import "MacWSSessionCheck.h"
 #import "MacWSAppCatalog.h"
 
 typedef NS_ENUM(NSInteger, ControlPage) { Apps, Controls, System };
@@ -40,11 +41,12 @@ static NSString *MacWSLocalizedPhase(NSString *phase, BOOL english) {
 
 @implementation MacWSControlCenter {
     MacWSControlState _workspace;
-    BOOL _english, _keyboardActive;
+    BOOL _english, _keyboardActive, _controlsEnabled;
     NSUInteger _windowCount;
     UIButton *_close, *_primary, *_menuBarButton, *_closeWindowButton, *_toggleButton;
-    UIButton *_installedAppsButton, *_installAppButton, *_keyboardButton;
-    UIButton *_resetZoomButton, *_retryStartupButton, *_repairDesktopButton;
+    UIButton *_installedAppsButton, *_installAppButton, *_openDocumentButton, *_keyboardButton;
+    UIButton *_resetZoomButton, *_retryStartupButton, *_repairDesktopButton, *_checkButton;
+    UILabel *_checkResult;
     NSDictionary<NSString *, UIButton *> *_applicationButtons;
     UILabel *_state, *_serviceLabel, *_phaseLabel, *_statusLabel, *_interopLabel;
     UILabel *_noticeLabel, *_startupLogSectionLabel, *_applicationsSectionLabel;
@@ -169,7 +171,10 @@ static NSString *MacWSLocalizedPhase(NSString *phase, BOOL english) {
     _installedAppsButton.accessibilityIdentifier = @"installed-apps";
     _installAppButton = MacWSControlButton(target, @selector(chooseAppInstaller), @"arrow.down.app", YES);
     _installAppButton.accessibilityIdentifier = @"install-app";
-    for (UIButton *button in @[_installedAppsButton, _installAppButton])
+    _openDocumentButton = MacWSControlButton(target, @selector(chooseDocument), @"doc", NO);
+    _openDocumentButton.accessibilityIdentifier = @"open-document";
+    _openDocumentButton.enabled = NO;
+    for (UIButton *button in @[_installedAppsButton, _installAppButton, _openDocumentButton])
         [button.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
     _windowPickerButton = MacWSControlButton(target, @selector(openWindowPicker),
                                             @"macwindow.on.rectangle", NO);
@@ -206,6 +211,7 @@ static NSString *MacWSLocalizedPhase(NSString *phase, BOOL english) {
     }
     _applicationButtons = [buttons copy];
     return MacWSControlColumn(@[_appSearchField, MacWSControlPair(_installedAppsButton, _installAppButton),
+                                _openDocumentButton,
                                 MacWSControlPair(_windowPickerButton, _menuBarButton),
                                 _applicationsSectionLabel, shortcuts, _closeWindowButton], 10);
 }
@@ -260,6 +266,16 @@ static NSString *MacWSLocalizedPhase(NSString *phase, BOOL english) {
     _repairDesktopButton = MacWSControlButton(target, @selector(repairDesktopAction),
                                               @"arrow.clockwise.circle", NO);
     _repairDesktopButton.accessibilityIdentifier = @"repair-desktop";
+    _checkButton = MacWSControlButton(target, @selector(checkSessionAction), @"stethoscope", NO);
+    _checkButton.accessibilityIdentifier = @"check-session";
+    [_checkButton.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    _checkResult = MacWSControlLabel(@"", [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote],
+                                    UIColor.labelColor);
+    _checkResult.accessibilityIdentifier = @"check-session-results";
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(sessionCheckChanged:) name:MacWSSessionCheckDidChange object:nil];
+    [center addObserver:self selector:@selector(sessionCheckChanged:)
+                   name:NSProcessInfoThermalStateDidChangeNotification object:nil];
     _startupLogSectionLabel = MacWSSectionTitle();
     _startupLogSectionLabel.hidden = YES;
     _retryStartupButton = MacWSControlButton(target, @selector(retryStartupAction), @"arrow.clockwise", YES);
@@ -282,9 +298,29 @@ static NSString *MacWSLocalizedPhase(NSString *phase, BOOL english) {
     NSLayoutConstraint *logHeight = [_logsView.heightAnchor constraintEqualToConstant:220];
     logHeight.priority = UILayoutPriorityRequired - 1;
     logHeight.active = YES;
-    return MacWSControlColumn(@[serviceCard, _repairDesktopButton, _retryStartupButton,
+    return MacWSControlColumn(@[serviceCard, _checkButton, _checkResult, _repairDesktopButton, _retryStartupButton,
                                 _startupLogSectionLabel, _logsView, _statusLabel,
                                 _inputLabel, _interopLabel], 12);
+}
+
+- (void)sessionCheckChanged:(NSNotification *)notification {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self updateSessionCheck]; });
+        return;
+    }
+    [self updateSessionCheck];
+}
+
+- (void)updateSessionCheck {
+    _checkButton.enabled = _controlsEnabled && [MacWSSessionCheck canStartInState:_workspace];
+    BOOL wait = ![MacWSSessionCheck isRunning] && _workspace.running &&
+        NSProcessInfo.processInfo.thermalState != NSProcessInfoThermalStateNominal;
+    NSString *title = wait ? (_english ? @"Let iPad cool down" : @"请等待 iPad 降温")
+                           : (_english ? @"Compatibility Check…" : @"兼容性自检…");
+    MacWSSetButton(_checkButton, title, wait ? @"thermometer" : @"stethoscope");
+    NSString *summary = [MacWSSessionCheck summaryForEnglish:_english];
+    _checkResult.hidden = !summary.length;
+    _checkResult.text = summary;
 }
 
 - (void)showSystem {
@@ -345,7 +381,9 @@ static NSString *MacWSLocalizedPhase(NSString *phase, BOOL english) {
     }
     MacWSSetButton(_installedAppsButton, english ? @"Installed Apps" : @"已安装应用", @"square.grid.2x2");
     MacWSSetButton(_installAppButton, english ? @"Install App…" : @"安装应用…", @"arrow.down.app");
+    MacWSSetButton(_openDocumentButton, english ? @"Open Document…" : @"打开文稿…", @"doc");
     MacWSSetButton(_repairDesktopButton, english ? @"Repair Desktop" : @"修复桌面", @"arrow.clockwise.circle");
+    [self updateSessionCheck];
     MacWSSetButton(_closeWindowButton, english ? @"Close This macOS Window" : @"关闭此 macOS 窗口", @"xmark.square");
     MacWSSetButton(_resetZoomButton, english ? @"Exit Zoom View" : @"退出放大视角", @"arrow.counterclockwise");
     MacWSSetButton(_retryStartupButton, english ? @"Try Starting Again" : @"重新尝试启动", @"arrow.clockwise");
@@ -385,6 +423,10 @@ static NSString *MacWSLocalizedPhase(NSString *phase, BOOL english) {
 }
 
 - (void)setControlsEnabled:(BOOL)enabled {
+    if (_controlsEnabled != enabled) {
+        _controlsEnabled = enabled;
+        [self updateSessionCheck];
+    }
     _primary.enabled = enabled;
     _repairDesktopButton.enabled = enabled;
     _windowPickerButton.enabled = enabled;
@@ -399,6 +441,7 @@ static NSString *MacWSLocalizedPhase(NSString *phase, BOOL english) {
     if (!enabled) {
         _installedAppsButton.enabled = NO;
         _installAppButton.enabled = NO;
+        _openDocumentButton.enabled = NO;
         for (UIButton *button in _applicationButtons.objectEnumerator) button.enabled = NO;
     }
 }
@@ -440,9 +483,12 @@ static NSString *MacWSLocalizedPhase(NSString *phase, BOOL english) {
 
 - (void)applyState:(MacWSControlState)state reply:(NSDictionary *)reply {
     BOOL changed = state.connected != _workspace.connected || state.busy != _workspace.busy ||
-                   state.running != _workspace.running;
+                   state.running != _workspace.running || state.rootReady != _workspace.rootReady;
     _workspace = state;
-    if (changed) [self updateState];
+    if (changed) {
+        [self updateState];
+        [self updateSessionCheck];
+    }
     NSString *phase = reply[@"phase"] ?: reply[@"message"];
     _serviceLabel.text = state.connected
         ? (_english ? @"● Root control service connected" : @"● root 控制服务已连接")
@@ -466,6 +512,7 @@ static NSString *MacWSLocalizedPhase(NSString *phase, BOOL english) {
     }
     _installedAppsButton.enabled = canLaunch;
     _installAppButton.enabled = canLaunch;
+    _openDocumentButton.enabled = canLaunch;
 }
 
 - (void)updatePrimaryButtonWithPhase:(NSString *)phase {

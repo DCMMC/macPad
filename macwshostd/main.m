@@ -66,6 +66,7 @@
 #import "MacWSHostLog.h"
 #import "MacWSSteamIPC.h"
 #import "Workspace/MacWSWorkspaceJobs.h"
+#import "Workspace/MacWSSessionChecks.h"
 
 extern char **environ;
 
@@ -5254,6 +5255,66 @@ static void ServeHostGPURecoveryRequest(xpc_object_t request) {
     });
 }
 
+// Keep diagnostic waits away from the GUI queue. Do not toggle gBusy or
+// change startup, foreground ownership or repair state for a read-only test.
+static void ServeSessionCheck(xpc_object_t request) {
+    MacWSProcessGeneration owner = MacWSReadProcessGeneration(ControlRequestPeerPID(request));
+    xpc_object_t mode = xpc_dictionary_get_value(request, MACWS_CONTROL_KEY_CHECK_MODE);
+    if (owner.uid != 501 || !CheckLaunchIdentity(owner, @(kMacWSHostExecutable), NULL) ||
+        !mode || xpc_get_type(mode) != XPC_TYPE_STRING) {
+        ReplyResult(request, NO, @"invalid", nil);
+        return;
+    }
+    const char *choice = xpc_string_get_string_ptr(mode);
+    BOOL online = choice && strcmp(choice, "network") == 0;
+    if (!choice || strlen(choice) != xpc_string_get_length(mode) ||
+            (!online && strcmp(choice, "local"))) {
+        ReplyResult(request, NO, @"invalid", nil);
+        return;
+    }
+    static _Atomic bool running;
+    static NSTimeInterval nextStart;
+    if (atomic_exchange(&running, true)) {
+        ReplyResult(request, NO, @"busy", nil);
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            __block MacWSProcessGeneration server = {0};
+            BOOL complete = NO;
+            NSString *summary = MacWSRunSessionChecks(online, ^NSString *{
+                if (!CheckLaunchIdentity(owner, @(kMacWSHostExecutable), NULL)) return @"unavailable";
+                if (atomic_load(&gWorkspaceSleeping) || !access(kWorkspaceSleepState, F_OK))
+                    return @"sleeping";
+                if (NSProcessInfo.processInfo.thermalState != NSProcessInfoThermalStateNominal)
+                    return @"thermal";
+                os_unfair_lock_lock(&gStateLock);
+                BOOL busy = gBusy || gStartupOperationActive || gStartupRetryAvailable;
+                os_unfair_lock_unlock(&gStateLock);
+                if (busy) return @"busy";
+                if (server.pid) {
+                    return MacWSSameProcess(server, MacWSReadProcessGeneration(server.pid))
+                        ? nil : @"unavailable";
+                }
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                if (now < nextStart) return @"cooldown";
+                MacWSWorkspaceJobs jobs;
+                if (!RootFSReady() || !MacWSReadWorkspaceJobs(kLaunchctl, &jobs) ||
+                    !MacWSWorkspaceJobsLive(jobs) || !IsSocket(kInputSocket) ||
+                    !IsSocket(kVNCPointerProxySocket)) return @"unavailable";
+                server = MacWSReadProcessGeneration(jobs.server);
+                if (!server.pid) return @"unavailable";
+                nextStart = now + 30;
+                return nil;
+            }, ^int(const char *operation) {
+                return RunUserWorkspaceTask(operation, nil, nil);
+            }, &complete);
+            atomic_store(&running, false);
+            ReplyResult(request, complete, summary, nil);
+        }
+    });
+}
+
 static void ServeRequest(xpc_object_t request) {
     if (xpc_get_type(request) != XPC_TYPE_DICTIONARY) return;
     const char *op = xpc_dictionary_get_string(request, MACWS_CONTROL_KEY_OP);
@@ -5262,6 +5323,10 @@ static void ServeRequest(xpc_object_t request) {
         return;
     }
     if (MacWSHandleSteamIPC(request, op)) return;
+    if (strcmp(op, MACWS_CONTROL_OP_CHECK_SESSION) == 0) {
+        ServeSessionCheck(request);
+        return;
+    }
     if (strcmp(op, MACWS_CONTROL_OP_STATUS) == 0) {
         ReplyResult(request, YES, @"状态已刷新", ^(xpc_object_t reply) { AddStatus(reply); });
         return;

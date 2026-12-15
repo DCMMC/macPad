@@ -1,6 +1,7 @@
 """Exercise the installer against disposable Applications directories only."""
 from __future__ import annotations
 
+import binascii
 import fcntl
 import io
 import json
@@ -20,6 +21,18 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "layout/usr/macOS/bin"))
 from macws_apps import archive, bundle, components, install, maintenance, tree
 sys.path.pop(0)
+
+
+def unicode_zip_member(raw, utf8, *, system=0):
+    """Bit 11 clear, identical legacy bytes in both headers, Unicode Path v1."""
+    class LegacyName(zipfile.ZipInfo):
+        def _encodeFilenameFlags(self, *args):
+            return raw, 0
+
+    item = LegacyName(raw.decode("cp437"))
+    item.create_system = system
+    item.extra = struct.pack("<HHBI", 0x7075, 5 + len(utf8), 1, binascii.crc32(raw)) + utf8
+    return item
 
 
 class Guest(unittest.TestCase):
@@ -126,6 +139,76 @@ class ImportBoundaries(Guest):
             z.writestr("A.app/示例", "collision")
         self.zip.write_bytes(self.zip.read_bytes().replace(b"A.app/marker", "A.app/示例".encode()))
         self.reject(self.zip, "路径")
+
+    def test_zip_unicode_path_extra_recovers_legacy_and_unflagged_names(self):
+        name = "Demo.app/Contents/Resources/中文.txt"
+        for encoding, system in (("gbk", 0), ("utf-8", 3)):
+            with self.subTest(encoding=encoding):
+                stage = Path(tempfile.mkdtemp(dir=self.tmp))
+                raw = name.encode(encoding)
+                item = unicode_zip_member(raw, name.encode(), system=system)
+                # A preceding unrelated field must not hide the Unicode path.
+                item.extra = struct.pack("<HHB", 0x5455, 1, 0) + item.extra
+                with zipfile.ZipFile(self.zip, "w") as z:
+                    z.writestr(item, b"content")
+                with zipfile.ZipFile(self.zip) as z:
+                    self.assertEqual(z.infolist()[0].orig_filename.encode("cp437"), raw)
+                    self.assertIsNone(z.testzip())
+                archive.extract(self.zip, stage)
+                self.assertEqual((stage / name).read_bytes(), b"content")
+
+    def test_zip_unicode_path_rejects_ambiguous_and_unsafe_entries(self):
+        raw = b"A.app/\xd6\xd0"
+        name = "A.app/中".encode()
+        good = unicode_zip_member(raw, name).extra
+        cases = [
+            (raw, name, good + good), (raw, name, good[:4] + b"\x02" + good[5:]),
+            (raw, name, good[:5] + bytes(4) + good[9:]), (raw, b"\xff", None),
+            (raw, name + b"\0x", None), (raw + b"\0x", name, None),
+            (raw, b"../" + name, None), (b"../" + raw, name, None),
+            (raw, name + b"/", None), (raw, name + b"/file", None),
+            (raw, b"B" + name[1:], None), (b"A.app/file", name, None),
+            (raw, name + b"/..", None), (raw, b"/" + name, None),
+            (raw, name + b"\\file", None),
+            (raw, name + b".app", None), (raw, "A.app/.中".encode(), None),
+        ]
+        for original, utf8, extra in cases:
+            with self.subTest(original=original, utf8=utf8, extra=extra):
+                item = unicode_zip_member(original, utf8)
+                if extra is not None:
+                    item.extra = extra
+                with zipfile.ZipFile(self.zip, "w") as z:
+                    z.writestr(item, b"content")
+                with self.assertRaises((ValueError, zipfile.BadZipFile)):
+                    archive.extract(self.zip, self.apps)
+                self.assertEqual(list(self.apps.iterdir()), [])
+
+    def test_zip_unicode_path_must_agree_with_explicit_utf8(self):
+        name = "A.app/甲"
+        for path in (name, "A.app/乙"):
+            item = zipfile.ZipInfo(name)
+            item.extra = unicode_zip_member(name.encode(), path.encode()).extra
+            with zipfile.ZipFile(self.zip, "w") as z:
+                z.writestr(item, b"content")
+            stage = Path(tempfile.mkdtemp(dir=self.tmp))
+            if path == name:
+                archive.extract(self.zip, stage)
+                self.assertEqual((stage / path).read_bytes(), b"content")
+            else:
+                with self.assertRaises(ValueError):
+                    archive.extract(self.zip, stage)
+
+    def test_zip_unicode_path_keeps_local_header_and_collision_checks(self):
+        raw = b"A.app/\xd6\xd0"
+        name = "A.app/中"
+        with zipfile.ZipFile(self.zip, "w") as z:
+            z.writestr(unicode_zip_member(raw, name.encode()), b"first")
+            z.writestr(name, b"second")
+        self.reject(self.zip, "路径")
+        self.zip.write_bytes(self.zip.read_bytes().replace(raw, b"B" + raw[1:], 1))
+        with self.assertRaises(zipfile.BadZipFile):
+            install.install(self.zip, self.root)
+        self.assertEqual(list(self.apps.iterdir()), [])
 
     def test_limits_and_truncation(self):
         with zipfile.ZipFile(self.zip, "w") as z:
@@ -314,6 +397,31 @@ class SignedAppInstall(Guest):
             "main": "matched", "launch": "untested",
             "components": dict(matched=0, failed=0, unchecked=0, truncated=False, samples=[])})
         self.verify_copy(install.install(self.source, self.root))
+
+    def test_confirmed_import_completes_the_login_home_without_following_existing_entries(self):
+        home = self.apps.parent
+        outside = self.tmp / "Original"
+        outside.mkdir(mode=0o755)
+        (home / "Music").symlink_to(outside)
+        (home / "Pictures").write_text("keep")
+        (home / "Downloads").mkdir(mode=0o755)
+        downloads = (home / "Downloads").stat()
+        install.install(self.source, self.root, preview=True)
+        self.assertFalse((home / "Documents").exists())
+        result = install.install(self.source, self.root)
+        self.assertEqual(result["unavailableFolders"], 2)
+        self.assertTrue((home / "Music").is_symlink())
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual((home / "Pictures").read_text(), "keep")
+        current = (home / "Downloads").stat()
+        self.assertTrue(os.path.samestat(downloads, current))
+        self.assertEqual(downloads.st_mode, current.st_mode)
+        for name in ("Desktop", "Documents", "Movies"):
+            self.assertEqual(stat.S_IMODE((home / name).stat().st_mode), 0o700)
+        (home / "Movies").rmdir()
+        same = install.install(self.source, self.root, offer_update=True)
+        self.assertTrue(same["alreadyInstalled"])
+        self.assertTrue((home / "Movies").is_dir())
 
     def add_component(self, relative):
         path = self.source / "Contents" / relative
@@ -841,6 +949,23 @@ class SignedAppInstall(Guest):
         subprocess.run(["ditto", "-c", "-k", "--keepParent", "--sequesterRsrc",
                         self.source, self.zip], check=True)
         self.verify_copy(install.install(self.zip, self.root))
+
+    def test_zip_unicode_path_preserves_declared_main_executable(self):
+        with zipfile.ZipFile(self.zip, "w") as z:
+            for path in self.source.rglob("*"):
+                name = path.relative_to(self.source.parent).as_posix()
+                if path == self.source / self.executable:
+                    z.writestr(unicode_zip_member(name.encode("gbk"), name.encode()), path.read_bytes())
+                elif path.is_symlink():
+                    entry = zipfile.ZipInfo(name)
+                    entry.create_system = 3
+                    entry.external_attr = (stat.S_IFLNK | 0o777) << 16
+                    z.writestr(entry, os.readlink(path))
+                elif path.is_file():
+                    z.write(path, name)
+        original = self.zip.read_bytes()
+        self.verify_copy(install.install(self.zip, self.root))
+        self.assertEqual(self.zip.read_bytes(), original)
 
     def test_real_unix_zip_writers_preserve_the_declared_executable(self):
         for command in (["/usr/bin/tar", "--format", "zip", "-cf", self.zip, "."],

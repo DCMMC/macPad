@@ -2,7 +2,8 @@
 #import <Foundation/Foundation.h>
 
 // Called under NSFileCoordinator on a worker queue.
-NSDictionary *MacWSRunInstaller(NSURL *url, NSString *selection, NSString *updateToken);
+NSDictionary *MacWSRunInstaller(NSURL *url, NSString *selection, NSString *updateToken,
+                                NSString *acceptedLicense, BOOL english);
 NSString *MacWSInstallationSummary(NSDictionary *result);
 // Returns the exact user-library path only for a completed or identical install.
 NSString *MacWSInstalledResultPath(NSDictionary *result);

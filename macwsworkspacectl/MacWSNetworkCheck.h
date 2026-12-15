@@ -1,6 +1,7 @@
 #pragma once
 
 #import <Foundation/Foundation.h>
+#include "../include/macws_session_result.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <sys/sysctl.h>
@@ -148,5 +149,6 @@ static int MacWSVerifyNetwork(void) {
     fprintf(stdout, "network-check pid=%d phase=%s status=%ld bytes=%lu timeout=%d code=%ld\n",
             getpid(), check.phase.UTF8String, (long)check.status, (unsigned long)check.body.length,
             [check.phase isEqualToString:@"timeout"], (long)check.code);
+    if ([check.phase isEqualToString:@"timeout"]) return MacWSCheckTimedOut;
     return [check.phase isEqualToString:@"content-matched"] ? 0 : 1;
 }

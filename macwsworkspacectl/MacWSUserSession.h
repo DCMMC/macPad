@@ -28,6 +28,28 @@ static BOOL CheckLoginDirectories(void) {
     return YES;
 }
 
+// Ask the same public Foundation API as document-based apps. Never create
+// a folder during inspection or print a path from the user's home.
+static BOOL CheckUserFolders(void) {
+    const NSSearchPathDirectory folders[] = {
+        NSDesktopDirectory, NSDocumentDirectory, NSDownloadsDirectory,
+        NSMoviesDirectory, NSMusicDirectory, NSPicturesDirectory
+    };
+    unsigned count = 0;
+    const unsigned total = sizeof(folders) / sizeof(folders[0]);
+    for (unsigned i = 0; i < total; ++i) {
+        NSURL *url = [NSFileManager.defaultManager
+            URLsForDirectory:folders[i] inDomains:NSUserDomainMask].firstObject;
+        struct stat st;
+        if (!url.isFileURL || ![url.URLByDeletingLastPathComponent.path isEqual:NSHomeDirectory()] ||
+            lstat(url.fileSystemRepresentation, &st) || !S_ISDIR(st.st_mode) ||
+            st.st_uid != geteuid() || access(url.fileSystemRepresentation, W_OK | X_OK)) continue;
+        ++count;
+    }
+    fprintf(stdout, "user-session standard-folders=%u/%u\n", count, total);
+    return count == total;
+}
+
 // Read a fixed system manifest both ways and compare the actual bytes.
 // A callback alone does not establish a working File Coordination transaction.
 static BOOL CheckCoordinatedRead(void) {
@@ -65,5 +87,6 @@ static int MacWSVerifyUserSession(void) {
             uid, name, uidR, byUID, nameR, byName, home, directories);
     fflush(stdout);
     BOOL coordination = CheckCoordinatedRead();
-    return uid && name && uidR && nameR && home && directories && coordination ? 0 : 1;
+    BOOL folders = CheckUserFolders();
+    return uid && name && uidR && nameR && home && directories && coordination && folders ? 0 : 1;
 }

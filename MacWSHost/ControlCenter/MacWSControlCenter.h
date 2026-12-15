@@ -10,8 +10,10 @@
 - (void)primaryAction;
 - (void)retryStartupAction;
 - (void)repairDesktopAction;
+- (void)checkSessionAction;
 - (void)showInstalledApps;
 - (void)chooseAppInstaller;
+- (void)chooseDocument;
 - (void)launchApplication:(UIButton *)sender;
 - (void)confirmCS2OnlineLaunch;
 - (void)openWindowPicker;

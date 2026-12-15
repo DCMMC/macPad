@@ -12,10 +12,36 @@ from . import bundle
 from .archive import bundles, extract
 from .components import directory
 from .inspection import visit_component_images
+from .license import PackageReview, ReviewRequired
 from .maintenance import LIBRARY, library, publish
 
 
 COMPONENT_BYTES = 64 << 20
+USER_FOLDERS = ("Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures")
+
+
+def _initialize_user_folders(home):
+    """Complete a minimal login home after the user has confirmed an install.
+
+    Work relative to the UID-owned home descriptor. Never traverse, replace
+    or change permissions on existing user entries, including aliases.
+    """
+    unavailable = 0
+    for name in USER_FOLDERS:
+        try:
+            try:
+                os.mkdir(name, 0o700, dir_fd=home)
+            except FileExistsError:
+                pass
+            st = os.stat(name, dir_fd=home, follow_symlinks=False)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+                unavailable += 1
+        except InterruptedError:
+            raise
+        except OSError:
+            # A failed folder creation cannot undo a committed publication.
+            unavailable += 1
+    return unavailable
 
 
 def _native_tool(stream, size):
@@ -32,7 +58,7 @@ def _component_pages(app, executable, member, missing_modes):
     remaining = COMPONENT_BYTES
     matched = failed = restored = 0
 
-    def check(stream, st, info, loader, name):
+    def check(stream, st, info, loader, name, *, plugin=False):
         nonlocal remaining, matched, failed, restored
         if st.st_size <= remaining:
             remaining -= st.st_size
@@ -40,7 +66,7 @@ def _component_pages(app, executable, member, missing_modes):
             if outcome is True:
                 # Only an explicit ZIP provenance record can opt a helper in.
                 # Use this same staged descriptor and leave source files alone.
-                if (missing_modes and stat.S_IMODE(st.st_mode) == 0o644
+                if (not plugin and missing_modes and stat.S_IMODE(st.st_mode) == 0o644
                         and st.st_nlink == 1 and st.st_uid == os.geteuid()
                         and "/".join((member, *loader, name)) in missing_modes
                         and (info is None or info.get("CFBundleExecutable") == name)
@@ -65,9 +91,10 @@ def _component_pages(app, executable, member, missing_modes):
 
 
 def install(source: Path, root: Path, *, reader=None, selected=None, preview=False,
-            offer_update=False, update=None):
+            offer_update=False, update=None, language="zh", accepted_license=None):
     if sum([bool(preview), bool(offer_update), update is not None]) > 1:
         raise ValueError("请只选择一种安装操作")
+    review = PackageReview(language, accepted_license, preview=preview)
     root = root.resolve(strict=True)
     folder = root / LIBRARY.lstrip("/")
     with library(root, create=True) as (home, apps):
@@ -77,11 +104,20 @@ def install(source: Path, root: Path, *, reader=None, selected=None, preview=Fal
         with tempfile.TemporaryDirectory(prefix=".macpad-import-", dir=folder) as temp:
             stage = Path(temp)
             before = source.lstat()
-            missing_modes = extract(source, stage, reader, guest_version=guest)
+            try:
+                missing_modes = extract(source, stage, reader, guest_version=guest, review=review)
+            except ReviewRequired:
+                # Stop before extracting a licensed payload. Recheck the
+                # provider file before showing even the license to the user.
+                if not review.pending:
+                    raise
+            review.verify()
             after = source.lstat()
             if (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
                     after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
                 raise ValueError("安装期间源文件发生变化，请重新选择")
+            if review.pending and not preview:
+                return dict(installed=False, licenseReview=review.pending)
             found = sorted(bundles(stage))
             if not found:
                 raise ValueError("未找到独立的 Mac 应用，请选择包含 .app 的安装包")
@@ -89,7 +125,10 @@ def install(source: Path, root: Path, *, reader=None, selected=None, preview=Fal
                 raise ValueError("安装包包含的应用过多")
             choices = {app.relative_to(stage).as_posix(): app for app in found}
             if selected is None and len(found) > 1:
-                return {"choices": list(choices)}
+                result = {"choices": list(choices)}
+                if review.pending:
+                    result["licenseReview"] = review.pending
+                return result
             app = choices.get(selected) if selected is not None else found[0]
             if not app:
                 raise ValueError("安装包中找不到选中的应用")
@@ -100,7 +139,15 @@ def install(source: Path, root: Path, *, reader=None, selected=None, preview=Fal
             if restored:
                 result["restoredExecutables"] = restored
             result.update(path=LIBRARY + app.name, installed=False)
+            if review.fonts is not None:
+                result["privateFonts"] = len(list(review.fonts.iterdir()))
+            if review.pending:
+                result["licenseReview"] = review.pending
             if not preview:
                 result.update(publish(root, home, apps, app, result,
-                                      offer_update=offer_update, update=update))
+                                      offer_update=offer_update, update=update, fonts=review.fonts))
+                if result["installed"] or result.get("alreadyInstalled"):
+                    skipped = _initialize_user_folders(home)
+                    if skipped:
+                        result["unavailableFolders"] = skipped
             return result

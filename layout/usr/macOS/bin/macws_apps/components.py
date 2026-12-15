@@ -37,8 +37,8 @@ class _LimitReached(Exception):
     pass
 
 
-def executable_header(stream, size):
-    """Distinguish loose MH_EXECUTE tools from executable-mode data and dylibs.
+def executable_header(stream, size, *, plugin=False, declared_bundle=False):
+    """Identify MH_EXECUTE tools or a declared, loadable plug-in image.
 
     A universal image's first slice identifies its file type even for an
     Intel-only tool. The normal parser still checks the native slices.
@@ -60,14 +60,21 @@ def executable_header(stream, size):
         stream.seek(start)
         header = stream.read(16)
         break
-    return (len(header) >= 16 and header[:4] == b"\xcf\xfa\xed\xfe" and
-            struct.unpack_from("<I", header, 12)[0] == 2)
+    if len(header) < 16 or header[:4] != b"\xcf\xfa\xed\xfe":
+        return False
+    kind = struct.unpack_from("<I", header, 12)[0]
+    if not plugin:
+        return kind == 2  # MH_EXECUTE
+    # Some Ventura NSBundle plug-ins have a dylib principal image. Do not
+    # treat arbitrary dylibs in a resource directory as plug-ins.
+    return kind == 8 or (kind == 6 and declared_bundle)
 
 
-def inspect_components(contents, main, check, *, stable=False):
+def inspect_components(contents, main, check, *, stable=False, plugins=False):
     kinds = dict.fromkeys(_KINDS.values(), 0)
     report = dict(count=0, kinds=kinds, attention=0, samples=[], truncated=False)
     remaining = _MAX_ENTRIES
+    optional_plugins = []
 
     def entries(base, folder, visit, prefix=("Contents",)):
         # scandir is lazy. Bound even directories full of irrelevant files.
@@ -103,6 +110,12 @@ def inspect_components(contents, main, check, *, stable=False):
     def candidate(parent, item, prefix, *, tools=False):
         kind = _KINDS.get(os.path.splitext(item.name)[1].lower())
         if not kind:
+            # Keep existing helpers first in the component and page budgets.
+            # Remember only names from this bounded walk, never DirEntry fds.
+            if (plugins and prefix == ("Contents", "PlugIns")
+                    and item.is_dir(follow_symlinks=False)):
+                optional_plugins.append(item.name)
+                return
             if not tools or not item.is_file(follow_symlinks=False):
                 return
             if (item.name.endswith(".macws-preload-backup") or
@@ -112,12 +125,14 @@ def inspect_components(contents, main, check, *, stable=False):
             raise _LimitReached
         loader = prefix + (item.name, "Contents", "MacOS") if kind else prefix
         result = check(parent, item.name, loader, loose=not kind)
+        record(kind or "helper", item.name, result)
+
+    def record(kind, name, result):
         if result is None:
             return
         reason = result.get("reason")
-        kind = kind or "helper"
         report["count"] += 1
-        kinds[kind] += 1
+        kinds[kind] = kinds.get(kind, 0) + 1
         if "linked" in result:
             imports = report.setdefault("imports", dict(checked=0, linked=0))
             imports["checked"] += 1
@@ -125,7 +140,7 @@ def inspect_components(contents, main, check, *, stable=False):
             report["truncated"] |= result["truncated"]
         if reason:
             report["attention"] += 1
-            label = item.name[:64] if item.name.isprintable() and "\\" not in item.name else "?"
+            label = name[:64] if name.isprintable() and "\\" not in name else "?"
             sample = dict(kind=kind, name=label, reason=reason)
             if "dependency" in result:
                 sample["dependency"] = result["dependency"]
@@ -165,6 +180,20 @@ def inspect_components(contents, main, check, *, stable=False):
         entries(contents, "Library/LoginItems", candidate)
         entries(contents, "Library/LaunchServices", tool_or_bundle)
         entries(contents, "MacOS", tool_or_bundle)
+        if optional_plugins:
+            # Charge even a non-code candidate against the remaining plist
+            # budget. A resource directory must not provoke an unbounded scan.
+            attempts = _MAX_COMPONENTS - report["count"]
+            with directory(contents, "PlugIns") as parent:
+                for name in optional_plugins[:attempts]:
+                    loader = ("Contents", "PlugIns", name, "Contents", "MacOS")
+                    record("plugin", name, check(parent, name, loader, loose=False, plugin=True))
+            if len(optional_plugins) > attempts:
+                raise _LimitReached
+    except InterruptedError:
+        raise
+    except OSError:
+        report["truncated"] = True
     except _LimitReached:
         report["truncated"] = True
     # Unconfirmed rpaths and repeated framework versions must not crowd out

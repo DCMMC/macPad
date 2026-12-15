@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from pathlib import Path
+import binascii
 import os
 import stat
+import struct
 import subprocess
 import threading
 import zipfile
@@ -59,14 +61,65 @@ def _zip(source, dest):
     return missing_modes
 
 
+def _zip_unicode_path(item):
+    # Info-ZIP Unicode Path (0x7075). Python 3.9 ignores this field and
+    # newer zipfile versions apply it to filename but retain orig_filename
+    # for local-header checks. Always bind it to the original name bytes.
+    extra = item.extra
+    offset = 0
+    name = None
+    while offset + 4 <= len(extra):
+        tag, size = struct.unpack_from("<HH", extra, offset)
+        offset += 4
+        end = offset + size
+        if end > len(extra):
+            raise ValueError("ZIP 扩展字段不完整")
+        if tag == 0x7075:
+            if name is not None or size <= 5 or extra[offset] != 1:
+                raise ValueError("ZIP Unicode 路径字段无效或重复")
+            encoding = "utf-8" if item.flag_bits & 0x800 else "cp437"
+            raw = item.orig_filename.encode(encoding)
+            if binascii.crc32(raw) != struct.unpack_from("<I", extra, offset + 1)[0]:
+                raise ValueError("ZIP Unicode 路径校验失败")
+            name = extra[offset + 5:end].decode("utf-8")
+        offset = end
+    return name
+
+
+def _same_zip_component(old, new):
+    if old == new:
+        return True
+    # A character-set conversion must not change an ASCII component,
+    # turn a hidden directory into a visible one, or move a bundle boundary.
+    return (not old.isascii() and not new.isascii()
+            and old.startswith(".") == new.startswith(".")
+            and old.lower().endswith(".app") == new.lower().endswith(".app"))
+
+
 def _zip_member_name(item):
-    if item.orig_filename != item.filename or item.flag_bits & 1:
+    original = item.orig_filename
+    if item.flag_bits & 1 or "\0" in original:
         raise ValueError("无法读取加密或名称异常的 ZIP 文件")
-    name = item.filename
+    unicode_path = _zip_unicode_path(item)
+    name = unicode_path if unicode_path is not None else original
+    if item.filename not in (original, name) or "\0" in name:
+        raise ValueError("ZIP 文件名异常")
+    if name != original:
+        # A legacy encoding can change non-ASCII text, not the directory
+        # structure or a name already marked as UTF-8. Validate both paths.
+        old = original.removeprefix("./").removesuffix("/")
+        new = name.removeprefix("./").removesuffix("/")
+        left, right = parts_of(old), parts_of(new)
+        if (item.flag_bits & 0x800 or original.endswith("/") != name.endswith("/")
+                or original.startswith("./") != name.startswith("./")
+                or len(left) != len(right) or _wanted(old) != _wanted(new)
+                or not all(_same_zip_component(a, b) for a, b in zip(left, right))):
+            raise ValueError("ZIP Unicode 路径与原始文件名冲突")
     # macOS ditto and zip can store UTF-8 names without setting bit 11.
     # zipfile decoded these as CP437. Recover the original Unix bytes only
     # for strict UTF-8, keeping ZipInfo intact for local-header validation.
-    if item.create_system == 3 and not item.flag_bits & 0x800 and not name.isascii():
+    if (unicode_path is None and item.create_system == 3
+            and not item.flag_bits & 0x800 and not name.isascii()):
         try:
             name = name.encode("cp437").decode("utf-8")
         except UnicodeDecodeError:
@@ -170,7 +223,7 @@ def _dmg(source, dest, reader):
     tree.finish()
 
 
-def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=None):
+def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=None, *, review=None):
     """Return the exact ZIP member names lacking Unix modes, if any."""
     suffix = source.suffix.lower()
     if source.is_symlink():
@@ -181,7 +234,7 @@ def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=
     if not source.is_file() or source.stat().st_size > MAX_BYTES:
         raise ValueError("请选择小于 8 GiB 的安装包")
     if suffix == ".pkg":
-        extract_pkg(source, dest, guest_version=guest_version)
+        extract_pkg(source, dest, guest_version=guest_version, review=review)
         return
     missing_modes = None
     if suffix == ".zip":
@@ -196,7 +249,7 @@ def extract(source: Path, dest: Path, reader: Path | None = None, guest_version=
         if len(packages) == 1:
             payload = dest / ".payload"
             payload.mkdir()
-            extract_pkg(packages[0], payload, guest_version=guest_version)
+            extract_pkg(packages[0], payload, guest_version=guest_version, review=review)
             return None  # The inner PKG carries its own mode information.
     return missing_modes
 

@@ -2,6 +2,12 @@
 #import <Foundation/Foundation.h>
 #import "macws_app_bundle.h"
 
+static inline BOOL MacWSValidExtensionPoint(id value) {
+    return [value isKindOfClass:NSString.class] && [value length] &&
+        [value rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound &&
+        [value rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet].location == NSNotFound;
+}
+
 // A nil point selects both ExtensionKit and NSExtension declarations in
 // one containing app. A named point keeps the exact ExtensionKit contract.
 // Do not load plug-ins, recurse into helpers, or silently collapse two copies
@@ -16,8 +22,10 @@ static inline NSString *MacWSExtensionIdentifier(NSDictionary *info, NSString *p
         NSDictionary *legacy = info[@"NSExtension"];
         id ns = [legacy isKindOfClass:NSDictionary.class]
             ? legacy[@"NSExtensionPointIdentifier"] : nil;
-        if ((ex && ns && ![ex isEqual:ns]) ||
-            ![(ex ?: ns) isKindOfClass:NSString.class] || ![ex ?: ns length]) return @"";
+        // A single bundle can advertise two distinct extension points. Validate
+        // every present declaration independently, including its container.
+        if ((!attributes && !legacy) || (attributes && !MacWSValidExtensionPoint(ex)) ||
+            (legacy && !MacWSValidExtensionPoint(ns))) return @"";
     }
     NSString *identifier = info[@"CFBundleIdentifier"];
     return [identifier isKindOfClass:NSString.class] && identifier.length <= 255 &&
@@ -62,7 +70,15 @@ static inline NSArray<NSDictionary *> *MacWSExtensionCandidates(
                 return nil;
             }
             [seen addObject:identifier];
-            [rows addObject:@{@"url":url, @"identifier":identifier}];
+            NSMutableDictionary *row = [@{@"url":url, @"identifier":identifier} mutableCopy];
+            if (!point) {
+                // Keep both names for discovery but register this URL only once.
+                row[@"EXExtensionPointIdentifier"] =
+                    info[@"EXAppExtensionAttributes"][@"EXExtensionPointIdentifier"];
+                row[@"NSExtensionPointIdentifier"] =
+                    info[@"NSExtension"][@"NSExtensionPointIdentifier"];
+            }
+            [rows addObject:[row copy]];
         }
     }
     return [rows copy];

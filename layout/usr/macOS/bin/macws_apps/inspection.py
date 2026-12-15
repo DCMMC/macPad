@@ -54,14 +54,14 @@ def _plist(parent, name):
         return data
 
 
-def _imports(binary, size):
+def _imports(binary, size, *, plugin=False):
     # The installer's inspect() can restore execute permission on a staged ZIP.
     # Reuse only its read-only slice parser here. Never read full executables.
     slices = {}
     for index, (start, length) in enumerate(bundle.native_slices(binary, size)):
         if index >= 4:
             raise ValueError("too many native slices")
-        result = bundle._inspect_slice(binary, start, length, allow_catalyst=True)
+        result = bundle._inspect_slice(binary, start, length, allow_catalyst=True, plugin=plugin)
         if result:
             subtype, details = result
             slices[subtype] = details
@@ -104,10 +104,10 @@ def _scan_bundle(app, guest, *, check_imports):
         return result
 
 
-def _scan_image(stream, st, guest, info, app, *, loader=None, budget=None):
+def _scan_image(stream, st, guest, info, app, *, loader=None, budget=None, plugin=False):
     if stream.read(2) == b"#!":
         return dict(preflight="unsupported", reason="script-launcher")
-    images = _imports(stream, st.st_size)
+    images = _imports(stream, st.st_size, plugin=plugin)
     if not images:
         return dict(preflight="unsupported", reason="no-arm64-image")
     subtype = 0 if 0 in images else next(iter(images))
@@ -132,11 +132,11 @@ def _scan_image(stream, st, guest, info, app, *, loader=None, budget=None):
     if loader is not None:
         if required and required > bundle.version(guest):
             return dict(reason="requires-newer-macos")
-        if not st.st_mode & 0o111:
+        if not plugin and not st.st_mode & 0o111:
             return dict(reason="missing-execute-bit")
         if app is None:
             return {}
-        report = imports.report(app, component_loader=loader, budget=budget)
+        report = imports.report(app, component_loader=loader, budget=budget, plugin=plugin)
         child = dict(linked=linked, truncated=report["truncated"])
         for key in ("missing", "unresolved"):
             if report[key]:
@@ -162,16 +162,17 @@ def _scan_image(stream, st, guest, info, app, *, loader=None, budget=None):
 def _components(contents, guest, main, app):
     budget = ProbeBudget()
 
-    def scan(stream, st, info, loader, name):
-        return _scan_image(stream, st, guest, info or {}, app, loader=loader, budget=budget)
+    def scan(stream, st, info, loader, name, *, plugin=False):
+        return _scan_image(stream, st, guest, info or {}, app, loader=loader, budget=budget,
+                           plugin=plugin)
 
     return visit_component_images(contents, main, scan)
 
 
 def visit_component_images(contents, main, visit, *, stable=False):
     """Visit already-opened images. The caller chooses the work per descriptor."""
-    def check(parent, name, loader, loose):
-        known_image = not loose
+    def check(parent, name, loader, loose, *, plugin=False):
+        known_image = not loose and not plugin
         try:
             if loose:
                 with _file(parent, name, 4 << 30) as (stream, st):
@@ -181,8 +182,21 @@ def visit_component_images(contents, main, visit, *, stable=False):
                     stream.seek(0)
                     return visit(stream, st, None, loader, name)
             with _directory(parent, name, "Contents") as child:
-                stem = os.path.splitext(name)[0]
+                # Unlike helper bundles, unknown plug-in formats require an
+                # explicit executable and a physical, loadable bundle image.
+                stem = None if plugin else os.path.splitext(name)[0]
                 with _open_image(child, child_name=stem) as (stream, st, info, executable):
+                    if plugin:
+                        principal = info.get("NSPrincipalClass")
+                        declared = (info.get("CFBundlePackageType") == "BNDL" and
+                                    isinstance(principal, str) and bool(principal.strip()))
+                        if (st.st_nlink != 1 or os.path.samestat(main, st)
+                                or not executable_header(stream, st.st_size, plugin=True,
+                                                         declared_bundle=declared)):
+                            return None
+                        known_image = True
+                        stream.seek(0)
+                        return visit(stream, st, info, loader, executable, plugin=True)
                     return visit(stream, st, info, loader, executable)
         except InterruptedError:
             raise
@@ -191,7 +205,7 @@ def visit_component_images(contents, main, visit, *, stable=False):
         except _ERRORS:
             return dict(reason="unverified-image") if known_image else None
 
-    return inspect_components(contents, main, check, stable=stable)
+    return inspect_components(contents, main, check, stable=stable, plugins=True)
 
 
 def inspect_row(root, guest, path, *, matrix=False):

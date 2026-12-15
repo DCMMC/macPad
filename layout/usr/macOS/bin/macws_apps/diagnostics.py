@@ -45,9 +45,8 @@ def _runtime(loads):
 
 def _local_file(app, path, loader):
     """Return True, False or None (indeterminate). Never follow an external link."""
-    # Only direct imports of MH_EXECUTE images are inspected. Both tokens
-    # refer to that executable's own directory. Walk from the outer bundle
-    # to permit shared frameworks without following links outside the app.
+    # The caller selects the directory for each token. Walk from the outer
+    # bundle to permit shared frameworks without following external links.
     if not path.startswith(("@loader_path/", "@executable_path/")):
         return None
     todo = deque(loader)
@@ -134,7 +133,7 @@ class MainImports:
         self.truncated = True
         self.partial_rpaths |= rpath
 
-    def report(self, app, *, component_loader=None, budget=None):
+    def report(self, app, *, component_loader=None, budget=None, plugin=False):
         missing, unresolved = [], []
         budget = budget or ProbeBudget()
         loader = component_loader or ("Contents", "MacOS")
@@ -155,7 +154,11 @@ class MainImports:
                     truncated = unknown = True
                     continue
                 budget.remaining -= 1
-                local = _local_file(app, candidate, loader)
+                # MH_BUNDLE is loaded into the app. MH_EXECUTE helpers retain
+                # their own executable directory for both tokens.
+                base = (("Contents", "MacOS") if plugin and candidate.startswith("@executable_path/")
+                        else loader)
+                local = _local_file(app, candidate, base)
                 if local:
                     break
                 unknown |= local is None

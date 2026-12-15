@@ -47,6 +47,7 @@
 #define MACWS_CONTROL_KEY_PROVIDER_SOURCE_PATH "provider_source_path"
 #define MACWS_CONTROL_KEY_PROVIDER_DESTINATION_PATH "provider_destination_path"
 #define MACWS_CONTROL_KEY_WEB_URL "web_url"
+#define MACWS_CONTROL_KEY_CHECK_MODE "check_mode"
 
 #define MACWS_CONTROL_OP_STATUS "status"
 #define MACWS_CONTROL_OP_START "start"
@@ -65,6 +66,8 @@
 #define MACWS_CONTROL_OP_OPEN_DOCUMENTS "open-documents"
 #define MACWS_CONTROL_OP_STAGE_PROVIDER_FILE "stage-provider-file"
 #define MACWS_CONTROL_OP_OPEN_WEB_URL "open-web-url"
+// Optional, Host-initiated native diagnostics. "local" or "network" only.
+#define MACWS_CONTROL_OP_CHECK_SESSION "check-session"
 
 #define MACWS_VSCODE_URL_SOCKET_PATH "/private/tmp/macws_vscode_url.sock"
 #define MACWS_VSCODE_URL_MAX_BYTES 8192u

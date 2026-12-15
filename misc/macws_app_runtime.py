@@ -42,9 +42,10 @@ def rules(pid):
     doc = (host + rf"open-documents app=/[^\r\n]+\.app pid={pid} "
            r"nonce=[0-9a-f]{16} count=[1-9][0-9]* result=")
     ext = host + rf"system-settings extension owner={pid} result="
+    denied = kernel + rf"System Policy: (?:[^\[\]():]|\([A-Za-z -]+\))+\({pid}\) deny\(1\) "
     expressions = {
-        "xpc-lookup-denied": kernel + rf"System Policy: (?:[^\[\]():]|\([A-Za-z -]+\))+\({pid}\) "
-                             r"deny\(1\) mach-lookup (?P<service>[\w.-]+) \(xpc\)",
+        "xpc-lookup-denied": denied + r"mach-lookup (?P<service>[\w.-]+) \(xpc\)",
+        "dynamic-code-denied": denied + "dynamic-code-generation",
         "exec-path-failed": sandbox + r"\(err=2\) failed to set executable path",
         "exec-policy-failed": sandbox + r"\(err=1\) failed to apply exec policy",
         "web-process-launch-failed": web + r"didFinishLaunching: Invalid connection "
@@ -56,7 +57,24 @@ def rules(pid):
         "document-ack-timeout": doc + "ack-timeout",
         "extension-observed": ext + r"process-observed pid=[1-9][0-9]* executable=/.+ content=unverified",
         "extension-missing": ext + "missing-process",
+        # These describe only the macOS client checks, never a browser's UI.
+        "foundation-content-matched": rf"network-check pid={pid} phase=content-matched "
+                                      r"status=200 bytes=(?P<size>[1-9][0-9]{0,4}) timeout=0 code=0",
+        "foundation-check-failed": rf"network-check pid={pid} phase=(?:network-error|content-mismatch|"
+                                   r"credentials-refused|redirect-refused|too-large|unexpected-response|timeout) "
+                                   r"status=(?:0|[1-5][0-9]{2}) bytes=[0-9]{1,5} timeout=[01] code=-?[0-9]{1,10}",
     }
+    for source in ("local", "https"):
+        prefix = rf"web-check pid={pid} source={source} phase="
+        expressions[f"webkit-{source}-rendered"] = prefix + "content-rendered timeout=0 code=0"
+        expressions[f"webkit-{source}-terminated"] = prefix + "process-terminated timeout=0 code=0"
+        expressions[f"webkit-{source}-failed"] = prefix + (
+            r"(?:(?:no-navigation|provisional-error|navigation-error|unexpected-url|redirect|"
+            r"unexpected-response|unexpected-document|dom-error|snapshot-error) timeout=0|"
+            r"(?:request|provisional|response|commit|document|snapshot) timeout=1) code=-?[0-9]{1,10}")
+        expressions[f"webkit-{source}-progress"] = (
+            rf"web-progress pid={pid} source={source} last="
+            r"(?P<last>request|provisional|response|commit|document|snapshot) status=(?:0|[1-5][0-9]{2})")
     return [(key, re.compile(pattern).fullmatch) for key, pattern in expressions.items()]
 
 
@@ -176,6 +194,10 @@ def summarize(pid, data, truncated=False, *, services=None):
         for label, matches in patterns:
             match = matches(record)
             if match:
+                if label == "foundation-content-matched" and int(match["size"]) > 65536:
+                    break
+                if label.endswith("-progress"):
+                    label = label + "-" + match["last"]
                 counts[label] += 1
                 if services is not None and label == "xpc-lookup-denied":
                     denials[match["service"]] += 1

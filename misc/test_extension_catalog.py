@@ -26,9 +26,14 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSError *error = nil;
     NSArray *rows = MacWSExtensionCandidates(paths, *argv[3] ? @(argv[3]) : nil, &error);
     if (!rows) return error ? 1 : 3;
-    for (NSDictionary *row in rows)
-        printf("%s\t%s\n", [row[@"identifier"] UTF8String],
+    for (NSDictionary *row in rows) {
+        printf("%s\t%s", [row[@"identifier"] UTF8String],
                [row[@"url"] fileSystemRepresentation]);
+        if (!*argv[3])
+            printf("\t%s\t%s", [row[@"EXExtensionPointIdentifier"] UTF8String] ?: "-",
+                   [row[@"NSExtensionPointIdentifier"] UTF8String] ?: "-");
+        printf("\n");
+    }
 } }
 """
         subprocess.run(["clang", "-x", "objective-c", "-", "-fobjc-arc", "-Wall", "-Wextra",
@@ -77,17 +82,50 @@ int main(int argc, char **argv) { @autoreleasepool {
         (self.two / "Alias.appex").symlink_to(self.a)
         self.assertFalse(self.scan(1))
 
-
-    def test_user_bundle_includes_legacy_declarations_and_rejects_conflicts(self):
+    def test_user_bundle_keeps_both_points_in_one_record(self):
         url = self.extension(self.two, "Share", "example.share")
         path = url / "Contents/Info.plist"
         info = {"CFBundleIdentifier": "example.share",
                 "NSExtension": {"NSExtensionPointIdentifier": "com.apple.share-services"}}
         path.write_bytes(plistlib.dumps(info))
         self.assertEqual(len(self.scan()), 2)
-        self.assertEqual(len(self.scan(point="")), 3)
-        info["EXAppExtensionAttributes"] = {"EXExtensionPointIdentifier": "example.conflict"}
-        path.write_bytes(plistlib.dumps(info))
+        expected = [f"example.one\t{self.a}\texample.viewer\t-",
+                    f"example.two\t{self.b}\texample.viewer\t-"]
+        for ex in (None, "com.apple.share-services", "example.picker"):
+            with self.subTest(ex=ex):
+                if ex:
+                    info["EXAppExtensionAttributes"] = {"EXExtensionPointIdentifier": ex}
+                content = plistlib.dumps(info)
+                path.write_bytes(content)
+                self.assertEqual(self.scan(point=""), expected + [
+                    f"example.share\t{url}\t{ex or '-'}\tcom.apple.share-services"])
+                self.assertEqual(path.read_bytes(), content)
+                # A named point still matches only the ExtensionKit declaration.
+                self.assertEqual(self.scan(point="com.apple.share-services"),
+                                 [f"example.share\t{url}"] if ex == "com.apple.share-services" else [])
+
+    def test_user_rejects_malformed_declaration_even_beside_valid_one(self):
+        path = self.b / "Contents/Info.plist"
+        for key, field, other, other_field in (
+                ("EXAppExtensionAttributes", "EXExtensionPointIdentifier",
+                 "NSExtension", "NSExtensionPointIdentifier"),
+                ("NSExtension", "NSExtensionPointIdentifier",
+                 "EXAppExtensionAttributes", "EXExtensionPointIdentifier")):
+            for bad in ([], "bad", {}, {field: 1}, {field: ["bad"]}, {field: ""},
+                        {field: " "}, {field: "bad\0name"}):
+                with self.subTest(key=key, bad=bad):
+                    info = {"CFBundleIdentifier": "example.two", key: bad,
+                            other: {other_field: "example.good"}}
+                    path.write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+                    self.assertFalse(self.scan(1, point=""))
+
+    def test_user_requires_a_point_and_rejects_duplicate_bundle_identifiers(self):
+        path = self.b / "Contents/Info.plist"
+        path.write_bytes(plistlib.dumps({"CFBundleIdentifier": "example.two"}))
+        self.assertFalse(self.scan(1, point=""))
+        path.write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": "example.one",
+            "NSExtension": {"NSExtensionPointIdentifier": "example.other"}}))
         self.assertFalse(self.scan(1, point=""))
 
     def test_user_extension_scan_never_publishes_partial_set(self):

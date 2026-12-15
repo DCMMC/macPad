@@ -1,6 +1,7 @@
 #import "MacWSAppInstaller.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "MacWSAppInspection.h"
+#import "MacWSPackageLicense.h"
 
 static NSString *Text(NSString *zh, NSString *en) {
     return [[NSUserDefaults.standardUserDefaults stringForKey:@"MacWSControlCenterLanguage"]
@@ -12,6 +13,7 @@ static NSString *Text(NSString *zh, NSString *en) {
 
 @implementation MacWSAppInstaller {
     NSURL *_source;
+    NSString *_acceptedLicense;
     void (^_opened)(NSString *);
     UILabel *_status;
     UIButton *_action;
@@ -127,6 +129,7 @@ static NSString *Text(NSString *zh, NSString *en) {
     (void)controller;
     if (_scoped) [_source stopAccessingSecurityScopedResource];
     _source = urls.firstObject;
+    _acceptedLicense = nil;
     _scoped = [_source startAccessingSecurityScopedResource];
     [self showSource];
 }
@@ -143,6 +146,7 @@ static NSString *Text(NSString *zh, NSString *en) {
     } else if (!_source) {
         [self chooseFile];
     } else {
+        _acceptedLicense = nil;
         [self installSelection:nil update:nil];
     }
 }
@@ -156,12 +160,14 @@ static NSString *Text(NSString *zh, NSString *en) {
     _status.text = Text(@"正在读取安装包并检查应用，请保持 macPad 在前台…",
                         @"Reading package and checking the app. Keep macPad in front…");
     NSURL *source = _source;
+    NSString *accepted = _acceptedLicense;
+    BOOL english = [Text(@"zh", @"en") isEqualToString:@"en"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         __block NSDictionary *result = nil;
         NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
         NSError *error = nil;
         [coordinator coordinateReadingItemAtURL:source options:0 error:&error byAccessor:^(NSURL *url) {
-            result = MacWSRunInstaller(url, selection, token);
+            result = MacWSRunInstaller(url, selection, token, accepted, english);
         }];
         dispatch_async(dispatch_get_main_queue(), ^{
             [self showResult:result error:error selection:selection];
@@ -174,6 +180,19 @@ static NSString *Text(NSString *zh, NSString *en) {
     self.navigationController.modalInPresentation = NO;
     self.navigationItem.leftBarButtonItem.enabled = YES;
     _action.enabled = YES;
+    if (!error && result[@"licenseReview"]) {
+        [self showSource];
+        _acceptedLicense = nil;
+        NSURL *source = _source;
+        if (![result[@"licenseReview"] isKindOfClass:NSDictionary.class]) return;
+        MacWSPresentPackageLicense(self, result[@"licenseReview"],
+                                  [Text(@"zh", @"en") isEqualToString:@"en"], ^(NSString *token) {
+            if (!token || self->_source != source || !self.viewIfLoaded.window) return;
+            self->_acceptedLicense = [token copy];
+            [self installSelection:selection update:nil];
+        });
+        return;
+    }
     NSArray *choices = result[@"choices"];
     if ([choices isKindOfClass:NSArray.class] && choices.count) {
         [self showSource];
@@ -212,6 +231,7 @@ static NSString *Text(NSString *zh, NSString *en) {
         return;
     }
     NSString *installedPath = error ? nil : MacWSInstalledResultPath(result);
+    _acceptedLicense = nil;
     if (installedPath) {
         _path = installedPath;
         NSString *heading = [result[@"alreadyInstalled"] isEqual:@YES]

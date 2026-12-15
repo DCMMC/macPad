@@ -43,6 +43,7 @@
 #import "macws_text_input.h"
 #import "macws_window_configuration.h"
 #import "Compatibility/MacWSScrollInputPolicy.h"
+#import "Compatibility/MacWSPackageFonts.h"
 #include "Compatibility/MacWSProcessEnvironment.h"
 #import "MacWSInputLatency.h"
 
@@ -13462,6 +13463,7 @@ static void MacWSInstallAppInputBridgeNow(void) {
     }
     if (dockEndpoint) MacWSPublishDockExposeState(NO);
     if (!dockEndpoint) {
+        MacWSObservePackageFonts();
         MacWSInstallUnityRelativePointerContract();
         if (!MacWSOriginalUnitySetShowCursor)
             MacWSScheduleUnityRelativePointerContractInstall(0);

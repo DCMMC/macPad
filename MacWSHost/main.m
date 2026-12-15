@@ -31,9 +31,11 @@
 #import "MacWSAppCatalog.h"
 #import "MacWSAppCatalogPicker.h"
 #import "MacWSAppInstaller.h"
+#import "MacWSDocumentOpen.h"
 #import "MacWSAppInspection.h"
 #import "ControlCenter/MacWSControlCenter.h"
 #import "ControlCenter/MacWSControlStyle.h"
+#import "ControlCenter/MacWSSessionCheck.h"
 #import "MacWSInteropClient.h"
 #import "MacWSImportPreview.h"
 #import "MacWSMenuClient.h"
@@ -433,7 +435,7 @@ static NSDictionary *MacWSPublishInitialSceneSizeRequest(
 - (void)performURLAction:(NSString *)action;
 - (void)resetPerformanceMeasurementForTargetPID:(int32_t)targetPID;
 - (void)launchApplicationIdentifier:(NSString *)identifier;
-- (void)openExternalDocumentURL:(NSURL *)url;
+- (void)openExternalDocumentURL:(NSURL *)url batch:(NSObject *)batch;
 - (void)setFullscreenWorkspaceEnabled:(BOOL)enabled;
 - (void)openWindowInCurrentScene:(MacWSStreamWindow *)window
                           reason:(NSString *)reason;
@@ -1675,6 +1677,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     BOOL _statusPending;
     uint64_t _statusRevision;
     uint64_t _operationRevision;
+    NSObject *_openRequest;
     uint64_t _appSearchRevision;
     UIButton *_crossAppDragButton;
     UIButton *_crossAppDragSurface;
@@ -5550,6 +5553,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
 // Reuse the coordinated copy from Files. An app may have received the
 // original request even when its reply was lost. Never replay on its behalf.
 - (void)offerDocumentHandler:(NSDictionary *)arguments failure:(NSString *)failure {
+    uint64_t operation = _operationRevision;
     NSArray *paths = arguments[@MACWS_CONTROL_KEY_DOCUMENT_PATHS];
     if (paths.count != 1 || arguments[@MACWS_CONTROL_KEY_APP_PATH] ||
         self.presentedViewController || !self.viewIfLoaded.window ||
@@ -5564,13 +5568,15 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     __weak typeof(self) weakSelf = self;
     dispatch_block_t chooseApp = ^{
         typeof(self) owner = weakSelf;
-        if (!owner.viewIfLoaded.window ||
+        if (!owner.viewIfLoaded.window || operation != owner->_operationRevision ||
             owner.view.window.windowScene.activationState != UISceneActivationStateForegroundActive)
             return;
         [owner->_metalView releaseHardwareKeyboardState];
         [MacWSAppCatalogPicker presentFrom:owner query:@"" english:MacWSControlCenterUsesEnglish()
             document:document.lastPathComponent open:^(NSString *guestPath) {
-                [weakSelf ensureWorkspaceForOpen:^(BOOL ready) {
+                typeof(self) current = weakSelf;
+                if (!current || operation != current->_operationRevision || !guestPath.length) return;
+                [current ensureWorkspaceForOpen:^(BOOL ready) {
                     if (!ready) return;
                     [weakSelf runOperation:@MACWS_CONTROL_OP_OPEN_DOCUMENTS
                         arguments:@{@MACWS_CONTROL_KEY_APP_PATH: guestPath,
@@ -5584,7 +5590,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         [alert addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"预览", @"Preview")
             style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
                 typeof(self) owner = weakSelf;
-                if (!owner.viewIfLoaded.window ||
+                if (!owner.viewIfLoaded.window || operation != owner->_operationRevision ||
                     owner.view.window.windowScene.activationState != UISceneActivationStateForegroundActive)
                     return;
                 [owner->_metalView releaseHardwareKeyboardState];
@@ -5599,8 +5605,39 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     [self presentViewController:alert animated:YES completion:nil];
 }
 
+- (void)clearPendingApplicationWindow {
+    ++_pendingApplicationRequest;
+    _pendingApplicationWindowPID = 0;
+    _pendingApplicationIdentifier = nil;
+    _pendingApplicationWindowAttempts = 0;
+    _pendingApplicationWindowRetryScheduled = NO;
+    _pendingApplicationCandidateWindowID = 0;
+    _pendingApplicationCandidateSince = 0;
+}
+
+- (void)expirePendingDocumentWindowAfterDelivery {
+    // An AppKit ACK may precede window publication. Give late documents a
+    // passive interval after polling ends. Preview previously published its
+    // first window ~23 s after dispatch. Only the automatic presentation
+    // expires here; the file is never sent again and the app stays open.
+    uint64_t request = _pendingApplicationRequest;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC),
+                   dispatch_get_main_queue(), ^{
+        typeof(self) owner = weakSelf;
+        if (owner && owner->_pendingApplicationRequest == request)
+            [owner clearPendingApplicationWindow];
+    });
+}
+
 - (void)runOperation:(NSString *)operation arguments:(NSDictionary *)arguments {
+    // Several documents can belong to the same Files delivery. Keep its
+    // other imports live, but only follow the latest submitted window.
+    if (![operation isEqualToString:@MACWS_CONTROL_OP_OPEN_DOCUMENTS]) _openRequest = nil;
     uint64_t operationRevision = ++_operationRevision;
+    // Retire the previous owner on submission, including when this request
+    // fails. An old catalog can still arrive while the new reply is pending.
+    [self clearPendingApplicationWindow];
     [self setControlsEnabled:NO];
     NSString *submitted = [operation isEqualToString:
         @MACWS_CONTROL_OP_REPAIR_DESKTOP]
@@ -5611,12 +5648,14 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     [self setNotice:submitted success:YES];
     [_controlClient performOperation:operation arguments:arguments
         completion:^(NSDictionary<NSString *,id> *reply) {
+            if (operationRevision != self->_operationRevision) return;
             BOOL ok = [reply[@"ok"] boolValue];
             [self setNotice:reply[@"message"] ?: @"操作完成" success:ok];
             [self applyStatus:reply];
+            // applyStatus: can synchronously submit the bootstrap launch.
+            if (operationRevision != self->_operationRevision) return;
             BOOL pathLaunch = [operation isEqualToString:@MACWS_CONTROL_OP_LAUNCH_PATH];
-            if (!ok && operationRevision == self->_operationRevision &&
-                [operation isEqualToString:@MACWS_CONTROL_OP_OPEN_DOCUMENTS])
+            if (!ok && [operation isEqualToString:@MACWS_CONTROL_OP_OPEN_DOCUMENTS])
                 [self offerDocumentHandler:arguments failure:reply[@"message"]];
             if (!ok && (pathLaunch || [operation isEqualToString:@MACWS_CONTROL_OP_LAUNCH_APP])) {
                 NSString *path = reply[@MACWS_CONTROL_KEY_APP_PATH] ?: arguments[@MACWS_CONTROL_KEY_APP_PATH];
@@ -5646,10 +5685,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
                 }
                 int32_t launchedPID =
                     (int32_t)[reply[@"launched_app_pid"] intValue];
-                self->_pendingApplicationRequest++;
                 if (launchedPID > 1 && pathLaunch && [reply[@MACWS_CONTROL_KEY_WORKSPACE_PANEL] boolValue]) {
-                    self->_pendingApplicationWindowPID = 0;
-                    self->_pendingApplicationIdentifier = nil;
                     [self setFullscreenWorkspaceEnabled:YES];
                     [self hideControls];
                 } else if (launchedPID > 1) {
@@ -5660,10 +5696,8 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
                     // after the first had already become visible.
                     self->_pendingApplicationWindowPID = launchedPID;
                     self->_pendingApplicationIdentifier = identifier;
-                    self->_pendingApplicationWindowAttempts = 0;
-                    self->_pendingApplicationWindowRetryScheduled = NO;
-                    self->_pendingApplicationCandidateWindowID = 0;
-                    self->_pendingApplicationCandidateSince = 0;
+                    if ([operation isEqualToString:@MACWS_CONTROL_OP_OPEN_DOCUMENTS])
+                        [self expirePendingDocumentWindowAfterDelivery];
                     [self schedulePendingApplicationWindowRetry];
                 }
                 [self->_metalView requestStreamWindowList];
@@ -5701,12 +5735,15 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
             }]];
         [self presentViewController:confirm animated:YES completion:nil];
     } else {
-        _operationRevision++;
+        _openRequest = nil;
+        uint64_t operationRevision = ++_operationRevision;
+        [self clearPendingApplicationWindow];
         [self setControlsEnabled:NO];
         [_controlCenter showStartupRequest];
         [self setNotice:MacWSLocalized(@"正在检查环境并启动工作区…", @"Checking the workspace and starting macOS…") success:YES];
         [_controlClient startWithExperimentalMode:NO
             completion:^(NSDictionary<NSString *,id> *reply) {
+                if (operationRevision != self->_operationRevision) return;
                 BOOL ok = [reply[@"ok"] boolValue];
                 [self setNotice:reply[@"message"] ?: @"启动完成" success:ok];
                 [self applyStatus:reply];
@@ -5759,11 +5796,32 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     });
 }
 
+// Retire old replies as soon as a new open starts, including while Files,
+// the application chooser or a cold workspace start is still pending.
+- (void)beginOpenRequest:(NSObject *)request {
+    if (_openRequest == request) return;
+    _openRequest = request;
+    ++_operationRevision;
+    [self clearPendingApplicationWindow];
+    [self cancelBootstrapTerminal];
+}
+
+- (BOOL)isCurrentOpenRequest:(NSObject *)request {
+    return request && _openRequest == request && !_sceneDestructionRequested;
+}
+
 // Opening a document, a selected bundle or a freshly installed app requires
 // the same workspace. Never restart a running desktop or auto-retry a failure.
 - (void)ensureWorkspaceForOpen:(void (^)(BOOL ready))completion {
-    [self cancelBootstrapTerminal];
+    NSObject *request = [NSObject new];
+    [self beginOpenRequest:request];
+    [self ensureWorkspaceForRequest:request completion:completion];
+}
+
+- (void)ensureWorkspaceForRequest:(NSObject *)request completion:(void (^)(BOOL ready))completion {
+    if (![self isCurrentOpenRequest:request]) return;
     [_controlClient fetchStatus:^(NSDictionary<NSString *, id> *status) {
+        if (![self isCurrentOpenRequest:request]) return;
         if ([status[@"connection_error"] boolValue]) {
             [self setNotice:status[@"message"] ?: @"控制服务不可用" success:NO];
             completion(NO);
@@ -5774,6 +5832,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
                 @"Starting the macOS workspace…") success:YES];
             [self->_controlClient startWithExperimentalMode:NO
                 completion:^(NSDictionary<NSString *, id> *reply) {
+                    if (![self isCurrentOpenRequest:request]) return;
                     BOOL ready = [reply[@"ok"] boolValue];
                     if (!ready)
                         [self setNotice:reply[@"message"] ?: @"macOS 启动失败" success:NO];
@@ -5856,51 +5915,84 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         installed:^(NSString *guestPath) { [weakSelf openGuestAppPath:guestPath]; }];
 }
 
-- (void)openExternalDocumentURL:(NSURL *)url {
-    if ([url.pathExtension.lowercaseString isEqualToString:@"zip"]) {
-        // A shared ZIP can still be an ordinary document.
-        UIAlertController *options = [UIAlertController alertControllerWithTitle:url.lastPathComponent
-            message:nil preferredStyle:UIAlertControllerStyleAlert];
-        [options addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"作为文稿打开", @"Open as Document")
-            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-                [self importExternalDocumentURL:url];
-            }]];
-        [options addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"安装应用", @"Install App")
-            style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-                [self presentAppInstaller:url];
-            }]];
-        [options addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"取消", @"Cancel")
-            style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:options animated:YES completion:nil];
-        return;
-    }
-    if ([MacWSAppInstaller handlesURL:url]) {
-        [self presentAppInstaller:url];
-        return;
-    }
-    [self importExternalDocumentURL:url];
+- (void)chooseDocument {
+    if (self.presentedViewController || !self.viewIfLoaded.window) return;
+    [_controlCenter.appSearchField resignFirstResponder];
+    [_metalView releaseHardwareKeyboardState];
+    NSObject *request = [NSObject new];
+    [self beginOpenRequest:request];
+    __weak typeof(self) weakSelf = self;
+    [MacWSDocumentOpen pickFrom:self selected:^(MacWSDocumentOpen *document) {
+        [weakSelf routeDocument:document request:request shared:NO];
+    }];
 }
 
-- (void)importExternalDocumentURL:(NSURL *)url {
-    // Retain provider access while a stopped macOS workspace is starting.
-    BOOL scoped = [url startAccessingSecurityScopedResource];
-    [self ensureWorkspaceForOpen:^(BOOL ready) {
-        if (!ready) {
-            if (scoped) [url stopAccessingSecurityScopedResource];
+- (void)openExternalDocumentURL:(NSURL *)url batch:(NSObject *)batch {
+    if (!url.isFileURL) return;
+    [self beginOpenRequest:batch];
+    [self routeDocument:[[MacWSDocumentOpen alloc] initWithURL:url] request:batch shared:YES];
+}
+
+- (void)routeDocument:(MacWSDocumentOpen *)document request:(NSObject *)request shared:(BOOL)shared {
+    if (![self isCurrentOpenRequest:request]) return;
+    NSURL *url = document.url;
+    // A ZIP can be either a document or an installer. Only install it on
+    // explicit request. Preserve direct Open In for ordinary shared files.
+    if ([MacWSAppInstaller handlesURL:url]) {
+        if (![url.pathExtension.lowercaseString isEqualToString:@"zip"]) {
+            [self presentAppInstaller:url];
             return;
         }
+    } else if (shared) {
+        [self importDocument:document application:nil request:request];
+        return;
+    }
+    if (self.presentedViewController || !self.viewIfLoaded.window) return;
+    [_controlCenter.appSearchField resignFirstResponder];
+    [_metalView releaseHardwareKeyboardState];
+    BOOL english = MacWSControlCenterUsesEnglish();
+    __weak typeof(self) weakSelf = self;
+    [document offerFrom:self english:english choose:^(MacWSDocumentAction action) {
+        typeof(self) owner = weakSelf;
+        if (![owner isCurrentOpenRequest:request] || !owner.viewIfLoaded.window ||
+            owner.presentedViewController) return;
+        switch (action) {
+            case MacWSDocumentUseDefault:
+                [owner importDocument:document application:nil request:request];
+                break;
+            case MacWSDocumentChooseApp: {
+                [MacWSAppCatalogPicker presentFrom:owner query:@"" english:english
+                    document:url.lastPathComponent open:^(NSString *guestPath) {
+                        if (guestPath.length)
+                            [weakSelf importDocument:document application:guestPath request:request];
+                    }];
+                break;
+            }
+            case MacWSDocumentInstallApp:
+                [owner presentAppInstaller:url];
+                break;
+        }
+    }];
+}
+
+- (void)importDocument:(MacWSDocumentOpen *)document application:(NSString *)guestPath
+               request:(NSObject *)request {
+    [self ensureWorkspaceForRequest:request completion:^(BOOL ready) {
+        if (!ready) return;
         [self setNotice:MacWSLocalized(@"正在导入文件副本…",
             @"Importing a copy of the document…") success:YES];
-        [MacWSInteropClient importDocumentURL:url
+        // Interop acquires its own scope synchronously before scheduling the copy.
+        [MacWSInteropClient importDocumentURL:document.url
             completion:^(NSString *path, NSError *error) {
-                if (scoped) [url stopAccessingSecurityScopedResource];
+                if (![self isCurrentOpenRequest:request]) return;
                 if (!path.length || error) {
                     [self setNotice:error.localizedDescription ?: @"文件导入失败"
                              success:NO];
                     return;
                 }
-                [self runOperation:@MACWS_CONTROL_OP_OPEN_DOCUMENTS
-                    arguments:@{@MACWS_CONTROL_KEY_DOCUMENT_PATHS: @[path]}];
+                NSMutableDictionary *arguments = [@{@MACWS_CONTROL_KEY_DOCUMENT_PATHS: @[path]} mutableCopy];
+                if (guestPath.length) arguments[@MACWS_CONTROL_KEY_APP_PATH] = guestPath;
+                [self runOperation:@MACWS_CONTROL_OP_OPEN_DOCUMENTS arguments:arguments];
             }];
     }];
 }
@@ -5949,6 +6041,38 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
 
 - (void)repairDesktopAction {
     [self runOperation:@MACWS_CONTROL_OP_REPAIR_DESKTOP arguments:nil];
+}
+
+- (void)checkSessionAction {
+    if (self.presentedViewController || _controlCenter.hidden ||
+        ![MacWSSessionCheck canStartInState:MacWSControlStateFromReply(_latestStatus)]) return;
+    [_metalView releaseHardwareKeyboardState];
+    UIAlertController *options = [UIAlertController alertControllerWithTitle:
+        MacWSLocalized(@"macOS 兼容性自检", @"macOS Compatibility Check")
+        message:MacWSLocalized(
+            @"本地检查会验证用户会话与本地网页。包含联网检查还会访问 https://example.com/，验证 HTTPS 连接和网页显示。检查可能需要一分钟。",
+            @"The local check tests the user session and a local page. The network option also visits https://example.com/ to test HTTPS and page rendering. Allow up to a minute.")
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    uint64_t operation = _operationRevision;
+    void (^start)(BOOL) = ^(BOOL network) {
+        typeof(self) owner = weakSelf;
+        if (!owner) return;
+        [MacWSSessionCheck startWithClient:owner->_controlClient network:network stillActive:^BOOL{
+            typeof(self) current = weakSelf;
+            UIWindowScene *scene = current.viewIfLoaded.window.windowScene;
+            return scene && scene.activationState == UISceneActivationStateForegroundActive &&
+                !current->_sceneDestructionRequested && !current->_controlCenter.hidden &&
+                current->_operationRevision == operation;
+        }];
+    };
+    [options addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"仅检查本地", @"Local Only")
+        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) { start(NO); }]];
+    [options addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"包含联网检查", @"Include Network Check")
+        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) { start(YES); }]];
+    [options addAction:[UIAlertAction actionWithTitle:MacWSLocalized(@"取消", @"Cancel")
+        style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:options animated:YES completion:nil];
 }
 
 - (void)recoverAction {
@@ -6480,9 +6604,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         [_pendingApplicationIdentifier isEqualToString:@MACWS_CONTROL_APP_CS2_ONLINE];
     if (_pendingApplicationWindowAttempts >= (waitingForCS2 ? 80u : 20u)) {
         if (waitingForCS2) {
-            _pendingApplicationWindowPID = 0;
-            _pendingApplicationIdentifier = nil;
-            _pendingApplicationCandidateWindowID = 0;
+            [self clearPendingApplicationWindow];
             [self setNotice:MacWSLocalized(
                 @"Counter-Strike 2 窗口尚未就绪，可以再次点击打开。",
                 @"The Counter-Strike 2 window is still loading. Tap the shortcut again to open it.")
@@ -6509,6 +6631,12 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     (NSArray<MacWSStreamWindow *> *)windows {
     int32_t ownerPID = _pendingApplicationWindowPID;
     if (ownerPID <= 1) return;
+    // A retained catalog may outlive its owner. EPERM and a temporarily
+    // empty catalog are both inconclusive for a slow but live application.
+    if (kill(ownerPID, 0) != 0 && errno == ESRCH) {
+        [self clearPendingApplicationWindow];
+        return;
+    }
     MacWSStreamWindow *target = nil;
     NSUInteger targetScore = 0;
     for (MacWSStreamWindow *window in windows) {
@@ -6559,12 +6687,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         return;
     }
     NSString *identifier = _pendingApplicationIdentifier ?: @"macOS app";
-    _pendingApplicationWindowPID = 0;
-    _pendingApplicationIdentifier = nil;
-    _pendingApplicationWindowAttempts = 0;
-    _pendingApplicationWindowRetryScheduled = NO;
-    _pendingApplicationCandidateWindowID = 0;
-    _pendingApplicationCandidateSince = 0;
+    [self clearPendingApplicationWindow];
     NSString *title = target.title.length ? target.title : identifier;
     MacWSLog(@"launch-auto-window app=%@ pid=%d window=%u group=%u",
              identifier, ownerPID, target.descriptor.windowID,
@@ -6617,6 +6740,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         [self openWindowInCurrentScene:target reason:reason];
         return;
     }
+    uint64_t request = _pendingApplicationRequest;
     MacWSRequestNewScene(self.view.window.windowScene,
         target.descriptor.windowID, target.descriptor.ownerPID,
         target.descriptor.logicalGroupID,
@@ -6629,6 +6753,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         (target.descriptor.flags & MacWSStreamWindowFixedWidth) != 0,
         (target.descriptor.flags & MacWSStreamWindowFixedHeight) != 0,
         title, NO, ^(NSError *error) {
+            if (request != self->_pendingApplicationRequest) return;
             if ([error.domain isEqualToString:@"FBSWorkspaceErrorDomain"] &&
                 error.code == 2) {
                 [self openWindowInCurrentScene:target
@@ -8571,10 +8696,11 @@ static void MacWSDeduplicateWindowScenes(void) {
 }
 
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
+    NSObject *batch = [NSObject new];
     for (UIOpenURLContext *context in URLContexts) {
         if (context.URL.isFileURL) {
             [(MacWSViewController *)self.window.rootViewController
-                openExternalDocumentURL:context.URL];
+                openExternalDocumentURL:context.URL batch:batch];
             continue;
         }
         if (![context.URL.scheme.lowercaseString isEqualToString:@"macwshost"])

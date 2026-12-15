@@ -23,7 +23,9 @@ MacWSHost_FILES = main.m MacWSControlClient.m MacWSStreamClient.m \
 	Rendering/MacWSCatalystDrawableCompositor.m \
 	Launch/MacWSAppCatalog.m Launch/MacWSAppCatalogPicker.m \
 	Launch/MacWSAppInstaller.m Launch/MacWSAppInspection.m \
+	Launch/MacWSDocumentOpen.m Launch/MacWSPackageLicense.m \
 	ControlCenter/MacWSControlCenter.m ControlCenter/MacWSControlStyle.m \
+	ControlCenter/MacWSSessionCheck.m \
 	Launch/MacWSCatalystLaunchCoordinator.m \
 	Compatibility/MacWSMappedFrame.m \
 	MacWSMenuClient.m \

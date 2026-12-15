@@ -50,6 +50,25 @@ class RuntimeEvidence(unittest.TestCase):
         if code == 0:
             return json.loads(result.stdout)
 
+    def test_native_clients_are_separate_from_window_and_browser_acceptance(self):
+        local = "web-check pid=56062 source=local phase=process-terminated timeout=0 code=0"
+        https = "web-check pid=56084 source=https phase=content-rendered timeout=0 code=0"
+        net = "network-check pid=56071 phase=content-matched status=200 bytes=577 timeout=0 code=0"
+        clip = "\n".join([
+            KERNEL + "System Policy: macwsworkspacectl(56062) deny(1) dynamic-code-generation",
+            "web-progress pid=56062 source=local last=request status=0", local, https, net,
+            "prefix " + local, local + " extra", local[:-1], local.replace("56062", "560620"),
+            net.replace("200", "404"), net.replace("577", "65537"), https.replace("code=0", "code=1"),
+        ])
+        for pid, expected in [
+            (56062, {"webkit-local-terminated": 1, "webkit-local-progress-request": 1,
+                     "dynamic-code-denied": 1}),
+            (56071, {"foundation-content-matched": 1}), (56084, {"webkit-https-rendered": 1}),
+        ]:
+            result = runtime.summarize(pid, clip.encode())
+            self.assertEqual(result["counts"], expected)
+            self.assertEqual(result["acceptance"], "untested")
+
     def test_color_retries_and_redaction(self):
         color = DENIED.replace("kernel_task[0]", "\033[1;36mkernel_task\033[1;37m[0]\033[0m")
         result = self.invoke("--pid", "54723", clip="\r\r\n".join([

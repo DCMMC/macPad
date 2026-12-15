@@ -45,6 +45,9 @@ static void TestLibrary(void) {
     installed[@"update"] = token;
     assert(!MacWSInstalledResultPath(installed));
     [installed removeObjectForKey:@"update"];
+    installed[@"licenseReview"] = @{};
+    assert(!MacWSInstalledResultPath(installed));
+    [installed removeObjectForKey:@"licenseReview"];
     installed[@"path"] = @"/Applications/Two Words.app";
     assert(!MacWSInstalledResultPath(installed));
     installed[@"path"] = @"/Users/mobile/Applications/.stage/Two Words.app";
@@ -109,6 +112,9 @@ int main(void) { @autoreleasepool {
     assert([CodePageSummary(clean, YES) containsString:@"4 matched"]);
     NSString *zipSummary = MacWSInstallationSummary(@{@"codePages":clean, @"restoredExecutables":@1});
     assert([zipSummary containsString:@"ZIP"]);
+    NSString *proposal = MacWSInstallationSummary(@{@"privateFonts":@85, @"update":@"pending"});
+    assert([proposal containsString:@"85"]);
+    assert(![proposal containsString:@"saved"] && ![proposal containsString:@"已为"]);
     assert(![MacWSInstallationSummary(@{@"codePages":clean}) containsString:@"ZIP"]);
     assert(![CodePageSummary(clean, YES) containsString:@"Review"]);
     NSMutableDictionary *partial = [clean mutableCopy];
@@ -129,17 +135,22 @@ int main(void) { @autoreleasepool {
     assert(MacWSInstallationSummary(@{}).length);
     NSString *path = @"/Applications/Two Words.app";
     NSURL *source = [NSURL fileURLWithPath:@"/input/Archive.zip"];
-    assert(!RunHelper(@[@"arg", @"arg", @"arg", @"arg", @"arg", @"arg", @"arg"], 1));
+    assert(!RunHelper(@[@"1", @"2", @"3", @"4", @"5", @"6", @"7", @"8", @"9", @"10", @"11"], 1));
     assert(!RunHelper(@[@"a\0b"], 1));
     NSArray *expected = @[@"--inspect-installed", @"--", path];
     assert([RunHelper(expected, 8)[@"args"] isEqual:expected]);
     expected = @[@"--offer-update", @"--select", @"Two Words.app", @"--", @"/input/Archive.zip"];
-    assert([MacWSRunInstaller(source, @"Two Words.app", nil)[@"args"] isEqual:expected]);
+    assert([MacWSRunInstaller(source, @"Two Words.app", nil, nil, NO)[@"args"] isEqual:expected]);
     expected = @[@"--update", @"token", @"--select", @"Two Words.app", @"--", @"/input/Archive.zip"];
-    assert([MacWSRunInstaller(source, @"Two Words.app", @"token")[@"args"] isEqual:expected]);
+    assert([MacWSRunInstaller(source, @"Two Words.app", @"token", nil, NO)[@"args"] isEqual:expected]);
+    NSString *agreement = [@"a" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    expected = @[@"--update", @"token", @"--select", @"Two Words.app", @"--license-language",
+                 @"en", @"--accepted-license", agreement, @"--", @"/input/Archive.zip"];
+    assert([MacWSRunInstaller(source, @"Two Words.app", @"token", agreement, YES)[@"args"] isEqual:expected]);
+    assert(!MacWSRunInstaller(source, nil, nil, @"invalid", YES));
     expected = @[@"--remove", @"token", @"--", path];
     assert([RunHelper(expected, 8)[@"args"] isEqual:expected]);
-    assert(!MacWSRunInstaller([NSURL URLWithString:@"https://example.com/app"], nil, nil));
+    assert(!MacWSRunInstaller([NSURL URLWithString:@"https://example.com/app"], nil, nil, nil, NO));
     NSMutableDictionary *row = [@{
         @"scope":@"static-only", @"path":path, @"version":@"1.2",
         @"guest":@"13.4", @"minimum":NSNull.null, @"preflight":@"unknown",

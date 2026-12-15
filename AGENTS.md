@@ -389,6 +389,19 @@ Application-specific memory:
   admission. The original VLC 3.0.24 arm64 DMG preserved its main executable
   and failed exec policy before the first window. See
   `docs/evidence/macpad-editor-web-20261215.md`.
+- Control Center's System → Compatibility Check runs separate UID 501
+  session and offline DOM / snapshot checks. Only Include Network Check
+  adds HTTPS and the online WebKit check. On M1 the six user directories
+  and HTTPS body passed. Both WebKit runs ended at request (42). Native
+  Safari's service lookups were denied again. Count matching log lines
+  separately from app lifetimes. Keep the Safari interaction test open.
+- Imports can include private package fonts. Keep them with the exact
+  version's receipt across backup, update and restore. Register in the
+  matching app process only. Never persist license acceptance or run an
+  installer script. TextEdit and prepared Sublime passed editing and
+  saving. Calculator registered its test font without a capturable window.
+  SF Symbols 6 reached localized preview only. See
+  `docs/evidence/macpad-native-import-session-20261215.md`.
 - Keep the declared desktop Mach listeners consistent across early and
   shared-cache constructors. Application-scoped XPC bundles have distinct
   ownership and instance semantics. Use `macws_app_matrix.py --services`

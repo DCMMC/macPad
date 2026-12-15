@@ -19,7 +19,7 @@ libmachook_FILES += Compatibility/MacWSOfficeMultiplyFilter.m
 libmachook_FILES += Compatibility/MacWSSendfile.c
 libmachook_FILES += Compatibility/MacWSElectronPageAllocator.c
 libmachook_FILES += Compatibility/MacWSWeChatPageAllocator.c
-libmachook_FRAMEWORKS = AudioToolbox CoreGraphics CoreImage ImageIO IOKit IOSurface Metal
+libmachook_FRAMEWORKS = AudioToolbox CoreGraphics CoreImage CoreText ImageIO IOKit IOSurface Metal
 # -isystem: use the vendored iOS xpc headers (the theos iPhoneOS SDK ships
 # without xpc/). See ../vendor/ios-xpc/README.md.
 # Native AGX is the production target of this tree.  mac_hooks.m keeps the

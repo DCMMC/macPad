@@ -1,4 +1,4 @@
-"""Read flat, app-only macOS packages into a private staging tree.
+"""Read apps and optional companion fonts from flat macOS packages.
 
 XAR is an index, never a filesystem destination. We read only metadata and
 the referenced CPIO payloads. No installer code, receipts or ownership changes
@@ -20,7 +20,10 @@ import xml.etree.ElementTree as ET
 import zlib
 
 from .bundle import version
-from .tree import MAX_BYTES, MAX_ENTRIES, Tree, bundle_root, copy_exact, parts_of
+from .license import PackageReview, license_entry
+from .requirements import check_version_predicate
+from .tree import (MAX_BYTES, MAX_ENTRIES, MAX_FONTS, MAX_FONT_BYTES, MAX_TOTAL_FONT_BYTES,
+                   Tree, bundle_root, copy_exact, parts_of)
 
 _BLOCK = 64 * 1024
 _MAX_XML = 4 * 1024 * 1024
@@ -274,12 +277,12 @@ def _check_volume(node, guest):
 def _check_distribution(root, components, guest):
     if root.tag != "installer-gui-script":
         raise ValueError(_INVALID)
+    check_version_predicate(root, guest)
     refs = set()
     for node in root.iter():
         if node.tag == "volume-check":
             _check_volume(node, guest)
-        if node.tag in ("script", "installation-check") or \
-                node.get("require-scripts", "false") != "false":
+        if node.get("require-scripts", "false") != "false":
             raise ValueError(_UNSUPPORTED)
         if node.tag == "choice":
             if any(k in node.attrib for k in ("selected", "enabled", "start_selected", "start_enabled")):
@@ -298,14 +301,16 @@ def _check_distribution(root, components, guest):
         raise ValueError("PKG 组件不完整或需要在线安装，请下载完整的独立应用版本")
 
 
-def _components(source, heap, entries, guest):
+def _components(source, heap, entries, guest, review):
     prefixes = {p[:-1] for p in entries if p[-1] in ("PackageInfo", "Payload")}
     if not prefixes or len(prefixes) > _MAX_COMPONENTS:
         raise ValueError(_UNSUPPORTED)
     distribution = entries.get(("Distribution",))
+    license_info = None
     if distribution is not None:
         document = _xml(b"".join(_member(source, heap, distribution, _MAX_XML)))
         _check_distribution(document, prefixes, guest)
+        license_info = license_entry(document, entries, review.language)
     elif prefixes != {()}:
         raise ValueError(_UNSUPPORTED)
     for prefix in sorted(prefixes):
@@ -324,12 +329,20 @@ def _components(source, heap, entries, guest):
         if location and location != "/Applications" and not location.startswith("/Applications/"):
             raise ValueError("此 PKG 需要写入系统目录，请改用独立的 .app 版本")
         yield (parts_of(location[1:]) if location else []), payload
+    # The caller materializes the plan before touching any payload. Ask for
+    # review only after all PackageInfo manifests passed validation.
+    if license_info:
+        entry, language, kind = license_info
+        data = b"".join(_member(source, heap, entry, 256 * 1024))
+        review.check(source, language, kind, data)
 
 
 @dataclass
 class _Budget:
     entries: int
     remaining: int
+    fonts: int = 0
+    font_bytes: int = 0
 
     def charge(self, size):
         self.entries -= 1
@@ -339,30 +352,68 @@ class _Budget:
 
 
 def _header(stream):
-    """Return mode, link count, name size, file size and padding policy."""
+    """Return mode, link count, name size, file size, padding and group ID."""
     magic = _read(stream, 6)
     if magic == b"070707":
         raw = _read(stream, 70)
         if raw.strip(b"01234567"):
             raise ValueError(_INVALID)
         # ODC uses seven six-digit octal fields, mtime, namesize and filesize.
-        _, _, mode, _, _, links, _, _, name, size = struct.unpack("6s6s6s6s6s6s6s11s6s11s", raw)
-        return int(mode, 8), int(links, 8), int(name, 8), int(size, 8), False
+        dev, ino, mode, _, _, links, _, _, name, size = struct.unpack("6s6s6s6s6s6s6s11s6s11s", raw)
+        return int(mode, 8), int(links, 8), int(name, 8), int(size, 8), False, (dev, ino)
     if magic == b"070701":
         raw = _read(stream, 104)
         if raw.strip(b"0123456789abcdefABCDEF"):
             raise ValueError(_INVALID)
         # Newc uses thirteen eight-digit hexadecimal fields and aligns to 4 bytes.
         fields = [int(raw[i:i + 8], 16) for i in range(0, len(raw), 8)]
-        _, mode, _, _, links, _, size, _, _, _, _, name, _ = fields
-        return mode, links, name, size, True
+        ino, mode, _, _, links, _, size, major, minor, _, _, name, _ = fields
+        return mode, links, name, size, True, (major, minor, ino)
     raise ValueError("不支持此 PKG 的 Payload 格式，请下载普通 .app 或 ZIP 版本")
+
+
+def _companion_font(tree, budget, stream, parts, mode, links, size):
+    """Stage only flat font files. The real /Library is never a destination."""
+    if parts in (["Library"], ["Library", "Fonts"]) and stat.S_ISDIR(mode) and not size:
+        return
+    if (len(parts) != 3 or parts[1] != "Fonts" or parts[2].startswith(".")
+            or not stat.S_ISREG(mode) or mode & 0o7000 or links != 1):
+        raise ValueError("此 PKG 需要安装应用以外的文件，请改用独立的 .app 版本")
+    signatures = {".otf": (b"OTTO",), ".ttf": (b"\0\1\0\0", b"true")}
+    allowed = signatures.get(Path(parts[2]).suffix.lower())
+    if (not allowed or not 12 <= size <= MAX_FONT_BYTES or budget.fonts >= MAX_FONTS
+            or budget.font_bytes + size > MAX_TOTAL_FONT_BYTES):
+        raise ValueError("安装包中的字体不受支持或超过容量限制")
+    path = "/".join(parts)
+    tree.file(path, stream, size, 0o600)
+    with (tree.dest / path).open("rb") as staged:
+        if staged.read(4) not in allowed:
+            raise ValueError("字体内容与文件类型不符")
+    budget.fonts += 1
+    budget.font_bytes += size
+
+
+def _record_replica(groups, key, links, mode, size, tree, path):
+    # pkgbuild's ODC can repeat complete records for a shared resource.
+    # Keep each one an independent Tree file. Never link archive paths.
+    if not 2 <= links <= MAX_ENTRIES or not size:
+        raise ValueError("不支持缺少完整数据的硬链接")
+    digest = hashlib.sha256()
+    with (tree.dest / path).open("rb") as staged:
+        for chunk in iter(lambda: staged.read(_BLOCK), b""):
+            digest.update(chunk)
+    identity = (links, mode, size, bundle_root(path), digest.digest())
+    expected, count = groups.get(key, (identity, 0))
+    if expected != identity or count >= links:
+        raise ValueError("安装包内的硬链接副本不一致")
+    groups[key] = (identity, count + 1)
 
 
 def _cpio(stream, location, tree, budget):
     app_files = 0
+    replicas = {}
     while True:
-        mode, links, namesize, size, newc = _header(stream)
+        mode, links, namesize, size, newc, key = _header(stream)
         if not 1 <= namesize <= 4096:
             raise ValueError(_INVALID)
         raw = _read(stream, namesize)
@@ -377,6 +428,8 @@ def _cpio(stream, location, tree, budget):
                 raise ValueError(_INVALID)
             if not app_files:
                 raise ValueError("此 PKG 没有独立的 .app 内容，请下载完整应用")
+            if any(count != identity[0] for identity, count in replicas.values()):
+                raise ValueError("安装包内的硬链接组不完整")
             return
         budget.charge(size + namesize)
         relative = name[2:] if name.startswith("./") else name
@@ -392,6 +445,8 @@ def _cpio(stream, location, tree, budget):
             if not 26 <= size <= _MAX_XML or _read(stream, 4) != b"\0\x05\x16\x07":
                 raise ValueError(_INVALID)
             copy_exact(stream, size - 4)
+        elif parts[0] == "Library":
+            _companion_font(tree, budget, stream, parts, mode, links, size)
         elif parts[0] != "Applications":
             raise ValueError("此 PKG 需要安装应用以外的文件，请改用独立的 .app 版本")
         elif stat.S_ISDIR(mode):
@@ -400,12 +455,14 @@ def _cpio(stream, location, tree, budget):
             # Tree creates the required parent wrappers for each app.
             if bundle_root(path):
                 tree.directory(path)
-        elif links != 1 or mode & 0o7000 or not bundle_root("/".join(parts[:-1])):
+        elif mode & 0o7000 or not bundle_root("/".join(parts[:-1])):
             raise ValueError("此 PKG 含硬链接、特殊权限或非应用文件，请改用独立的 .app 版本")
         elif stat.S_ISREG(mode):
             tree.file(path, stream, size, mode & 0o777)
+            if links != 1:
+                _record_replica(replicas, key, links, mode, size, tree, path)
             app_files += 1
-        elif stat.S_ISLNK(mode) and 0 < size <= 4096:
+        elif stat.S_ISLNK(mode) and links == 1 and 0 < size <= 4096:
             tree.link(path, _read(stream, size).decode("utf-8"))
         else:
             raise ValueError(_UNSUPPORTED)
@@ -426,20 +483,24 @@ def _payload_blocks(stream):
     yield from blocks
 
 
-def extract_pkg(source: Path, dest: Path, guest_version: str | None = None) -> None:
-    """Populate only Applications/*.app bundles. No script or file is run."""
+def extract_pkg(source: Path, dest: Path, guest_version: str | None = None, *, review=None) -> None:
+    """Extract into the importer's staging area. No script or file is run."""
     tree = Tree(dest)
     budget = _Budget(MAX_ENTRIES, MAX_BYTES)
     try:
         with source.open("rb") as package:
             heap, entries = _index(package)
-            components = list(_components(package, heap, entries, guest_version))
+            components = list(_components(package, heap, entries, guest_version, review or PackageReview()))
             for location, payload in components:
                 member = _member(package, heap, payload, MAX_BYTES)
                 with io.BufferedReader(_Chunks(member)) as stream:
                     with io.BufferedReader(_Chunks(_payload_blocks(stream))) as decoded:
                         _cpio(decoded, location, tree, budget)
         tree.finish()
+        if budget.fonts:
+            if review is None:
+                raise ValueError("需要应用安装器管理随附字体")
+            review.fonts = tree.dest / "Library" / "Fonts"
     except (ET.ParseError, zlib.error, lzma.LZMAError, UnicodeError, EOFError) as exc:
         raise ValueError(_INVALID) from exc
     except OSError as exc:

@@ -30,7 +30,7 @@ static BOOL IsLibraryPath(NSString *path) {
 
 NSString *MacWSInstalledResultPath(NSDictionary *result) {
     NSString *path = result[@"path"];
-    if (result[@"error"] || result[@"update"] || !IsLibraryPath(path)) return nil;
+    if (result[@"error"] || result[@"update"] || result[@"licenseReview"] || !IsLibraryPath(path)) return nil;
     if ([result[@"alreadyInstalled"] isEqual:@YES]) {
         if (![result[@"installed"] isEqual:@NO] || !IsHexString(result[@"receipt"], 32) ||
             ![result[@"name"] isEqual:path.lastPathComponent]) return nil;
@@ -66,9 +66,10 @@ static NSString *DependencySummary(NSDictionary *result, BOOL english) {
 // package scripts or launch requests are involved in parsing an archive.
 static NSDictionary *RunHelper(NSArray<NSString *> *arguments, NSTimeInterval timeout) {
     const char *python = "/var/jb/usr/bin/python3";
-    const char *args[11] = {python, "-I", "-B", "/var/jb/usr/macOS/bin/macws_install_app.py"};
-    if (arguments.count > 6) return nil;
+    const char *args[15] = {python, "-I", "-B", "/var/jb/usr/macOS/bin/macws_install_app.py"};
+    const NSUInteger maxReply = 384 * 1024; // 256 KiB of base64-encoded license source plus JSON.
     unsigned count = 4;
+    if (arguments.count > sizeof(args) / sizeof(*args) - count - 1) return nil;
     // Keep all UTF-8 storage alive through posix_spawn, including arguments
     // obtained from temporary URLs and receipt dictionaries.
     __attribute__((objc_precise_lifetime)) NSArray *kept = arguments;
@@ -106,7 +107,7 @@ static NSDictionary *RunHelper(NSArray<NSString *> *arguments, NSTimeInterval ti
         NSTimeInterval left = deadline - NSProcessInfo.processInfo.systemUptime;
         int ready = left > 0 ? poll(&watch, 1, (int)(left * 1000)) : 0;
         if (ready < 0 && errno == EINTR) continue;
-        if (ready <= 0 || data.length > 256 * 1024) {
+        if (ready <= 0 || data.length > maxReply) {
             timedOut = YES;
             kill(child, SIGTERM);
             break;
@@ -114,7 +115,7 @@ static NSDictionary *RunHelper(NSArray<NSString *> *arguments, NSTimeInterval ti
         ssize_t n = read(channel[0], buffer, sizeof(buffer));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
-        if (data.length <= 256 * 1024) [data appendBytes:buffer length:(NSUInteger)n];
+        if (data.length <= maxReply) [data appendBytes:buffer length:(NSUInteger)n];
     }
     close(channel[0]);
     int status = 0;
@@ -134,19 +135,25 @@ static NSDictionary *RunHelper(NSArray<NSString *> *arguments, NSTimeInterval ti
     }
     if (timedOut) return @{@"error": Text(@"操作超时，请检查已安装应用和备份后重试。",
                                         @"Timed out. Check Installed Apps and Backups before retrying.")};
-    if (pid != child || !WIFEXITED(status) || data.length > 256 * 1024) return nil;
+    if (pid != child || !WIFEXITED(status) || data.length > maxReply) return nil;
     id reply = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     if (![reply isKindOfClass:NSDictionary.class]) return nil;
     if (WEXITSTATUS(status) && ![reply[@"error"] isKindOfClass:NSString.class]) return nil;
     return reply;
 }
 
-NSDictionary *MacWSRunInstaller(NSURL *url, NSString *selection, NSString *updateToken) {
+NSDictionary *MacWSRunInstaller(NSURL *url, NSString *selection, NSString *updateToken,
+                                NSString *acceptedLicense, BOOL english) {
     if (!url.isFileURL || !url.path.isAbsolutePath) return nil;
     NSMutableArray *args = [NSMutableArray array];
     if (updateToken) [args addObjectsFromArray:@[@"--update", updateToken]];
     else [args addObject:@"--offer-update"];
     if (selection) [args addObjectsFromArray:@[@"--select", selection]];
+    if (english) [args addObjectsFromArray:@[@"--license-language", @"en"]];
+    if (acceptedLicense) {
+        if (!IsHexString(acceptedLicense, 64)) return nil;
+        [args addObjectsFromArray:@[@"--accepted-license", acceptedLicense]];
+    }
     [args addObjectsFromArray:@[@"--", url.path]];
     return RunHelper(args, 660);
 }
@@ -272,6 +279,14 @@ NSString *MacWSInstallationSummary(NSDictionary *result) {
     NSString *pages = CodePageSummary(result[@"codePages"], english);
     NSString *details = DependencySummary(result, english);
     if (pages.length) [lines addObject:pages];
+    NSNumber *fonts = result[@"privateFonts"];
+    if ([fonts isKindOfClass:NSNumber.class] && fonts.integerValue > 0 && fonts.integerValue <= 128)
+        [lines addObject:[NSString stringWithFormat:english
+            ? @"Package contains %ld app-specific fonts." : @"安装包内含 %ld 款应用专用字体", (long)fonts.integerValue]];
+    NSNumber *skipped = result[@"unavailableFolders"];
+    if ([skipped isKindOfClass:NSNumber.class] && skipped.integerValue > 0 && skipped.integerValue <= 6)
+        [lines addObject:english ? @"Some home folders could not be prepared. Check save locations in Finder."
+                                 : @"部分用户目录无法准备。请在 Finder 中核对保存位置。"];
     NSNumber *restored = result[@"restoredExecutables"];
     if (pages.length && [restored isKindOfClass:NSNumber.class] && restored.integerValue > 0 &&
         restored.unsignedIntegerValue <= [result[@"codePages"][@"components"][@"matched"] unsignedIntegerValue])

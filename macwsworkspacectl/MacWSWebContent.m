@@ -5,12 +5,17 @@
 #include <pthread.h>
 #include <stdint.h>
 #import "MacWSWebContent.h"
+#include "../include/macws_session_result.h"
+
+static NSString *const MacWSWebCheckURL = @"https://example.com/";
 
 // Load WebKit only for these explicit tests. macwsworkspacectl is also
 // used during bootstrap, before a WebKit process could be activated.
 @interface MacWSWebCheck : NSObject <WKNavigationDelegate>
 @property(nonatomic, copy) NSString *phase;
+@property(nonatomic, copy) NSString *lastPhase;
 @property(nonatomic) NSInteger code;
+@property(nonatomic) NSInteger status;
 @property(nonatomic) BOOL online;
 @property(nonatomic) BOOL finished;
 @end
@@ -40,6 +45,7 @@ static BOOL HasPageContrast(NSImage *image) {
 @implementation MacWSWebCheck
 - (void)finish:(NSString *)phase code:(NSInteger)code {
     if (_finished) return;
+    self.lastPhase = self.phase;
     self.phase = phase;
     _code = code;
     _finished = YES;
@@ -61,10 +67,37 @@ static BOOL HasPageContrast(NSImage *image) {
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
     decisionHandler:(void (^)(WKNavigationActionPolicy))handler {
     (void)view;
-    NSString *expected = _online ? @"https://example.com/" : @"about:blank";
-    BOOL valid = [action.request.URL.absoluteString isEqual:expected];
+    NSString *expected = _online ? MacWSWebCheckURL : @"about:blank";
+    BOOL valid = !_finished && [action.request.URL.absoluteString isEqual:expected];
     if (!valid) [self finish:@"unexpected-url" code:0];
     handler(valid ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+- (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation {
+    (void)view; (void)navigation;
+    if (_finished) return;
+    _status = 0;
+    self.phase = @"provisional";
+}
+- (void)webView:(WKWebView *)view didReceiveServerRedirectForProvisionalNavigation:(WKNavigation *)navigation {
+    (void)navigation;
+    [self finish:@"redirect" code:0];
+    [view stopLoading];
+}
+- (void)webView:(WKWebView *)view decidePolicyForNavigationResponse:(WKNavigationResponse *)navigation
+    decisionHandler:(void (^)(WKNavigationResponsePolicy))handler {
+    (void)view;
+    if (!_finished && _online) {
+        NSURLResponse *response = navigation.response;
+        _status = [response isKindOfClass:NSHTTPURLResponse.class]
+            ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        if (!navigation.isForMainFrame || !navigation.canShowMIMEType || _status != 200 ||
+                ![response.URL.absoluteString isEqualToString:MacWSWebCheckURL]) {
+            [self finish:@"unexpected-response" code:0];
+        } else {
+            self.phase = @"response";
+        }
+    }
+    handler(_finished ? WKNavigationResponsePolicyCancel : WKNavigationResponsePolicyAllow);
 }
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
     (void)view; (void)navigation;
@@ -73,6 +106,10 @@ static BOOL HasPageContrast(NSImage *image) {
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
     (void)navigation;
     if (_finished) return;
+    if (_online && (_status != 200 || ![view.URL.absoluteString isEqualToString:MacWSWebCheckURL])) {
+        [self finish:@"unexpected-document" code:0];
+        return;
+    }
     self.phase = @"document";
     // Exercise layout, a real DOM event and the async reply, with no script
     // taken from a caller or run against user content. Never log page data.
@@ -113,7 +150,7 @@ int MacWSVerifyWebContent(BOOL online) {
     check.phase = @"request";
     WKWebView *view = [[web alloc] initWithFrame:NSMakeRect(0, 0, 640, 400) configuration:options];
     view.navigationDelegate = check;
-    NSURL *url = [NSURL URLWithString:@"https://example.com/"];
+    NSURL *url = [NSURL URLWithString:MacWSWebCheckURL];
     WKNavigation *navigation = online
         ? [view loadRequest:[NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:8]]
         : [view loadHTMLString:@"<!doctype html><style>button{font-size:32px}</style><button onclick=\"this.textContent='clicked'\">Ready</button>"
@@ -127,7 +164,17 @@ int MacWSVerifyWebContent(BOOL online) {
     }
     view.navigationDelegate = nil;
     [view stopLoading];
+    BOOL passed = check.finished && [check.phase isEqual:@"content-rendered"];
+    if (!passed) {
+        // Keep the original summary intact. Never emit the actual URL, error
+        // message or page data. On timeout the current step is the last one.
+        NSString *last = check.lastPhase ?: check.phase;
+        fprintf(stdout, "web-progress pid=%d source=%s last=%s status=%ld\n",
+                getpid(), online ? "https" : "local", last.UTF8String, (long)check.status);
+    }
     fprintf(stdout, "web-check pid=%d source=%s phase=%s timeout=%d code=%ld\n",
             getpid(), online ? "https" : "local", check.phase.UTF8String, !check.finished, (long)check.code);
-    return check.finished && [check.phase isEqual:@"content-rendered"] ? 0 : 1;
+    if (passed) return 0;
+    if (!check.finished) return MacWSCheckTimedOut;
+    return [check.phase isEqual:@"process-terminated"] ? MacWSCheckContentTerminated : 1;
 }

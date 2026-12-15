@@ -1,6 +1,7 @@
 """App-only PKG extraction, including local Apple tool output when available."""
 from __future__ import annotations
 
+import base64
 import bz2
 import gzip
 import hashlib
@@ -19,7 +20,7 @@ import xml.etree.ElementTree as ET
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "layout/usr/macOS/bin"))
-from macws_apps import pkg
+from macws_apps import install, maintenance, pkg
 sys.path.pop(0)
 
 EXEC = "./Demo.app/Contents/MacOS/demo"
@@ -50,7 +51,7 @@ def xar(toc, data):
             + compressed + hashlib.sha1(compressed).digest() + data)
 
 
-def package(payload, info=INFO, extra=None, distribution=None):
+def package(payload, info=INFO, extra=None, distribution=None, resources=None):
     toc = ET.Element("xar")
     root = parent = ET.SubElement(toc, "toc")
     checksum = ET.SubElement(root, "checksum", style="sha1")
@@ -63,9 +64,20 @@ def package(payload, info=INFO, extra=None, distribution=None):
         ET.SubElement(folder, "type").text = "directory"
         parent = folder
         entries["Distribution"] = distribution
+    files = [(root if name == "Distribution" else parent, name, data)
+             for name, data in entries.items()]
+    if resources:
+        folder = ET.SubElement(root, "file")
+        ET.SubElement(folder, "name").text = "Resources"
+        ET.SubElement(folder, "type").text = "directory"
+        for language, name, data in resources:
+            loc = ET.SubElement(folder, "file")
+            ET.SubElement(loc, "name").text = language + ".lproj"
+            ET.SubElement(loc, "type").text = "directory"
+            files.append((loc, name, data))
     chunks = bytearray()
-    for name, data in entries.items():
-        item = ET.SubElement(root if name == "Distribution" else parent, "file")
+    for parent, name, data in files:
+        item = ET.SubElement(parent, "file")
         ET.SubElement(item, "name").text = name
         ET.SubElement(item, "type").text = "file"
         body = ET.SubElement(item, "data")
@@ -177,6 +189,22 @@ class AppPackageTests(unittest.TestCase):
                 self.reject(package(cpio(record("./Demo.app/control", b"first"), item)))
         self.assertFalse((self.tmp / "outside").exists())
 
+    def test_complete_shared_resources_are_independent_and_bundle_local(self):
+        other = "./Demo.app/Contents/Resources/Copy"
+        for newc in (False, True):
+            def copy(name, data=b"shared", mode=REG, links=2):
+                return record(name, data, mode, nlink=links, newc=newc)
+            first = copy(EXEC)
+            app = self.extract(package(cpio(first, copy(other), newc=newc)))
+            resource = app / "Contents/Resources/Copy"
+            self.assertEqual(resource.stat().st_nlink, 1)
+            resource.write_bytes(b"changed")
+            self.assertEqual((app / "Contents/MacOS/demo").read_bytes(), b"shared")
+            for second in (copy(other, b""), copy(other, b"change"), copy(other, mode=REG & ~1),
+                           copy(other, links=3), copy("./Other.app/Contents/Copy")):
+                self.reject(package(cpio(first, second, newc=newc)))
+            self.reject(package(cpio(first, copy(other), copy(other + "2"), newc=newc)))
+
     def test_reject_malformed_bounds_checksum_and_trailing_payload(self):
         self.reject(b"not a package")
         self.reject(package(self.payload)[:-1])
@@ -242,6 +270,122 @@ class AppPackageTests(unittest.TestCase):
                         "--identifier", "dev.demo", "--scripts", str(scripts), str(with_scripts)],
                        check=True, capture_output=True)
         self.reject(with_scripts.read_bytes())
+
+
+class PackageReviewTests(unittest.TestCase):
+    """Synthetic distributions only. Never load a font or launch any payload."""
+    terms = "测试许可文本".encode()
+    license = '<license file="Terms.txt"/>'
+    resources = (("zh_CN", "Terms.txt", terms), ("English", "Terms.txt", b"Example terms"))
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.home = self.root / "Users/mobile"
+        self.apps = self.home / "Applications"
+        self.apps.mkdir(parents=True)
+        version = self.root / "System/Library/CoreServices/SystemVersion.plist"
+        version.parent.mkdir(parents=True)
+        version.write_bytes(plistlib.dumps({"ProductVersion": "13.4"}))
+        self.source = self.root / "Example.pkg"
+
+    def build(self, *items, declaration=license, resources=resources, main=b"example"):
+        dist = f"<installer-gui-script>{declaration}<pkg-ref>#Demo.pkg</pkg-ref></installer-gui-script>"
+        plist = plistlib.dumps(dict(CFBundleExecutable="demo", CFBundleIdentifier="dev.demo",
+                                    CFBundleShortVersionString="1"))
+        payload = cpio(record("./Applications/Demo.app/Contents/Info.plist", plist),
+                       record("./Applications/Demo.app/Contents/MacOS/demo", main), *items)
+        self.source.write_bytes(package(payload, INFO.replace(b"/Applications", b"/"),
+                                        distribution=dist.encode(), resources=resources))
+
+    def run_import(self, **options):
+        # Only the synthetic executable is a placeholder. Exercise real
+        # archive parsing, manifest checks, staging and receipt publication.
+        metadata = dict(identifier="dev.demo", executable="demo", version="1")
+        with patch.object(install.bundle, "inspect", return_value=metadata):
+            return install.install(self.source, self.root, **options)
+
+    def unpublished(self):
+        self.assertEqual(list(self.apps.iterdir()), [])
+        self.assertFalse((self.home / maintenance.STORE).exists())
+
+    def test_review_is_localized_and_cancel_has_no_side_effects(self):
+        self.build()
+        for language, (code, _, data) in zip(("zh", "en"), self.resources):
+            result = self.run_import(language=language)
+            self.assertEqual(set(result), {"installed", "licenseReview"})
+            self.assertFalse(result["installed"])
+            review = result["licenseReview"]
+            self.assertEqual((review["language"], review["format"]), (code, "txt"))
+            self.assertEqual(base64.b64decode(review["data"]), data)
+            preview = self.run_import(preview=True, language=language)
+            self.assertEqual(preview["licenseReview"], review)
+            self.assertFalse(preview["installed"])
+            self.assertEqual(preview["executable"], "demo")
+            self.unpublished()
+
+    def test_confirmation_binds_package_language_and_declaration(self):
+        self.build()
+        token = self.run_import(language="zh")["licenseReview"]["token"]
+        for options in (dict(language="en"), dict(preview=True)):
+            with self.assertRaises(ValueError):
+                self.run_import(accepted_license=token, **options)
+        for changes in (dict(main=b"changed"), dict(declaration="")):
+            self.build(**changes)
+            with self.assertRaisesRegex(ValueError, "变化"):
+                self.run_import(language="zh", accepted_license=token)
+            self.unpublished()
+        self.build(declaration="", resources=())
+        result = self.run_import()
+        self.assertNotIn("licenseReview", result)
+        self.assertTrue(result["installed"])
+
+    def test_unsupported_or_missing_license_never_skips_review(self):
+        for declaration, resources in (
+                (self.license, ()), (self.license * 2, self.resources),
+                ('<license file="../Terms.txt"/>', self.resources),
+                ('<license file="Terms.pdf"/>', (("English", "Terms.pdf", b"PDF"),)),
+                (self.license, (("English", "Terms.txt", b""),)),
+                (self.license, (("English", "Terms.txt", bytes(256 * 1024 + 1)),))):
+            self.build(declaration=declaration, resources=resources)
+            with self.subTest(declaration=declaration), self.assertRaises(ValueError):
+                self.run_import()
+            self.unpublished()
+
+    def test_confirmed_package_keeps_flat_fonts_private(self):
+        # Minimal sfnt offsets and one table, sufficient for header validation.
+        table = struct.pack(">HHHH4sIII", 1, 16, 0, 0, b"name", 0, 28, 8) + bytes(8)
+        fonts = {"Demo.otf": b"OTTO" + table, "Latin.ttf": b"\0\1\0\0" + table,
+                 "Classic.ttf": b"true" + table}
+        self.build(record("./Library", mode=DIR), record("./Library/Fonts", mode=DIR),
+                   *(record("./Library/Fonts/" + name, data, stat.S_IFREG | 0o644)
+                     for name, data in fonts.items()))
+        token = self.run_import(language="zh")["licenseReview"]["token"]
+        self.assertEqual(self.run_import(preview=True)["privateFonts"], len(fonts))
+        self.unpublished()
+        result = self.run_import(language="zh", accepted_license=token)
+        self.assertTrue(result["installed"])
+        self.assertNotIn("licenseReview", result)
+        self.assertEqual(result["privateFonts"], len(fonts))
+        folder = self.home / maintenance.STORE / result["receipt"] / "Fonts"
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, fonts)
+        self.assertFalse((self.root / "Library").exists())
+        self.assertFalse((self.home / "Library/Fonts").exists())
+
+    def test_reject_non_font_files_and_non_flat_layouts(self):
+        name = "./Library/Fonts/Demo.otf"
+        data = b"OTTO" + bytes(48)
+        for item in (record(name, b"Other.otf", LINK), record(name, data, nlink=2),
+                     record(name, mode=stat.S_IFIFO | 0o644), record(name, b"not a font at all"),
+                     record(name, b"OTTO"), record(name, data, mode=REG | stat.S_ISUID),
+                     record(name, b"true" + data), record(name[:-3] + "ttf", data),
+                     record(name[:-3] + "txt", data), record("./Library/Fonts/sub/Demo.otf", data),
+                     record("./Library/Other/Demo.otf", data), record("./System/Library/Fonts/Demo.otf", data)):
+            self.build(item, declaration="", resources=())
+            with self.subTest(item=item[:130]), self.assertRaises(ValueError):
+                self.run_import()
+            self.unpublished()
 
 
 if __name__ == "__main__":
