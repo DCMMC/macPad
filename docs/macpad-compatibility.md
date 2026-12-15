@@ -10,6 +10,8 @@
 
 [安装包、进程复用和服务实测](evidence/macpad-package-service-runtime-20261216.md)增加了三条独立安装路径。使用工作区已有程序制作的双组件 PKG 和 APFS DMG 通过了编辑或缩放检查。原厂 Sublime Text 4200 ZIP 可以安装，启动仍遭系统拒绝。Safari 和独立 macOS WebKit 的同次进程日志均有服务查询拒绝。应用复用要同时核对进程身份、输入端点和窗口记录，退出状态只能由负责本次启动的等待者收取。
 
+[同一会话的命令与启动对照](evidence/macpad-package-service-runtime-20261216.md#guest-command-lookup)发现，用户应用按名称调用系统命令时可能选中 iPadOS 管理工具。用户应用、文稿服务和会话检查现使用 Ventura 命令路径。直接调用 `NSWorkspace` 启动应用仍会失败。检查 `macws_app_runtime.py` 的 `launchservices-open-failed` 和 `launchservices-missing-attribute` 时，传入请求进程的 PID。前者记录特定的启动失败，后者要求同一调用方实际输出属性缺失信息。两者均按日志行计数。
+
 维护时先问“哪个跨进程操作没有完成”。Safari、系统设置、Dock 和第三方安装包是复现场景。修复要在共享模块中检验同一能力的正例和反例，再选第二个独立使用者交叉验证。仅有某个版本的特例时，要保留具体适用范围和撤销条件。
 
 | 能力 | 必须同时观察 | 要排除的误判 |

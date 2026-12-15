@@ -118,7 +118,24 @@ static void TrackApplicationSession(NSString *label, NSString *path, pid_t pid) 
     registeredPID = pid;
     executable = path;
 }
+static const char *hostPath = "/var/jb/usr/bin:/var/jb/usr/sbin:/usr/bin:/bin:/usr/sbin:/sbin";
+static void checkToolPath(char *const environment[], BOOL guest) {
+    int matches = 0;
+    for (char *const *e = environment; *e; ++e) {
+        if (strncmp(*e, "PATH=", 5)) continue;
+        assert(!strcmp(*e + 5, guest ? "/usr/bin:/bin:/usr/sbin:/sbin" : hostPath));
+        ++matches;
+    }
+    assert(matches == 1 && !strcmp(getenv("PATH"), hostPath));
+}
+static int RunCommandWithEnvironment(const char *const args[], char *const environment[], BOOL wait) {
+    assert(wait && !strcmp(args[0], "/var/jb/usr/bin/timeout") && args[4] == kChrootExec);
+    assert(!strcmp(args[5], "501") && !strcmp(args[6], "501"));
+    checkToolPath(environment, YES);
+    return 11;
+}
 static int spawnOwner(pid_t *pid, char *const args[], char **environment) {
+    checkToolPath(environment, [@(args[4]) hasPrefix:@MACWS_USER_APP_ROOT]);
     if ([@(args[4]) hasPrefix:@MACWS_USER_APP_ROOT]) {
         const char *entries[MacWSUserEnvironmentCount];
         size_t n = MacWSUserEnvironment(kRootFS, entries);
@@ -286,6 +303,12 @@ RUN = r"""
 void checkTimeout(void);
 int main(int argc, char **argv) { @autoreleasepool {
     mode = @(argv[1]);
+    assert(!setenv("PATH", hostPath, 1));
+    if ([mode isEqual:@"session-tools"]) {
+        assert(RunUserWorkspaceTask("verify-user-session", nil, nil) == 11);
+        assert(RunUserWorkspaceTask("resolve-document", @"/sample", @"/reply") == 11);
+        return 0;
+    }
     if ([mode isEqual:@"timeout"]) { checkTimeout(); return 0; }
     NSString *message = nil;
     if ([mode isEqual:@"extension-failure"]) {
@@ -420,13 +443,13 @@ class DocumentLaunch(unittest.TestCase):
                          SOURCE.index('static NSString *ResolveImportedDocumentApplication(')]
         helpers = "".join(function(name) for name in (
             "const char *ShortcutForGuestExecutable",
-            "char **CopyEnvironmentAdding", "void FreeCopiedEnvironment",
+            "char **CopyEnvironmentAdding", "void FreeCopiedEnvironment", "int RunUserWorkspaceTask",
             "BOOL MacWSAppSocketReady", "BOOL WaitForLaunchEndpoint", "BOOL WaitForAppInputEndpoint",
             "BOOL CheckLaunchIdentity", "BOOL LaunchRootExecutable"))
         probe = PREAMBLE + constants(
             "kVSCodeExecutable", "kVSCodeBundleExecutable", "kSteamOuterExecutable",
             "kSteamLiveExecutable", "kWeatherExecutable", "kAsphaltExecutable",
-            "kGeekbenchExecutable") + profile + helpers
+            "kGeekbenchExecutable", "kWorkspaceCtl") + profile + helpers
         probe += SOURCE[SOURCE.index('static BOOL LaunchAllowedApp('):
                         SOURCE.index('static BOOL LaunchGeekbench(')]
         probe += routing + function("pid_t DocumentApplicationOwner")
@@ -462,6 +485,9 @@ class DocumentLaunch(unittest.TestCase):
             endpoint.mkdir(parents=True)
             subprocess.run([self.runner, mode, path, reply], cwd=base, timeout=5, check=True)
             self.assertEqual(list(endpoint.iterdir()), [])
+
+    def test_session_tools_do_not_inherit_host_path(self):
+        self.run_probe("session-tools")
 
     def test_registered_and_private_copies_start_then_reuse_without_reopen(self):
         for path in ("/Applications/Microsoft Word.app/Contents/MacOS/Microsoft Word",

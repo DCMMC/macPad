@@ -50,6 +50,26 @@ class RuntimeEvidence(unittest.TestCase):
         if code == 0:
             return json.loads(result.stdout)
 
+    def test_launchservices_counts_only_the_client_and_does_not_assume_a_cause(self):
+        caller = "<Error>  02:31:11 Private App[17362]: "
+        failure = (caller + "LAUNCH: Launch failure with -10810/kLSUnknownErr <FSNode 0x142f08250> "
+                   "{ isDir = y, path = '/Users/mobile/Applications/Private (4200).App' }")
+        attribute = (caller + "Launch Services, forced to convert an NSError to an OSStatus, came up "
+                     "with kLSUnknownError for Error Domain=RBSAssertionErrorDomain Code=2 "
+                     '"Could not find attribute name in domain plist" '
+                     "UserInfo={NSLocalizedFailureReason=Could not find attribute name in domain plist}")
+        clip = "\n".join([failure, failure.replace("17362", "173620"), "note " + failure,
+                          failure.replace("isDir = y", "isDir = n"), failure + " extra",
+                          failure.replace(".App'", ".txt'"), attribute.replace("Code=2", "Code=3"),
+                          attribute.replace("17362", "17365"), attribute[:-1],
+                          "<Error>  02:31:11 runningboardd[1218]: Could not find attribute name "
+                          "LaunchRoleUserInteractive in domain plist com.apple.launchservicesd"])
+        result = self.invoke("--pid", "17362", clip=clip)
+        self.assertEqual(result["counts"], {"launchservices-open-failed": 1})
+        self.assertEqual(result["acceptance"], "untested")
+        self.assertEqual(self.invoke("--pid", "17365", clip=clip)["counts"],
+                         {"launchservices-missing-attribute": 1})
+
     def test_native_clients_are_separate_from_window_and_browser_acceptance(self):
         local = "web-check pid=56062 source=local phase=process-terminated timeout=0 code=0"
         https = "web-check pid=56084 source=https phase=content-rendered timeout=0 code=0"

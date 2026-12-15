@@ -31,15 +31,17 @@ ready() {
 }
 
 failed=0
+host_timeout=$(command -v timeout)
 probe() {
     if ! ready; then
         echo 'Requires a cool, awake and ready workspace. No repair attempted.' >&2
         exit 75
     fi
     status=0
-    env -i PATH="$PATH" HOME=/Users/mobile USER=mobile LOGNAME=mobile \
+    # Match MacWSUserEnvironment without changing PATH for iPadOS tools.
+    env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/Users/mobile USER=mobile LOGNAME=mobile \
         TMPDIR=/var/folders/zz/macws_uid501/T/ MACWS_APP_MOUNT_COMPAT=1 \
-        MACWS_SYNTHETIC_MOBILE_USER=1 timeout -k 2 15 \
+        MACWS_SYNTHETIC_MOBILE_USER=1 "$host_timeout" -k 2 15 \
         "$bin/launchdchrootexec" 501 501 "$root" /usr/local/bin/macwsworkspacectl "$1" ||
         status=$?
     printf 'session-check probe=%s result=%s\n' "$1" "$status"

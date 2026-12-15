@@ -378,6 +378,12 @@ Application-specific memory:
 
 **Shared compatibility checks (M1, 2026-12-15)**
 
+- Keep the iPadOS tool path in hostd. UID 501 user applications and
+  RunUserWorkspaceTask use /usr/bin:/bin:/usr/sbin:/sbin inside Ventura.
+  In the same guest shell, stat resolved to a host command and exited 134
+  before the change. With the guest path it agreed with /usr/bin/stat.
+  A successful catalog lookup, a Control Center launch and a direct
+  NSWorkspace launch are separate tests. See the [M1 session comparison](docs/evidence/macpad-package-service-runtime-20261216.md#guest-command-lookup).
 - December 16 runtime update in
   `docs/evidence/macpad-package-service-runtime-20261216.md`. PID 7702
   changed from desktop TextEdit to a user editor while its old root socket

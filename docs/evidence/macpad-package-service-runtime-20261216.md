@@ -281,3 +281,114 @@ is claimed. The workspace and iPad did not restart. WindowServer remained
 temporary packages, their three receipts and disposable documents were
 checked against their sources before removal. The preexisting prepared
 editor and its receipt remain in place.
+
+## Guest command lookup
+
+The later hostd build separates iPadOS maintenance tools from command
+lookup by UID 501 applications, their helpers and user workspace tasks.
+The independent session check resolves its outer timeout before changing
+PATH. The Terminal shell and installer retain their own environments.
+
+For the A/B, use the same UID 501 Ventura login as the session check,
+starting a fresh /bin/sh with each PATH below. Use command -v to observe
+the selected tool. The device trial ran the following read-only check on
+the guest system version file. The explicit path is the control.
+
+```sh
+command -v stat
+stat -f '%z' /System/Library/CoreServices/SystemVersion.plist
+/usr/bin/stat -f '%z' /System/Library/CoreServices/SystemVersion.plist
+```
+
+Runtime-confirmed via guestpath12.log, selected lines.
+
+```text
+guest-path=/var/jb/usr/bin:/var/jb/usr/sbin:/usr/bin:/bin:/usr/sbin:/sbin
+guest-tool=stat result=/var/jb/usr/bin/stat
+dyld[15001]: Library not loaded: @rpath/libiosexec.1.dylib
+guest-stat=134 value=
+guest-control=0 value=599
+guest-path=/usr/bin:/bin:/usr/sbin:/sbin
+guest-tool=stat result=/usr/bin/stat
+guest-stat=0 value=599
+guest-control=0 value=599
+```
+
+The deployment used the hostd-only component. The user-library editor
+was closed beforehand. The same prepared 4200 main image started with
+two plugin hosts. The three PATH records below are the only environment
+field retained from ps. Runtime-confirmed via ps and MacWSHostd.log.
+
+```text
+15892 PATH=/usr/bin:/bin:/usr/sbin:/sbin
+15932 PATH=/usr/bin:/bin:/usr/sbin:/sbin
+15934 PATH=/usr/bin:/bin:/usr/sbin:/sbin
+1797358863.046 user-catalog pid=15892 result=0
+1797358864.467 open-documents app=/Users/mobile/Applications/Sublime Text (4200).app pid=15892 nonce=60e5bb6cc35e77f2 count=1 result=appkit-accepted
+1797358905.528 open-documents app=/Users/mobile/Applications/Sublime Text (4200).app pid=15892 nonce=a49b47799a008cb2 count=1 result=appkit-accepted
+1797358960.329 launch-app reaped id=custom-path pid=15892 result=exit-0
+```
+
+The first metrics generation contained zero windows even though document
+acceptance was reported. The later generation contained two editors and
+an update dialog. Escape dismissed that dialog. A second explicit open
+focused window 751. Private captures sub12b.png and sub12check.png showed
+`guest tools 124` and `guest tools 731` respectively. An initial read
+about 1.2 s after Command-S still saw the old digest. A later read
+confirmed the new 15 bytes with SHA-256
+`339ebcf869160848f01648bf14bbf6177c144e7c8f7cefc6f3f1db96de7d6b4e`.
+Wait for the actual bytes before reporting a save. The editor closed
+and the test document was removed. No upgrade was requested.
+
+## Independent application activation
+
+After the editor exited, three fresh UID 501 macwsworkspacectl processes
+ran `open-application` with the exact paths below. This invokes the stock
+NSWorkspace launch API. No target was already open. Runtime-confirmed via
+ls-clients14.log, with terminal color codes removed.
+
+```text
+<Error>  02:31:11 runningboardd[1218]: Could not find attribute name LaunchRoleUserInteractive in domain plist com.apple.launchservicesd
+<Error>  02:31:11 macwsworkspacectl[17362]: Launch Services, forced to convert an NSError to an OSStatus, came up with kLSUnknownError for Error Domain=RBSAssertionErrorDomain Code=2 "Could not find attribute name in domain plist" UserInfo={NSLocalizedFailureReason=Could not find attribute name in domain plist}
+<Error>  02:31:11 macwsworkspacectl[17362]: LAUNCH: Launch failure with -10810/kLSUnknownErr <FSNode 0x142f08250> { isDir = y, path = '/Users/mobile/Applications/Sublime Text (4200).app' }
+<Error>  02:31:11 macwsworkspacectl[17365]: LAUNCH: Launch failure with -10810/kLSUnknownErr <FSNode 0x135e19ee0> { isDir = y, path = '/System/Applications/TextEdit.app' }
+<Error>  02:31:11 macwsworkspacectl[17368]: LAUNCH: Launch failure with -10810/kLSUnknownErr <FSNode 0x144805140> { isDir = y, path = '/System/Cryptexes/App/System/Applications/Safari.app' }
+```
+
+The client errors report RBSAssertionErrorDomain Code=2. The daemon
+identified the missing attribute in the same sample. This agrees with
+the [Finder observation](finder-document-open-20260907.md). A generic
+-10810 alone cannot identify the missing attribute. The runtime reader
+now counts those records separately. Replaying each of 17362, 17365 and
+17368 as the requesting PID yielded the following result for each.
+
+```json
+{"acceptance": "untested", "counts": {"launchservices-missing-attribute": 2, "launchservices-open-failed": 1}, "truncated": false}
+```
+
+These are log lines for one request per client. The system launch failure
+also occurred with applications that opened via Control Center. It does
+not explain the separate vendor launch rejection or prove why a running
+browser failed to render. Runtime-confirmed via path-session12.log after
+the PATH change, with the same user session and network checks.
+
+```text
+session-check probe=verify-user-session result=0
+web-check pid=16341 source=local phase=process-terminated timeout=0 code=0
+network-check pid=16355 phase=content-matched status=200 bytes=577 timeout=0 code=0
+web-check pid=16363 source=https phase=process-terminated timeout=0 code=0
+```
+
+Final installed SHA-256 values for the two rebuilt outputs follow.
+
+```text
+d08a5d7d949c1dd900e015d7911f5d27fcae817e1ece64411f3e20b46581d308  macwshostd
+6cd9d9f8e879e742cc5e435bbf360ca50ebfa5aee2c538707453df14d298548f  macws_control_probe
+```
+
+The two environment tests failed on the previous code. With the fix,
+the Guide ran 1,001 tests and macPad ran 997, each with two skips. After
+adding the offline log classification, all 12 runtime reader tests passed
+in each repository. The protocol validators and runtime switch audits
+passed in both. The device stayed nominal at 33.00–33.09 °C in follow-up
+samples. WindowServer, Finder and the workspace stayed up.

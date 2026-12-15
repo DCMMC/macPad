@@ -36,14 +36,24 @@ def rules(pid):
     kernel = log + r"kernel_task\[0\]: "
     sandbox = (kernel + r"Sandbox: hook\.\.execve\(\) killing [^\[\]:]+"
                rf"\[pid={pid}, uid=[0-9]+\]: ")
-    web = (log + rf"[^\[\]:]+\[{pid}\]: 0x[0-9a-fA-F]+ - "
-           r"\[PID=0\] WebProcessProxy::")
+    caller = log + rf"[^\[\]:]+\[{pid}\]: "
+    web = caller + r"0x[0-9a-fA-F]+ - \[PID=0\] WebProcessProxy::"
     host = r"[0-9]{10}\.[0-9]{3} "
     doc = (host + r"open-documents app=/[^\r\n]+\.(?i:app)(?:/Contents/MacOS/[^/\r\n]+)? "
            rf"pid={pid} " + r"nonce=(?!0{16} )[0-9a-f]{16} count=(?:[1-9][0-9]?|1[01][0-9]|12[0-8]) result=")
     ext = host + rf"system-settings extension owner={pid} result="
     denied = kernel + rf"System Policy: (?:[^\[\]():]|\([A-Za-z -]+\))+\({pid}\) deny\(1\) "
     expressions = {
+        # The PID belongs to the requesting client. Do not assign a system
+        # daemon's nearby error or a target executable's exit to that client.
+        "launchservices-open-failed": caller +
+            r"LAUNCH: Launch failure with -10810/kLSUnknownErr <FSNode 0x[0-9a-fA-F]+> "
+            r"\{ isDir = y, path = '/[^\r\n]+\.(?i:app)' \}",
+        "launchservices-missing-attribute": caller +
+            r"Launch Services, forced to convert an NSError to an OSStatus, came up with "
+            r"kLSUnknownError for Error Domain=RBSAssertionErrorDomain Code=2 "
+            r'"Could not find attribute name in domain plist" '
+            r"UserInfo=\{NSLocalizedFailureReason=Could not find attribute name in domain plist\}",
         "xpc-lookup-denied": denied + r"mach-lookup (?P<service>[\w.-]+) \(xpc\)",
         "dynamic-code-denied": denied + "dynamic-code-generation",
         "exec-path-failed": sandbox + r"\(err=2\) failed to set executable path",

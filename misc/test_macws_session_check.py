@@ -31,6 +31,7 @@ echo "protocol=12 rootfs=yes windowserver=yes busy=${BUSY:-no} startup-retry=no 
 test "$#" = 5 && test "$1:$2" = 501:501 || exit 21
 test "$3" = "${0%/*}" && test "$4" = /usr/local/bin/macwsworkspacectl || exit 22
 test -z "${PRIVATE_VALUE-}" && test "$HOME" = /Users/mobile || exit 23
+test "$PATH" = /usr/bin:/bin:/usr/sbin:/sbin || exit 24
 echo "$5" >> "$3/trace"
 if [ -f "$3/heat" ]; then echo 'echo thermal-state=serious' > "$3/macwsthermal"; fi
 if [ -f "$3/fail" ] && [ "$5" = verify-web-content ]; then exit 1; fi
