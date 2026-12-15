@@ -234,7 +234,8 @@ static BOOL DocumentEndpointOwner(const MacWSDocumentServices *services,
                           services->rootFS, pid);
     if (length <= 0 || (size_t)length >= sizeof(path)) return NO;
     struct stat st = {0};
-    if (lstat(path, &st) != 0 || !S_ISSOCK(st.st_mode) || st.st_uid != uid)
+    if (lstat(path, &st) != 0 || !S_ISSOCK(st.st_mode) ||
+        !MacWSPublishedByProcess(process, &st))
         return NO;
     *owner = (DocumentEndpoint){process, st.st_dev, st.st_ino};
     return YES;

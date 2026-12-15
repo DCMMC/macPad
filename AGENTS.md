@@ -378,6 +378,27 @@ Application-specific memory:
 
 **Shared compatibility checks (M1, 2026-12-15)**
 
+- December 16 runtime update in
+  `docs/evidence/macpad-package-service-runtime-20261216.md`. PID 7702
+  changed from desktop TextEdit to a user editor while its old root socket
+  and metrics survived. Prepare only the two validated names of a fresh
+  suspended GUI child. A running app's observations must match the UID and
+  be at least as recent as its birth. Never clean a reused session. Only the
+  initial waiter may reap its exact child before asynchronous handoff.
+  For openFiles: preserve inline AppKit cancellation and failure. No reply
+  means delivery only. Never replay a dispatched batch.
+- Desktop service transport and instance handling are one decision. Only
+  the documented singleton consumes activation metadata, once per actual
+  XPC object. Do not generalize that rule to app-scoped services. Both
+  native WebKit clients still reported denied lookups. Content thumbnails
+  also failed after refreshing the two desktop Quick Look jobs. During
+  explicit repair verify a real recent-document snapshot before replacing
+  desktop agents. Preserve healthy jobs and stop on an uncertain inventory.
+- Standalone app and font components may share a flat product. Enforce
+  package-wide limits and require an app overall. M1 accepted the test
+  TextEdit PKG and Preview APFS DMG with existing guest executables. A
+  fresh vendor 4200 ZIP preserved its main image and failed CT policy 0x20
+  again after restore. Prepared 4200 opened and edited the PKG app's text.
 - December 16 follow-up in
   `docs/evidence/macpad-native-document-routing-20261216.md`. Match a user
   app's extension without case, preserving the exact bundle and executable.

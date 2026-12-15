@@ -30,7 +30,10 @@ class LaunchExit(unittest.TestCase):
 #include <assert.h>
 #include <unistd.h>
 void HostLog(NSString *format, ...) { (void)format; }
-static BOOL IsSocket(const char *path) { return access(path, F_OK) == 0; }
+static BOOL MacWSAppSocketReady(pid_t pid, const char *path) {
+    assert(pid > 1);
+    return access(path, F_OK) == 0;
+}
 """ + endpoint + r"""
 int main(void) { @autoreleasepool {
     for (int i = 0; i < 2; ++i) {
@@ -55,6 +58,12 @@ int main(void) { @autoreleasepool {
         assert(!waitid(P_PID, pid, &event, WEXITED | WNOWAIT) && event.si_pid == pid);
         MacWSLaunchExit other = {.child = getpid(), .status = -1};
         assert(!MacWSTryReapLaunch(pid, &other) && other.status == -1);
+        // Model an existing session's metrics check between child exit
+        // and its owner getting scheduled. Neither form may consume status.
+        MacWSLaunchExit observer = {.status = -1};
+        assert(!MacWSTryReapLaunch(pid, NULL));
+        assert(!MacWSTryReapLaunch(pid, &observer) && observer.status == -1);
+        assert(!waitid(P_PID, pid, &event, WEXITED | WNOHANG | WNOWAIT) && event.si_pid == pid);
         assert(!WaitForLaunchEndpoint(pid, 1.0, &launch));
         if (i) {
             assert(WIFSIGNALED(launch.status) && WTERMSIG(launch.status) == SIGKILL);
@@ -65,6 +74,77 @@ int main(void) { @autoreleasepool {
             assert(WIFEXITED(launch.status) && WEXITSTATUS(launch.status) == 42);
             assert([MacWSLaunchExitMessage(@"Trial", launch, NO, NO) containsString:@"状态 42"]);
         }
+        assert(waitpid(pid, NULL, WNOHANG) == -1 && errno == ECHILD);
+    }
+} }
+""")
+
+    def test_finder_and_reopen_keep_the_same_wait_owner_through_window_polling(self):
+        source = (ROOT / "macwshostd/main.m").read_text()
+        helpers = []
+        for name in ("RequestFinderBrowserWindow", "ReopenForPresentation"):
+            start = source.index("static BOOL " + name + "(")
+            helpers.append(source[start:source.index("\n}", start) + 2])
+        self.run_probe(r"""
+#include "Applications/MacWSLaunchExit.h"
+#include "../include/macws_host_protocol.h"
+#include "../include/macws_stream_protocol.h"
+#include <assert.h>
+#include <stdatomic.h>
+#include <unistd.h>
+void HostLog(NSString *format, ...) { (void)format; }
+static MacWSLaunchExit *expected;
+static int gate, sends;
+static BOOL WaitForLaunchEndpoint(pid_t pid, NSTimeInterval timeout, MacWSLaunchExit *launch) {
+    assert(timeout > 0 && launch == expected && !MacWSTryReapLaunch(pid, launch));
+    return YES;
+}
+static uint64_t ReadWindowMetricsGeneration(pid_t pid) { assert(pid > 1); return 7; }
+static BOOL SendAppInputRecord(pid_t pid, MacWSInputRecord *record, int *error) {
+    assert(!*error && record->targetPID == pid);
+    ++sends;
+    // The child exits after the endpoint handshake, before the first window.
+    close(gate);
+    siginfo_t event = {0};
+    assert(!waitid(P_PID, pid, &event, WEXITED | WNOWAIT) && event.si_pid == pid);
+    return YES;
+}
+static BOOL WaitForWindowMetrics(pid_t pid, NSTimeInterval timeout, MacWSLaunchExit *launch) {
+    assert(timeout > 0 && launch == expected);
+    assert(MacWSTryReapLaunch(pid, launch) == (expected != NULL));
+    return NO;
+}
+static BOOL WaitForWindowMetricsFlagsAfterGeneration(pid_t pid, NSTimeInterval timeout,
+    uint32_t flags, uint64_t generation, MacWSLaunchExit *launch, BOOL *panel) {
+    assert(!panel && flags == MacWSStreamWindowVisible && generation == 7);
+    return WaitForWindowMetrics(pid, timeout, launch);
+}
+""" + "\n".join(helpers) + r"""
+int main(void) { @autoreleasepool {
+    for (int i = 0; i < 4; ++i) {
+        int pipeFD[2];
+        assert(!pipe(pipeFD));
+        pid_t pid = fork();
+        assert(pid >= 0);
+        if (!pid) {
+            close(pipeFD[1]);
+            char ch;
+            read(pipeFD[0], &ch, 1);
+            _exit(23);
+        }
+        close(pipeFD[0]);
+        gate = pipeFD[1];
+        MacWSLaunchExit launch = {.child = pid, .status = -1};
+        expected = (i & 1) ? &launch : NULL;
+        if (i < 2) assert(!RequestFinderBrowserWindow(pid, 1, expected));
+        else assert(!ReopenForPresentation(pid, 1, NULL, expected));
+        assert(sends == i + 1);
+        int status = launch.status;
+        if (!expected) {
+            assert(status == -1);
+            assert(waitpid(pid, &status, WNOHANG) == pid);
+        }
+        assert(WIFEXITED(status) && WEXITSTATUS(status) == 23);
         assert(waitpid(pid, NULL, WNOHANG) == -1 && errno == ECHILD);
     }
 } }
@@ -111,6 +191,7 @@ int main(void) { @autoreleasepool {
         assert(launch.status == (done ? SIGKILL : -1));
         assert(launch.reason.domain == (mode == 0 ? 9u : 0u));
         if (!done) continue;
+        assert(!MacWSTryReapLaunch(42, &launch));
         NSString *message = MacWSLaunchExitMessage(@"Trial", launch, NO, YES);
         assert([message containsString:@"安装文件已保留"]);
         assert([message containsString:@"执行策略"] == (mode == 0));

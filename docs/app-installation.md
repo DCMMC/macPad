@@ -9,7 +9,7 @@
 5. **更新**前保存文稿并退出应用及其辅助程序。选择同名、同标识符的新包，核对来源和版本，点 **备份并安装**。应用主程序和清单都相同但资源不同的包仍会保留原副本。
 6. **移除**时，点应用右侧的 **ⓘ → 移至备份**。需要回退时，直接在 **备份** 里选择旧版。目标位置空闲时点 **恢复**，已有匹配的受管副本时点 **备份并恢复**。文稿和偏好设置会保留。手动复制和旧版安装器留下的应用仍需在 Finder 中管理。
 
-部分离线 PKG 可以包含应用专用字体。字体随对应版本一起备份和恢复，只在这个应用进程中注册。安装器不会执行安装脚本、安装驱动或向系统字体目录写入文件。预览仍然需要临时解包空间。确认导入后，安装器还会尝试在用户主目录补齐缺少的桌面、文稿、下载、影片、音乐和图片文件夹。
+部分离线 PKG 可以包含应用专用字体。应用和字体可以分装成同一个产品内的不同组件，详情见[双组件安装实测](evidence/macpad-package-service-runtime-20261216.md)。纯字体安装包不受支持。字体随对应版本一起备份和恢复，只在这个应用进程中注册。安装器不会执行安装脚本、安装驱动或向系统字体目录写入文件。预览仍然需要临时解包空间。确认导入后，安装器还会尝试在用户主目录补齐缺少的桌面、文稿、下载、影片、音乐和图片文件夹。
 
 **如何看安装结果**　“代码页一致”表示程序内容与包内记录相符，无法证明发布者身份或保证 iPadOS 允许启动。安装器还会检查常见位置的辅助程序、XPC 服务和扩展。如果提示“不一致”，请先向发布者重新获取完整安装包。标为“未核对”的组件可能超出检查范围或使用了无法识别的格式。
 
@@ -86,7 +86,9 @@ a fresh decision. No agreement is saved. The importer can read a supported
 minimum macOS version condition as data. Preview needs temporary disk space.
 
 An eligible package may include up to 128 single-face OTF or TTF files
-directly under Library/Fonts (32 MiB each, 512 MiB combined). Fonts stay
+directly under Library/Fonts (32 MiB each, 512 MiB combined). A flat product
+can ship the fonts separately from the app in a second component. The limits
+apply to the whole product. A font-only product is unsupported. Fonts stay
 with the private backup of that version. Only the owning app registers
 them, using process scope. A confirmed import also checks for missing
 standard folders under the user's home and tries to create them.
@@ -160,6 +162,10 @@ does not send the file to another app or change its default handler.
 
 See the [device matrix and test commands](evidence/macpad-native-session-20261215.md)
 for the difference between a catalog entry, a launch and a confirmed document.
+
+The [M1 package and service trials](evidence/macpad-package-service-runtime-20261216.md)
+compare an original editor ZIP with a split PKG and an APFS DMG built from
+existing workspace apps. The editor's original download still failed to launch.
 
 ## Build or update a prepared test device
 

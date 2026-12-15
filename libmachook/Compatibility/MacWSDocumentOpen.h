@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#include <dlfcn.h>
 #include <limits.h>
 
 // Built with the iPhoneOS SDK, called inside the target macOS application.
@@ -46,9 +47,108 @@ static BOOL MacWSControllerClaimsURL(id controller, NSURL *url) {
     return ((Class (*)(id, SEL, id))objc_msgSend)(controller, classForType, type) != Nil;
 }
 
-// The delegate's two void methods only witness delivery. A real document
-// or a YES from openFile: is stronger. Never retry a delivered event through
-// another entry point, even after a partial failure.
+// Public macOS SDK declarations absent from the iPhoneOS SDK. AEDataModel.h
+// packs AEDesc at two-byte alignment, including on arm64. The native replay
+// checks this layout against the host SDK.
+#pragma pack(push, 2)
+typedef struct {
+    uint32_t descriptorType;
+    void *dataHandle;
+} MacWSDocumentEvent;
+#pragma pack(pop)
+typedef int16_t (*MacWSDocumentEventHandler)(const MacWSDocumentEvent *,
+                                           MacWSDocumentEvent *, void *);
+
+// Foundation/NSAppleEventDescriptor.h and NSAppleEventManager.h
+@protocol MacWSDocumentDescriptor <NSObject>
++ (instancetype)currentProcessDescriptor;
++ (instancetype)listDescriptor;
++ (instancetype)descriptorWithFileURL:(NSURL *)url;
++ (instancetype)appleEventWithEventClass:(uint32_t)eventClass eventID:(uint32_t)eventID
+                       targetDescriptor:(id)target returnID:(int16_t)returnID
+                          transactionID:(int32_t)transactionID;
+- (void)insertDescriptor:(id)descriptor atIndex:(NSInteger)index;
+- (void)setParamDescriptor:(id)descriptor forKeyword:(uint32_t)keyword;
+- (id<MacWSDocumentDescriptor>)paramDescriptorForKeyword:(uint32_t)keyword;
+- (NSInteger)numberOfItems;
+- (int16_t)returnID;
+- (int32_t)transactionID;
+- (const MacWSDocumentEvent *)aeDesc;
+@end
+
+@protocol MacWSDocumentEventManager <NSObject>
++ (instancetype)sharedAppleEventManager;
+- (id)currentAppleEvent;
+- (int16_t)dispatchRawAppleEvent:(const MacWSDocumentEvent *)event
+                  withRawReply:(MacWSDocumentEvent *)reply handlerRefCon:(void *)refCon;
+@end
+
+// NSApplication.h: application:openFiles: is void, but replyToOpenOrPrint:
+// can report cancellation or failure on the current event. Dispatch to the
+// existing process-local Cocoa handler. No send-to-self, run loop or wait.
+// NO means no dispatch was attempted and the direct delegate is still safe.
+static BOOL MacWSDispatchOpenFiles(NSArray<NSURL *> *urls, MacWSDocumentResult finish) {
+    Class<MacWSDocumentDescriptor> descriptors = objc_getClass("NSAppleEventDescriptor");
+    Class<MacWSDocumentEventManager> managers = objc_getClass("NSAppleEventManager");
+    id<MacWSDocumentEventManager> manager = [managers sharedAppleEventManager];
+    if (!descriptors || !manager) return NO;
+
+    // AppleEvents.h, AEDataModel.h. Look up the current registration each
+    // time. Before finishLaunching AppKit may not have installed odoc yet.
+    int16_t (*lookup)(uint32_t, uint32_t, MacWSDocumentEventHandler *, void **, uint8_t)
+        = dlsym(RTLD_DEFAULT, "AEGetEventHandler");
+    int16_t (*duplicate)(const MacWSDocumentEvent *, MacWSDocumentEvent *)
+        = dlsym(RTLD_DEFAULT, "AEDuplicateDesc");
+    int16_t (*dispose)(MacWSDocumentEvent *) = dlsym(RTLD_DEFAULT, "AEDisposeDesc");
+    int16_t (*readParam)(const MacWSDocumentEvent *, uint32_t, uint32_t, uint32_t *,
+                         void *, long, long *) = dlsym(RTLD_DEFAULT, "AEGetParamPtr");
+    MacWSDocumentEventHandler handler = NULL;
+    void *refCon = NULL;
+    if (!lookup || !duplicate || !dispose || !readParam ||
+        lookup('aevt', 'odoc', &handler, &refCon, false) || !handler) return NO;
+
+    id<MacWSDocumentDescriptor> target = [descriptors currentProcessDescriptor];
+    id<MacWSDocumentDescriptor> list = [descriptors listDescriptor];
+    if (!target || !list) return NO;
+    for (NSURL *url in urls) {
+        id item = [descriptors descriptorWithFileURL:url];
+        if (!item) return NO;
+        [list insertDescriptor:item atIndex:0]; // append
+    }
+    id<MacWSDocumentDescriptor> event = [descriptors appleEventWithEventClass:'aevt'
+        eventID:'odoc' targetDescriptor:target returnID:-1 transactionID:0];
+    [event setParamDescriptor:list forKeyword:'----'];
+    if (![event aeDesc] ||
+        [[event paramDescriptorForKeyword:'----'] numberOfItems] != (NSInteger)urls.count) return NO;
+    id<MacWSDocumentDescriptor> reply = [descriptors appleEventWithEventClass:'aevt'
+        eventID:'ansr' targetDescriptor:target returnID:[event returnID]
+        transactionID:[event transactionID]];
+    // The manager needs a mutable reply. Foundation owns its const aeDesc.
+    MacWSDocumentEvent raw = {0};
+    if (![reply aeDesc] || duplicate([reply aeDesc], &raw)) return NO;
+    int status;
+    @try {
+        status = [manager dispatchRawAppleEvent:[event aeDesc]
+                                  withRawReply:&raw handlerRefCon:refCon];
+        if (!status) {
+            int32_t error = 0;
+            long size = 0;
+            int result = readParam(&raw, 'errn', 'long', NULL, &error, sizeof(error), &size);
+            // Success and no inline reply both omit keyErrorNumber. Only
+            // acknowledge delivery, never infer that the document is visible.
+            if (!result) status = size == sizeof(error) ? error : -1700;
+            else if (result != -1701 /* errAEDescNotFound */) status = result;
+        }
+    } @finally {
+        dispose(&raw);
+    }
+    finish(status == 0, "AppKit.odoc.openFiles:", status);
+    return YES;
+}
+
+// A void delegate method only witnesses delivery. A real document or a YES
+// from openFile: is stronger. Never retry a delivered event through another
+// entry point, even after a partial failure.
 static void MacWSOpenUnclaimedURLs(id application, id delegate, NSArray<NSURL *> *urls,
                                   MacWSDocumentResult finish) {
     SEL openURLs = sel_registerName("application:openURLs:");
@@ -58,6 +158,14 @@ static void MacWSOpenUnclaimedURLs(id application, id delegate, NSArray<NSURL *>
         ((void (*)(id, SEL, id, id))objc_msgSend)(delegate, openURLs, application, urls);
         finish(YES, "delegate.application:openURLs:", 0);
     } else if ([delegate respondsToSelector:openFiles]) {
+        if (MacWSDispatchOpenFiles(urls, finish)) return;
+        // Direct delivery has no event of its own. A reply here would
+        // modify an unrelated outer event on the same thread.
+        Class<MacWSDocumentEventManager> managers = objc_getClass("NSAppleEventManager");
+        if ([[managers sharedAppleEventManager] currentAppleEvent]) {
+            finish(NO, "AppKit.busy.openFiles:", -1708); // errAEEventNotHandled
+            return;
+        }
         NSMutableArray *paths = [NSMutableArray arrayWithCapacity:urls.count];
         for (NSURL *url in urls) [paths addObject:url.path];
         ((void (*)(id, SEL, id, id))objc_msgSend)(delegate, openFiles, application, paths);

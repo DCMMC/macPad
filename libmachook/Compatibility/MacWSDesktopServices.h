@@ -87,30 +87,44 @@ static inline const char *MacWSIconService(const char *name) {
 // contracts. These Ventura services have dedicated Mach listeners. Resolve
 // both the name and the transport before calling either libxpc constructor.
 // Never infer a service from a prefix, a scanned bundle, or a failed lookup.
-// Keep multi-instance Quick Look, application-scoped Dock and session relays
-// in their existing adapters. They also own activation or connection state.
-static inline const char *MacWSDesktopMachListener(const char *name) {
+// Application-scoped Dock and session relays own separate activation paths.
+typedef struct {
+    const char *service;
+    const char *listener;
+    bool singleInstance; // translate the bundle's instance request once
+} MacWSServiceRoute;
+
+static inline const MacWSServiceRoute *MacWSDesktopRoute(const char *name) {
     if (!name) return NULL;
-    static const struct { const char *service, *listener; } routes[] = {
-        {MACWS_FRONTBOARD_SYSTEM_ORIG, MACWS_FRONTBOARD_SYSTEM_NEW},
+    static const MacWSServiceRoute routes[] = {
+        {MACWS_FRONTBOARD_SYSTEM_ORIG, MACWS_FRONTBOARD_SYSTEM_NEW, false},
         // On 2026-08-04, ViewBridge XPC activation reported
         // "running setugid(), which is not allowed". The installed listener
         // serves the original wire protocol without a credential transition.
-        {MACWS_VIEWBRIDGE_AUXILIARY_ORIG, MACWS_VIEWBRIDGE_AUXILIARY_NEW},
+        {MACWS_VIEWBRIDGE_AUXILIARY_ORIG, MACWS_VIEWBRIDGE_AUXILIARY_NEW, false},
         // The iOS service returned zero records for the registered macOS
         // Appearance extension. Keep the query in Ventura's LS namespace.
-        {MACWS_EXTENSIONKIT_SERVICE_ORIG, MACWS_EXTENSIONKIT_SERVICE_NEW},
+        {MACWS_EXTENSIONKIT_SERVICE_ORIG, MACWS_EXTENSIONKIT_SERVICE_NEW, false},
         // HIServices needs the macOS Mach listener adapter at xpc_main.
-        {MACWS_HISERVICES_SERVICE_ORIG, MACWS_HISERVICES_SERVICE_NEW},
+        {MACWS_HISERVICES_SERVICE_ORIG, MACWS_HISERVICES_SERVICE_NEW, false},
         // CarbonCore's _initSeedService resolves its named-data helper by
         // bundle name. The Ventura CSSeed v0x10001 transaction is unchanged.
-        {MACWS_CSNAMEDDATA_ORIG, MACWS_CSNAMEDDATA_NEW},
+        {MACWS_CSNAMEDDATA_ORIG, MACWS_CSNAMEDDATA_NEW, false},
         // The iPadOS geod returned GEOErrorDomain -10 ("No resources in
         // request") to Ventura Maps. Both sides use the Ventura listener.
-        {MACWS_GEOD_XPC_SERVICE, MACWS_GEOD_XPC_SERVICE_NEW},
+        {MACWS_GEOD_XPC_SERVICE, MACWS_GEOD_XPC_SERVICE_NEW, false},
+        // RE-confirmed in Ventura 13.4 QuickLook UUID represented by the loaded
+        // image at -[QLServerSatellite _connect]+0x68: legacy thumbnails create an
+        // XPC-service connection to this exact bundle identifier. Runtime LLDB on
+        // the iPad showed _connect and _sendSetupMessage... each run once while no
+        // QuickLookSatellite process appeared and neither completion nor failure
+        // handler fired. macos_gui.sh publishes the unchanged satellite protocol
+        // as a root launchd Mach service because the chroot has no per-user XPC
+        // bundle activation domain.
+        {MACWS_QUICKLOOK_SATELLITE_ORIG, MACWS_QUICKLOOK_SATELLITE_NEW, true},
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(*routes); i++)
-        if (!strcmp(name, routes[i].service)) return routes[i].listener;
+        if (!strcmp(name, routes[i].service)) return &routes[i];
     return NULL;
 }
 
@@ -226,16 +240,6 @@ static inline const char *MacWSDesktopServiceName(const char *name, const char *
         return "com.apple.macosbooter.quicklook";
     if (!strcmp(name, "com.apple.quicklookd.xpc"))
         return "com.apple.macosbooter.quicklookd.xpc";
-    // RE-confirmed in Ventura 13.4 QuickLook UUID represented by the loaded
-    // image at -[QLServerSatellite _connect]+0x68: legacy thumbnails create an
-    // XPC-service connection to this exact bundle identifier. Runtime LLDB on
-    // the iPad showed _connect and _sendSetupMessage... each run once while no
-    // QuickLookSatellite process appeared and neither completion nor failure
-    // handler fired. macos_gui.sh publishes the unchanged satellite protocol
-    // as a root launchd Mach service because the chroot has no per-user XPC
-    // bundle activation domain.
-    if (!strcmp(name, MACWS_QUICKLOOK_SATELLITE_ORIG))
-        return MACWS_QUICKLOOK_SATELLITE_NEW;
     if (!strcmp(name, "com.apple.CoreServices.coreservicesd"))
         return "com.apple.macosbooter.CoreServices.coreservicesd";
     if (!strcmp(name, MACWS_DOCK_HELPER_SERVICE_ORIG))
@@ -283,8 +287,8 @@ static inline const char *MacWSDesktopServiceName(const char *name, const char *
     // inspected the surrounding iOS launchd namespace.  iOS runningboardd
     // already owns the real process identity; only the scene workspace needs
     // to cross into Ventura UIKitSystem.
-    const char *listener = MacWSDesktopMachListener(name);
-    return listener ? listener : name;
+    const MacWSServiceRoute *route = MacWSDesktopRoute(name);
+    return route ? route->listener : name;
 }
 
 #endif

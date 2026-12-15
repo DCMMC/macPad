@@ -19,8 +19,13 @@ SOURCE = r"""
 #import <objc/message.h>
 #import "MacWSDocumentOpen.h"
 
+_Static_assert(sizeof(MacWSDocumentEvent) == sizeof(AppleEvent), "AEDataModel.h descriptor");
+_Static_assert(offsetof(MacWSDocumentEvent, dataHandle) == offsetof(AppleEvent, dataHandle),
+               "AEDataModel.h packing");
+_Static_assert(sizeof(Size) == sizeof(long), "AEGetParamPtr size");
+
 static NSMutableArray *pending, *delivered;
-static int replies, opened;
+static int replies, opened, result, batches;
 static BOOL accepted;
 static const char *route;
 static BOOL synchronous;
@@ -51,8 +56,42 @@ static BOOL single(id obj, SEL sel, id app, NSString *file) {
     return ![file.lastPathComponent isEqual:@"refuse.txt"];
 }
 static void files(id obj, SEL sel, id app, NSArray *paths) {
-    (void)obj; (void)sel; (void)app;
+    (void)sel;
+    const char *mode = getenv("TRIAL_MODE");
+    NSAppleEventManager *manager = NSAppleEventManager.sharedAppleEventManager;
+    batches++;
     for (NSString *path in paths) [delivered addObject:path.lastPathComponent];
+    if (!strcmp(mode, "legacyEarly")) {
+        assert(!manager.currentAppleEvent && !manager.currentReplyAppleEvent);
+        return;
+    }
+    NSAppleEventDescriptor *event = manager.currentAppleEvent;
+    NSAppleEventDescriptor *reply = manager.currentReplyAppleEvent;
+    assert(event.eventClass == kCoreEventClass && event.eventID == kAEOpenDocuments);
+    assert(reply && [event paramDescriptorForKeyword:keyDirectObject].numberOfItems
+                    == (NSInteger)paths.count);
+    if (!strcmp(mode, "legacyNested")) {
+        if (batches == 2) {
+            [app replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
+            return;
+        }
+        __block int inner = 0;
+        MacWSRouteDocumentURLs(app, obj, @[[NSURL fileURLWithPath:paths.firstObject]],
+            ^(BOOL ok, const char *handler, int status) {
+                assert(!ok && status == errAEEventFailed && strstr(handler, "odoc"));
+                inner++;
+            });
+        assert(inner == 1 && event == manager.currentAppleEvent &&
+               reply == manager.currentReplyAppleEvent);
+        [app replyToOpenOrPrint:NSApplicationDelegateReplyCancel];
+    } else if (!strcmp(mode, "legacyCancel")) {
+        [app replyToOpenOrPrint:NSApplicationDelegateReplyCancel];
+    } else if (!strcmp(mode, "legacyFailure")) {
+        [app replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
+    } else if (!strcmp(mode, "legacySuccess")) {
+        [app replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
+    }
+    // "legacy" omits the reply, "legacyLate" replies after the route returns.
 }
 static void urls(id obj, SEL sel, id app, NSArray *items) {
     (void)obj; (void)sel; (void)app;
@@ -69,7 +108,7 @@ static void complete(NSUInteger index, BOOL success) {
 int main(void) { @autoreleasepool {
     const char *mode = getenv("TRIAL_MODE");
     BOOL all = !strcmp(mode, "mixed");
-    BOOL legacy = !strcmp(mode, "legacy"), file = !strcmp(mode, "single");
+    BOOL legacy = !strncmp(mode, "legacy", 6), file = !strcmp(mode, "single");
     if (all || !strcmp(mode, "urls"))
         class_addMethod(Delegate.class, @selector(application:openURLs:), (IMP)urls, "v32@0:8@16@24");
     if (all || legacy)
@@ -81,7 +120,7 @@ int main(void) { @autoreleasepool {
     app.delegate = delegate;
     TrialController *controller = [TrialController new];
     assert(controller == NSDocumentController.sharedDocumentController);
-    [app finishLaunching];
+    if (strcmp(mode, "legacyEarly")) [app finishLaunching];
     pending = [NSMutableArray new];
     delivered = [NSMutableArray new];
     synchronous = !strcmp(mode, "inline");
@@ -91,18 +130,29 @@ int main(void) { @autoreleasepool {
         assert(!MacWSControllerClaimsURL(controller, u));
         NSArray *input = (all || !strcmp(mode, "urls")) ? @[u,t,u,sample(@"second.txt")]
             : @[t,sample(@"refuse.txt")];
+        if (!strcmp(mode, "legacyFailure")) input = @[t];
         MacWSRouteDocumentURLs(app, delegate, input, ^(BOOL ok, const char *handler, int status) {
             assert((status == 0) == ok && NSThread.isMainThread);
             replies++;
             route = handler;
             accepted = ok;
+            result = status;
         });
     }
     if (file || legacy) {
         assert(!opened && !pending.count);
-        assert([delivered isEqual:(@[@"data.txt", @"refuse.txt"])]);
-        assert(replies == 1 && accepted == legacy);
+        if (!strcmp(mode, "legacyLate")) [app replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
+        NSAppleEventManager *manager = NSAppleEventManager.sharedAppleEventManager;
+        assert(!manager.currentAppleEvent && !manager.currentReplyAppleEvent);
+        BOOL nested = !strcmp(mode, "legacyNested"), fail = !strcmp(mode, "legacyFailure");
+        NSArray *expected = nested ? @[@"data.txt", @"refuse.txt", @"data.txt"] :
+            fail ? @[@"data.txt"] : @[@"data.txt", @"refuse.txt"];
+        assert([delivered isEqual:expected] && batches == (nested ? 2 : legacy ? 1 : 0));
+        int error = file ? -1 : fail ? errAEEventFailed :
+            (nested || !strcmp(mode, "legacyCancel")) ? userCanceledErr : 0;
+        assert(replies == 1 && result == error && accepted == (error == 0));
         assert(strstr(route, legacy ? "openFiles:" : "openFile:"));
+        if (legacy) assert(strstr(route, !strcmp(mode, "legacyEarly") ? "delegate" : "odoc"));
     } else {
         assert(opened == 2);
         if (all || !strcmp(mode, "urls")) {
@@ -172,6 +222,12 @@ class NativeDocuments(unittest.TestCase):
 
     def test_legacy_delegate_precedence_and_partial_failure(self):
         self.run_mode("legacy", "single")
+
+    def test_appkit_inline_reply_is_not_lost_or_replayed(self):
+        self.run_mode("legacySuccess", "legacyCancel", "legacyFailure")
+
+    def test_appkit_preserves_the_outer_event_and_never_waits_for_a_reply(self):
+        self.run_mode("legacyNested", "legacyEarly", "legacyLate")
 
     def test_no_prerequisite_screen_or_pointer_route(self):
         post = BRIDGE.read_text().split("static void MacWSPostInputOnMainThread(MacWSInputRecord record) {", 1)[1]

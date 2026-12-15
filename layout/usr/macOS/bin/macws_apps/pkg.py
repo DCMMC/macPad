@@ -326,7 +326,11 @@ def _components(source, heap, entries, guest, review):
         if minimum is not None and _guest_version(guest) < version(minimum):
             raise ValueError(f"此 PKG 需要 macOS {minimum} 或以上，当前为 {guest}。请下载旧版本")
         location = root.get("install-location", "/").rstrip("/")
-        if location and location != "/Applications" and not location.startswith("/Applications/"):
+        # A product can ship its fonts in a separate component. The location
+        # is a payload prefix only. _companion_font still validates each
+        # member and writes exclusively to the private staging tree.
+        if (location not in ("", "/Applications", "/Library/Fonts")
+                and not location.startswith("/Applications/")):
             raise ValueError("此 PKG 需要写入系统目录，请改用独立的 .app 版本")
         yield (parts_of(location[1:]) if location else []), payload
     # The caller materializes the plan before touching any payload. Ask for
@@ -409,8 +413,10 @@ def _record_replica(groups, key, links, mode, size, tree, path):
     groups[key] = (identity, count + 1)
 
 
-def _cpio(stream, location, tree, budget):
+def _cpio(stream, location, tree, budget) -> int:
+    """Consume one component and return its number of ordinary app files."""
     app_files = 0
+    previous_fonts = budget.fonts
     replicas = {}
     while True:
         mode, links, namesize, size, newc, key = _header(stream)
@@ -426,11 +432,11 @@ def _cpio(stream, location, tree, budget):
             padding = stream.read(_BLOCK + 1)
             if size or len(padding) > _BLOCK or any(padding):
                 raise ValueError(_INVALID)
-            if not app_files:
-                raise ValueError("此 PKG 没有独立的 .app 内容，请下载完整应用")
+            if not app_files and budget.fonts == previous_fonts:
+                raise ValueError("此 PKG 的组件缺少应用文件或随附字体")
             if any(count != identity[0] for identity, count in replicas.values()):
                 raise ValueError("安装包内的硬链接组不完整")
-            return
+            return app_files
         budget.charge(size + namesize)
         relative = name[2:] if name.startswith("./") else name
         if name in (".", "./"):
@@ -491,11 +497,14 @@ def extract_pkg(source: Path, dest: Path, guest_version: str | None = None, *, r
         with source.open("rb") as package:
             heap, entries = _index(package)
             components = list(_components(package, heap, entries, guest_version, review or PackageReview()))
+            app_files = 0
             for location, payload in components:
                 member = _member(package, heap, payload, MAX_BYTES)
                 with io.BufferedReader(_Chunks(member)) as stream:
                     with io.BufferedReader(_Chunks(_payload_blocks(stream))) as decoded:
-                        _cpio(decoded, location, tree, budget)
+                        app_files += _cpio(decoded, location, tree, budget)
+            if not app_files:
+                raise ValueError("此 PKG 没有独立的 .app 内容，请下载完整应用")
         tree.finish()
         if budget.fonts:
             if review is None:

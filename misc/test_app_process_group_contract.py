@@ -11,7 +11,11 @@ START = SOURCE.index('static int SpawnMacOSApplication(')
 FUNCTION = SOURCE[START:SOURCE.index('\n}', START) + 2]
 
 PREFIX = r'''
+#include "MacWSLaunchArtifacts.h"
 #include <assert.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+static const char *const kRootFS = ".";
 #include <errno.h>
 #include <signal.h>
 #include <spawn.h>
@@ -40,10 +44,11 @@ class AppProcessGroupContract(unittest.TestCase):
     def run_program(self, program):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / 'app-spawn'
-            subprocess.run(['cc', '-x', 'c', '-', '-O2', '-Wall', '-Wextra',
+            Path(directory, 'private/tmp').mkdir(parents=True)
+            subprocess.run(['cc', '-I', ROOT / 'macwshostd/Applications', '-x', 'c', '-', '-O2', '-Wall', '-Wextra',
                             '-Werror', '-o', str(binary)], input=program,
-                           text=True, capture_output=True, check=True)
-            subprocess.run([str(binary)], capture_output=True, check=True,
+                           text=True, check=True)
+            subprocess.run([str(binary)], cwd=directory, check=True,
                            timeout=10)
 
     def test_real_child_has_own_group_and_normal_interactive_signals(self):
@@ -80,6 +85,81 @@ int main(int argc, char **argv) {
     }
     assert(process_type_calls == 1);
     return 0;
+}
+''')
+
+    def test_recycled_pid_is_clean_before_child_code_runs(self):
+        self.run_program(PREFIX + r'''
+static char socketPath[96], metricsPath[96];
+static int mode;
+static void paths(pid_t pid) {
+    snprintf(socketPath, sizeof(socketPath), "private/tmp/macws_app_input.%d.sock", pid);
+    snprintf(metricsPath, sizeof(metricsPath), "private/tmp/macws_window_metrics.%d.bin", pid);
+}
+static void bindEndpoint(void) {
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    strlcpy(addr.sun_path, socketPath, sizeof(addr.sun_path));
+    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    assert(fd >= 0 && !bind(fd, (struct sockaddr *)&addr, sizeof(addr)));
+    assert(!chmod(socketPath, 0600));
+    close(fd);
+}
+// Populate the exact two paths while the real child is suspended, before
+// hostd receives the kernel-assigned PID. No timing assumption or PID guess.
+static int fixture(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions,
+                   const posix_spawnattr_t *attr, char *const argv[], char *const env[]) {
+    short flags = 0;
+    assert(!posix_spawnattr_getflags(attr, &flags) && (flags & POSIX_SPAWN_START_SUSPENDED));
+    int error = posix_spawn(pid, path, actions, attr, argv, env);
+    assert(!error);
+    paths(*pid);
+    bindEndpoint();
+    if (mode == 1) return symlink("neighbor", metricsPath);
+    if (mode == 2) return link("private/tmp/neighbor", metricsPath);
+    if (mode == 3) return mkfifo(metricsPath, 0600);
+    MacWSWindowMetricsHeader h = {
+        .magic = MACWS_WINDOW_METRICS_MAGIC, .version = MACWS_WINDOW_METRICS_VERSION,
+        .size = sizeof(h), .entrySize = sizeof(MacWSWindowMetricsEntry), .generation = 1,
+    };
+    int fd = open(metricsPath, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(fd >= 0);
+    if (mode == 4) h.magic = 0;
+    assert(write(fd, &h, sizeof(h)) == sizeof(h));
+    close(fd);
+    if (mode == 5) assert(!chmod(socketPath, 0666));
+    return 0;
+}
+#define posix_spawn fixture
+''' + FUNCTION + r'''
+int main(int argc, char **argv) {
+    if (argc == 2) {
+        paths(getpid());
+        assert(access(socketPath, F_OK) && access(metricsPath, F_OK));
+        bindEndpoint();
+        return 0;
+    }
+    int fd = open("private/tmp/neighbor", O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(fd >= 0 && write(fd, "a", 1) == 1);
+    close(fd);
+    for (mode = 0; mode < 6; mode++) {
+        pid_t pid = 0;
+        char *args[] = {argv[0], "child", NULL};
+        int rc = SpawnMacOSApplication(&pid, argv[0], NULL, args, environ, true);
+        int status;
+        if (mode) {
+            assert(rc && pid == -1);
+            assert(waitpid(-1, &status, WNOHANG) == -1 && errno == ECHILD);
+            assert(!access(socketPath, F_OK));
+            if (mode != 5) assert(!access(metricsPath, F_OK));
+        } else {
+            assert(!rc && pid > 1);
+            assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
+            assert(!access(socketPath, F_OK));
+        }
+        struct stat neighbor;
+        assert(!stat("private/tmp/neighbor", &neighbor) && neighbor.st_size == 1);
+    }
+    puts("recycled=ready invalid=5 reaped=5 neighbor=intact");
 }
 ''')
 

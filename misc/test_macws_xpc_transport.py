@@ -16,6 +16,7 @@ LISTENERS = {
     "hiservices-xpcservice": "com.macwsguide.hiservices",
     "geod": "com.macwsguide.geod",
     "carboncore.csnameddata": None,
+    "quicklook.satellite": None,
 }
 
 
@@ -52,6 +53,20 @@ class XPCTransport(unittest.TestCase):
             subprocess.run([program], check=True, timeout=5)
 
 
+    def test_native_connections_own_activation_until_consumed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp) / "ownership"
+            compat = HOOKS / "Compatibility"
+            source = (NATIVE +
+                      function("mac_hooks.m", "void macws_xpc_connection_set_instance_early(") +
+                      OWNERSHIP)
+            subprocess.run(["clang", "-Wall", "-Wextra", "-Werror", "-fno-objc-arc",
+                            "-framework", "Foundation", "-I", compat,
+                            compat / "MacWSServiceConnection.m", "-x", "objective-c",
+                            "-", "-o", program], input=source, text=True, check=True)
+            subprocess.run([program], check=True, timeout=10)
+
+
 STUBS = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -79,7 +94,14 @@ static const char *bundle(const char *name, void *q) {
 #define AUTHD_SERVICE_NEW "com.apple.macosbooter.authd"
 #define macws_trace_xpc_name(a,b) ((void)0)
 #define macws_register_dock_helper_bundle_if_needed() (++dock)
-#define macws_track_quicklook_satellite_connection(c) (++tracked)
+static xpc_connection_t MacWSCreateServiceConnection(
+        const MacWSServiceRoute *route, dispatch_queue_t q,
+        const char *(*create)(const char *, void *, uint64_t)) {
+    assert(route->singleInstance ==
+           (!strcmp(route->service, MACWS_QUICKLOOK_SATELLITE_ORIG)));
+    tracked += route->singleInstance;
+    return create(route->listener, q, 0);
+}
 #define macws_xpc_connection_create_mach_service_raw mach
 #define orig_xpc_connection_create_mach_service mach
 #define xpc_connection_create bundle
@@ -104,8 +126,78 @@ int main(void) {
     check("com.apple.ProgressReporting", "com.apple.ProgressReporting", BUNDLE);
     check("com.apple.WebKit.WebContent", "com.apple.WebKit.WebContent", BUNDLE);
     check(MACWS_DOCK_HELPER_SERVICE_ORIG, MACWS_DOCK_HELPER_SERVICE_NEW, BUNDLE);
-    check(MACWS_QUICKLOOK_SATELLITE_ORIG, MACWS_QUICKLOOK_SATELLITE_NEW, MACH);
-    assert(dock == 1 && tracked == 1);
+    check("com.apple.WebKit.Networking", "com.apple.WebKit.Networking", BUNDLE);
+    assert(dock == 1 && tracked == 2);
+    printf("constructors=2 tracked=%d\n", tracked);
     return 0;
+}
+'''
+
+NATIVE = r'''
+#import "MacWSServiceConnection.h"
+#include <assert.h>
+#include <stdatomic.h>
+static unsigned forwarded;
+static unsigned char token[16];
+static void macws_xpc_connection_set_instance_raw(
+        xpc_connection_t connection, const unsigned char instance[16]) {
+    assert(connection && instance == token);
+    forwarded++;
+}
+
+static xpc_connection_t create(const char *listener, dispatch_queue_t q, uint64_t flags) {
+    assert(listener && !q && !flags);
+    // Real, initially suspended objects. No requests or system services.
+    return xpc_connection_create_mach_service("org.macpad.test.lifecycle", NULL, 0);
+}
+static xpc_connection_t fail(const char *listener, dispatch_queue_t q, uint64_t flags) {
+    assert(listener && !q && !flags);
+    return NULL;
+}
+static void retire(xpc_connection_t connection) {
+    xpc_connection_set_event_handler(connection, ^(xpc_object_t event){(void)event;});
+    xpc_connection_cancel(connection);
+    xpc_connection_activate(connection);
+    xpc_release(connection);
+}
+'''
+
+OWNERSHIP = r'''
+int main(void) {
+    @autoreleasepool {
+        const MacWSServiceRoute *single = MacWSDesktopRoute(MACWS_QUICKLOOK_SATELLITE_ORIG);
+        const MacWSServiceRoute *plain = MacWSDesktopRoute(MACWS_EXTENSIONKIT_SERVICE_ORIG);
+        assert(single && plain && !MacWSTakeSingletonActivation(NULL));
+        assert(!MacWSCreateServiceConnection(single, NULL, fail));
+        xpc_connection_t connections[64];
+        for (int i = 0; i < 64; i++) {
+            connections[i] = MacWSCreateServiceConnection(single, NULL, create);
+            xpc_connection_set_context(connections[i], &connections[i]);
+        }
+        for (int i = 0; i < 64; i++) {
+            macws_xpc_connection_set_instance_early(connections[i], token);
+            assert(forwarded == (unsigned)i);
+            macws_xpc_connection_set_instance_early(connections[i], token);
+            assert(forwarded == (unsigned)i + 1);
+            assert(xpc_connection_get_context(connections[i]) == &connections[i]);
+            retire(connections[i]);
+        }
+        xpc_connection_t shared = MacWSCreateServiceConnection(single, NULL, create);
+        __block atomic_int consumed = 0;
+        dispatch_apply(64, DISPATCH_APPLY_AUTO, ^(size_t i) {
+            (void)i;
+            if (MacWSTakeSingletonActivation(shared)) atomic_fetch_add(&consumed, 1);
+        });
+        assert(consumed == 1);
+        retire(shared);
+        for (int i = 0; i < 64; i++) {
+            retire(MacWSCreateServiceConnection(single, NULL, create));
+            xpc_connection_t c = MacWSCreateServiceConnection(plain, NULL, create);
+            macws_xpc_connection_set_instance_early(c, token);
+            assert(forwarded == 65 + (unsigned)i);
+            retire(c);
+        }
+        printf("active=64 retained=64 concurrent=%d unrelated=64\n", consumed);
+    }
 }
 '''

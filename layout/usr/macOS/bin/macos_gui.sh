@@ -3951,6 +3951,64 @@ wait_for_desktop_job_pid() {
     return 1
 }
 
+# In-place repair must never retire an active file service. Use exact
+# labels, never process-name matches. Preserve a loaded but dormant job.
+ensure_desktop_file_job() {
+    local plist="$1" label="$2" pid="$3"
+    case "$pid" in
+        absent) [ -f "$plist" ] && launchctl load "$plist" || return 1 ;;
+        -)
+            # Another client may have activated this on-demand job since
+            # the snapshot. Never request a start over a new owner.
+            [ "$(launchd_job_pid "$label")" = "-" ] || return 1
+            launchctl start "$label" || return 1
+            ;;
+        *)
+            [ "$pid" -gt 1 ] && kill -0 "$pid" 2>/dev/null || return 1
+            DESKTOP_JOB_PID="$pid"
+            return 0
+            ;;
+    esac
+    wait_for_desktop_job_pid "$label" && [ "$DESKTOP_JOB_PID" -gt 1 ]
+}
+
+repair_sharedfilelistd() {
+    local server="$1" DESKTOP_JOB_PID="" disk_pid="" list_pid="" jobs=""
+    # Validate both jobs in one successful inventory before changing either.
+    # Failure to query an individual label cannot establish absence.
+    jobs=$(set -o pipefail
+        launchctl list | awk -F '\t' -v ws="$WINDOWSERVER_LABEL" -v owner="$server" \
+            -v disk="$MACOS_DISKARBITRATIOND_LABEL" -v list="$SHAREDFILELISTD_LABEL" '
+            NR == 1 { if ($0 != "PID\tStatus\tLabel") exit 1; next }
+            NF != 3 || $2 == "" || $3 == "" ||
+                ($1 != "-" && $1 !~ /^[1-9][0-9]*$/) { exit 1 }
+            $3 == ws || $3 == disk || $3 == list {
+                if ($3 in pid || ($1 != "-" && ($1 == 1 || used[$1]++))) exit 1
+                pid[$3] = $1
+            }
+            END {
+                if (pid[ws] != owner) exit 1
+                print (disk in pid ? pid[disk] : "absent"), (list in pid ? pid[list] : "absent")
+            }
+        ') || {
+        log "ERROR: could not confirm desktop file service state."
+        return 1
+    }
+    ensure_desktop_file_job "$MACOS_DISKARBITRATIOND_PLIST" \
+        "$MACOS_DISKARBITRATIOND_LABEL" "${jobs%% *}" || return 1
+    disk_pid="$DESKTOP_JOB_PID"
+    ensure_desktop_file_job "$SHAREDFILELISTD_PLIST" \
+        "$SHAREDFILELISTD_LABEL" "${jobs#* }" || return 1
+    list_pid="$DESKTOP_JOB_PID"
+    [ "$disk_pid" != "$list_pid" ] && [ "$disk_pid" != "$server" ] &&
+        [ "$list_pid" != "$server" ] || return 1
+    probe_sharedfilelistd || return 1
+    [ "$(launchd_job_pid "$MACOS_DISKARBITRATIOND_LABEL")" = "$disk_pid" ] &&
+        [ "$(launchd_job_pid "$SHAREDFILELISTD_LABEL")" = "$list_pid" ] &&
+        [ "$(ws_pid)" = "$server" ] &&
+        kill -0 "$disk_pid" 2>/dev/null && kill -0 "$list_pid" 2>/dev/null
+}
+
 wait_for_desktop_input_route() {
     local waited=0 dock_pid="" endpoint=""
     while [ "$waited" -lt 100 ]; do
@@ -4185,6 +4243,12 @@ repair_desktop() {
     ensure_desktop_job "$LSD_PLIST" "$LSD_LABEL" \
         "macOS LaunchServices session service" || return 1
     verify_launchservices_database_for_desktop_repair || return 1
+    # A failed snapshot must stop here, before replacing any desktop agents.
+    # Only a final-composite failure below may request a session rebuild (2).
+    repair_sharedfilelistd "$original_ws" || {
+        log "ERROR: SharedFileList repair failed. Existing services were preserved."
+        return 1
+    }
     ensure_desktop_job "$PBOARD_PLIST" "$PBOARD_LABEL" \
         "macOS pasteboard service" || return 1
     publish_desktop_operation_services || return 1

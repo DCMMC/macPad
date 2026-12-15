@@ -35,7 +35,7 @@
 #import "interpose.h"
 #import "utils.h"
 #include "Compatibility/MacWSProcessEnvironment.h"
-#include "Compatibility/MacWSDesktopServices.h"
+#include "Compatibility/MacWSServiceConnection.h"
 
 #import <IOSurface/IOSurfaceRef.h>
 #import <sys/file.h>
@@ -24378,11 +24378,13 @@ xpc_connection_t hooked_xpc_connection_create(const char *name, dispatch_queue_t
     }
     // Mirror the early dyld route. A renamed bundle lookup cannot reach
     // a Mach-only listener. Keep the original queue and libxpc reply path.
-    const char *listener = MacWSDesktopMachListener(name);
-    if (listener) {
+    const MacWSServiceRoute *route = MacWSDesktopRoute(name);
+    if (route) {
         if (getenv("MACWS_XPC_DEBUG"))
-            fprintf(stderr, "#### XPC_TRACE service to Mach: '%s' -> '%s'\n", name, listener);
-        return orig_xpc_connection_create_mach_service(listener, queue, 0);
+            fprintf(stderr, "#### XPC_TRACE service to Mach: '%s' -> '%s'\n",
+                    name, route->listener);
+        return MacWSCreateServiceConnection(
+            route, queue, orig_xpc_connection_create_mach_service);
     }
     name = macws_private_chroot_service_name(name);
     if (originalName && getenv("MACWS_XPC_DEBUG")) {
@@ -24393,15 +24395,6 @@ xpc_connection_t hooked_xpc_connection_create(const char *name, dispatch_queue_t
                 name != originalName ? "'" : "");
     }
 
-    // RE-confirmed in Ventura QuickLook's -[QLServerSatellite _connect]: the
-    // legacy generator asks libxpc to activate the bundled service by its
-    // identifier. There is no XPC bundle domain inside the chroot, so connect
-    // to the private launchd Mach service that hosts that same executable and
-    // wire protocol. Preserve the requested queue and all message handling.
-    if (originalName &&
-        !strcmp(originalName, "com.apple.quicklook.satellite")) {
-        return orig_xpc_connection_create_mach_service(name, queue, 0);
-    }
     return orig_xpc_connection_create(name, queue);
 }
 

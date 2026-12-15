@@ -106,6 +106,13 @@ static MacWSProcessGeneration ReadGeneration(pid_t pid) {
     return observed;
 }
 #define MacWSReadProcessGeneration ReadGeneration
+// This fixture emulates two guest UIDs without requiring root.
+static int launchSocketInfo(const char *path, struct stat *st) {
+    int result = lstat(path, st);
+    if (!result) st->st_uid = generation.uid;
+    return result;
+}
+#define lstat launchSocketInfo
 #define RootExecutablePathForPID(pid) image
 static void TrackApplicationSession(NSString *label, NSString *path, pid_t pid) {
     registeredPID = pid;
@@ -211,6 +218,7 @@ static int endpointInfo(const char *path, struct stat *info) {
     assert(!result && info->st_uid == getuid());
     info->st_uid = [mode isEqual:@"wrong-endpoint-uid"] ? 0 : 501;
     if (readReply && [mode hasPrefix:@"changed-socket"]) info->st_ino++;
+    if ([mode isEqual:@"old-endpoint"]) info->st_mtimespec = (struct timespec){1234, 41999};
     return result;
 }
 static int ackInfo(int fd, struct stat *info) {
@@ -413,7 +421,7 @@ class DocumentLaunch(unittest.TestCase):
         helpers = "".join(function(name) for name in (
             "const char *ShortcutForGuestExecutable",
             "char **CopyEnvironmentAdding", "void FreeCopiedEnvironment",
-            "BOOL IsSocket", "BOOL WaitForLaunchEndpoint", "BOOL WaitForAppInputEndpoint",
+            "BOOL MacWSAppSocketReady", "BOOL WaitForLaunchEndpoint", "BOOL WaitForAppInputEndpoint",
             "BOOL CheckLaunchIdentity", "BOOL LaunchRootExecutable"))
         probe = PREAMBLE + constants(
             "kVSCodeExecutable", "kVSCodeBundleExecutable", "kSteamOuterExecutable",
@@ -464,7 +472,7 @@ class DocumentLaunch(unittest.TestCase):
 
     def test_no_delivery_to_stale_or_changed_owner(self):
         for mode in ("stale", "replaced", "wrong-launch-uid", "recycled-before-endpoint",
-                     "wrong-process-uid", "wrong-endpoint-uid",
+                     "wrong-process-uid", "wrong-endpoint-uid", "old-endpoint",
                      "chown-failed", "send-failed"):
             with self.subTest(mode=mode):
                 self.run_probe(mode, "/Users/mobile/Applications/Editor.app/Contents/MacOS/Editor")

@@ -76,7 +76,7 @@ static BOOL WaitForWindowMetricsFlagsAfterGeneration(pid_t pid, NSTimeInterval d
     now += duration;
     return false;
 }
-static BOOL IsSocket(const char *path) { return now >= endpoint_at; }
+static BOOL MacWSAppSocketReady(pid_t pid, const char *path) { return pid == 42 && now >= endpoint_at; }
 static BOOL ReopenForPresentation(pid_t pid, NSTimeInterval remaining, BOOL *panel, MacWSLaunchExit *out) {
     assert(out);
     assert(pid == 42 && remaining > 0);
@@ -138,6 +138,7 @@ int main(void) {
 #include "macws_host_protocol.h"
 #include "macws_stream_protocol.h"
 #include "Applications/MacWSLaunchExit.h"
+#include "Applications/MacWSProcessGeneration.h"
 static uint64_t simulatedMicros, budget, work;
 static unsigned checks, sleeps;
 static useconds_t firstSleep;
@@ -195,7 +196,7 @@ int main(void) { @autoreleasepool {
             'uint64_t ReadWindowMetricsGeneration',
             'BOOL WaitForWindowMetricsFlagsAfterGeneration',
             'BOOL WaitForWindowMetricsFlags', 'BOOL WaitForWindowMetrics',
-            'BOOL IsSocket', 'BOOL WaitForLaunchEndpoint', 'BOOL WaitForAppInputEndpoint',
+            'BOOL MacWSAppSocketReady', 'BOOL WaitForLaunchEndpoint', 'BOOL WaitForAppInputEndpoint',
             'BOOL SendAppInputRecord',
             'BOOL ReopenForPresentation', 'BOOL RequestApplicationReopen',
             'BOOL WaitForInitialApplicationWindow',
@@ -214,6 +215,7 @@ int main(void) { @autoreleasepool {
 #include "macws_host_protocol.h"
 #include "macws_stream_protocol.h"
 #include "Applications/MacWSLaunchExit.h"
+#include "Applications/MacWSProcessGeneration.h"
 #define HostLog(...) ((void)0)
 ''' + helpers + r'''
 static BOOL admit(NSString *rootPath, BOOL *workspacePanel) {
@@ -247,6 +249,26 @@ int main(void) { @autoreleasepool {
     NSString *app = @MACWS_USER_APP_ROOT "Example.app/Contents/MacOS/Example";
     BOOL fallback = NO;
     MacWSLaunchExit status = {.status = -1};
+    publish(7, 42, panel, 0);
+    MacWSProcessGeneration owner = MacWSReadProcessGeneration(pid);
+    assert(owner.pid == pid && owner.uid == getuid());
+    struct stat file;
+    assert(!stat(path, &file));
+    assert(MacWSPublishedByProcess(owner, &file));
+    file.st_uid++;
+    assert(!MacWSPublishedByProcess(owner, &file));
+    file.st_uid--;
+    owner.micros = 567890;
+    file.st_mtimespec = (struct timespec){owner.seconds, 567889999};
+    assert(!MacWSPublishedByProcess(owner, &file));
+    file.st_mtimespec.tv_nsec++;
+    assert(MacWSPublishedByProcess(owner, &file));
+    struct timespec old[2] = {{1,0},{1,0}};
+    assert(!utimensat(AT_FDCWD, path, old, 0));
+    assert(!ReadWindowMetricsGeneration(pid));
+    assert(!WaitForWindowMetricsFlagsAfterGeneration(pid, 0.01,
+        visible, 0, NULL, &fallback));
+    assert(!access(path, F_OK));
     publish(7, 42, panel, 0);
     assert(ReadWindowMetricsGeneration(pid) == 7);
     assert(admit(app, &fallback) && fallback);
@@ -287,6 +309,11 @@ int main(void) { @autoreleasepool {
     assert(unlink(address.sun_path) == 0);
     int sock = socket(AF_UNIX, SOCK_DGRAM, 0);
     assert(sock >= 0 && bind(sock, (struct sockaddr *)&address, sizeof(address)) == 0);
+    assert(MacWSAppSocketReady(pid, address.sun_path));
+    assert(!utimensat(AT_FDCWD, address.sun_path, old, 0));
+    assert(!WaitForAppInputEndpoint(pid, 0.01));
+    assert(!access(address.sun_path, F_OK));
+    assert(!utimensat(AT_FDCWD, address.sun_path, NULL, 0));
     publish(9, 42, visible, 0);
     assert(!RequestApplicationReopen(pid, 0.05));
     MacWSInputRecord record;

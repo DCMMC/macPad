@@ -19,7 +19,7 @@
 #import "interpose.h"
 #import "utils.h"
 #include "Compatibility/MacWSProcessEnvironment.h"
-#include "Compatibility/MacWSDesktopServices.h"
+#include "Compatibility/MacWSServiceConnection.h"
 #include "Compatibility/MacWSLoginIdentity.h"
 #import <sys/mman.h>
 #import <sys/stat.h>
@@ -14961,35 +14961,6 @@ extern xpc_connection_t macws_xpc_connection_create_mach_service_raw(
     const char *, dispatch_queue_t, uint64_t)
     __asm("_xpc_connection_create_mach_service");
 
-#define MACWS_QUICKLOOK_SATELLITE_CONNECTION_SLOTS 32
-static _Atomic(uintptr_t) g_macws_quicklook_satellite_connections[
-    MACWS_QUICKLOOK_SATELLITE_CONNECTION_SLOTS];
-static atomic_uint g_macws_quicklook_satellite_connection_cursor;
-
-static void macws_track_quicklook_satellite_connection(
-        xpc_connection_t connection) {
-    if (!connection) return;
-    unsigned slot = atomic_fetch_add_explicit(
-        &g_macws_quicklook_satellite_connection_cursor, 1,
-        memory_order_relaxed) % MACWS_QUICKLOOK_SATELLITE_CONNECTION_SLOTS;
-    atomic_store_explicit(&g_macws_quicklook_satellite_connections[slot],
-                          (uintptr_t)connection, memory_order_release);
-}
-
-static bool macws_take_quicklook_satellite_connection(
-        xpc_connection_t connection) {
-    uintptr_t expected = (uintptr_t)connection;
-    if (!expected) return false;
-    for (unsigned slot = 0;
-         slot < MACWS_QUICKLOOK_SATELLITE_CONNECTION_SLOTS; slot++) {
-        uintptr_t candidate = expected;
-        if (atomic_compare_exchange_strong_explicit(
-                &g_macws_quicklook_satellite_connections[slot], &candidate,
-                0, memory_order_acq_rel, memory_order_acquire)) return true;
-    }
-    return false;
-}
-
 xpc_connection_t macws_xpc_connection_create_mach_service_early(
     const char *name, dispatch_queue_t targetq, uint64_t flags) {
     const char *originalName = name;
@@ -15049,16 +15020,10 @@ xpc_connection_t macws_xpc_connection_create_listener_early(
 xpc_connection_t macws_xpc_connection_create_early(
     const char *name, dispatch_queue_t targetq) {
     macws_trace_xpc_name("xpc_service", name);
-    if (name && !strcmp(name, MACWS_QUICKLOOK_SATELLITE_ORIG)) {
-        xpc_connection_t connection =
-            macws_xpc_connection_create_mach_service_raw(
-            MACWS_QUICKLOOK_SATELLITE_NEW, targetq, 0);
-        macws_track_quicklook_satellite_connection(connection);
-        return connection;
-    }
-    const char *listener = MacWSDesktopMachListener(name);
-    if (listener)
-        return macws_xpc_connection_create_mach_service_raw(listener, targetq, 0);
+    const MacWSServiceRoute *route = MacWSDesktopRoute(name);
+    if (route)
+        return MacWSCreateServiceConnection(
+            route, targetq, macws_xpc_connection_create_mach_service_raw);
     // RE-confirmed by Ventura 13.4 authd.xpc's Info.plist and its actual
     // executable strings: Authorization clients connect to com.apple.authd.
     // Runtime-confirmed on iPadOS 16.3.1: a minimal AuthorizationCreate call
@@ -15098,7 +15063,7 @@ extern void macws_xpc_connection_set_instance_raw(
 
 void macws_xpc_connection_set_instance_early(
         xpc_connection_t connection, const unsigned char instance[16]) {
-    if (macws_take_quicklook_satellite_connection(connection)) {
+    if (MacWSTakeSingletonActivation(connection)) {
         // Ventura declares QuickLookSatellite as _MultipleInstances and the
         // thumbnail agent assigns a fresh XPC-service instance UUID before it
         // resumes the connection. MacWS deliberately translates that launch

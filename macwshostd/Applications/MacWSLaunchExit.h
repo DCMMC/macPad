@@ -22,20 +22,20 @@ typedef struct {
     MacWSExitReason reason;
 } MacWSLaunchExit;
 
-// Keep exactly one nonblocking check per tick while the new child is alive.
-// waitid leaves a terminated child waitable. Read its reason before waitpid
-// consumes it. On unsupported systems waitpid remains the authority.
+// Only the initial launch transaction owns this wait. Reopen and window
+// probes must leave the status for the existing asynchronous reaper, even
+// if the process happens to be a child of hostd. Never wait twice on a PID.
 static inline BOOL MacWSTryReapLaunch(pid_t pid, MacWSLaunchExit *out) {
-    if (pid <= 1 || (out && out->child && out->child != pid)) return NO;
+    if (pid <= 1 || !out || out->child != pid || out->status >= 0) return NO;
+    // waitid leaves a terminated child waitable. Read its reason before
+    // waitpid consumes it. On unsupported systems waitpid is authoritative.
     MacWSExitReason reason = {0};
-    if (out && out->child == pid) {
-        siginfo_t event = {0};
-        if (!waitid(P_PID, (id_t)pid, &event, WEXITED | WNOWAIT | WNOHANG)) {
-            if (!event.si_pid) return NO;
-            if (event.si_pid == pid &&
-                proc_pidinfo(pid, 25, 0, &reason, sizeof(reason)) != sizeof(reason))
-                reason = (MacWSExitReason){0};
-        }
+    siginfo_t event = {0};
+    if (!waitid(P_PID, (id_t)pid, &event, WEXITED | WNOWAIT | WNOHANG)) {
+        if (!event.si_pid) return NO;
+        if (event.si_pid == pid &&
+            proc_pidinfo(pid, 25, 0, &reason, sizeof(reason)) != sizeof(reason))
+            reason = (MacWSExitReason){0};
     }
     int status;
     pid_t waited;
@@ -43,10 +43,8 @@ static inline BOOL MacWSTryReapLaunch(pid_t pid, MacWSLaunchExit *out) {
         waited = waitpid(pid, &status, WNOHANG);
     } while (waited < 0 && errno == EINTR);
     if (waited != pid) return NO;
-    if (out) {
-        out->status = status;
-        out->reason = reason;
-    }
+    out->status = status;
+    out->reason = reason;
     return YES;
 }
 

@@ -61,6 +61,7 @@
 #import "Applications/MacWSApplicationSessions.h"
 #import "Applications/MacWSLaunchChecks.h"
 #import "Applications/MacWSLaunchExit.h"
+#import "Applications/MacWSLaunchArtifacts.h"
 #import "Applications/MacWSApplicationRetirement.h"
 #import "Documents/MacWSDocumentDelivery.h"
 #import "MacWSHostLog.h"
@@ -716,7 +717,7 @@ static int SpawnMacOSApplication(pid_t *pid,
     if (error == 0) {
         error = posix_spawnattr_setflags(
             &attributes, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF |
-                         POSIX_SPAWN_SETPGROUP);
+                         POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_START_SUSPENDED);
     }
     if (error == 0 && applicationProcessType) {
         error = posix_spawnattr_setprocesstype_np(
@@ -727,6 +728,18 @@ static int SpawnMacOSApplication(pid_t *pid,
                             environment ? environment : environ);
     }
     posix_spawnattr_destroy(&attributes);
+    if (error) return error;
+
+    // The child owns its PID, but cannot publish a new socket or metrics
+    // until we resume it. Do not let stale records satisfy either waiter.
+    error = MacWSPrepareLaunchArtifacts(kRootFS, *pid);
+    if (!error && kill(*pid, SIGCONT)) error = errno;
+    if (error) {
+        // No reaper has been installed for this unstarted child.
+        (void)kill(*pid, SIGKILL);
+        while (waitpid(*pid, NULL, 0) < 0 && errno == EINTR) {}
+        *pid = -1;
+    }
     return error;
 }
 
@@ -967,12 +980,18 @@ static BOOL IsSocket(const char *path) {
     return lstat(path, &st) == 0 && S_ISSOCK(st.st_mode);
 }
 
+static BOOL MacWSAppSocketReady(pid_t pid, const char *path) {
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISSOCK(st.st_mode) &&
+           MacWSPublishedByProcess(MacWSReadProcessGeneration(pid), &st);
+}
+
 static BOOL IsAppInputSocket(pid_t pid) {
     if (pid <= 1) return NO;
     char path[128];
     snprintf(path, sizeof(path),
              "/var/mnt/rootfs/private/tmp/macws_app_input.%d.sock", pid);
-    return IsSocket(path);
+    return MacWSAppSocketReady(pid, path);
 }
 
 static void SetString(xpc_object_t reply, const char *key, NSString *value) {
@@ -1487,7 +1506,8 @@ static uint64_t ReadWindowMetricsGeneration(pid_t pid) {
     BOOL valid = fstat(fd, &st) == 0 &&
         count == (ssize_t)sizeof(header) &&
         st.st_size >= (off_t)sizeof(header) &&
-        MacWSWindowMetricsAreValid(&header, (size_t)st.st_size);
+        S_ISREG(st.st_mode) && MacWSWindowMetricsAreValid(&header, (size_t)st.st_size) &&
+        MacWSPublishedByProcess(MacWSReadProcessGeneration(pid), &st);
     close(fd);
     return valid ? header.generation : 0;
 }
@@ -1522,7 +1542,8 @@ static BOOL WaitForWindowMetricsFlagsAfterGeneration(
             BOOL valid = fstat(fd, &st) == 0 &&
                 count == (ssize_t)sizeof(header) &&
                 st.st_size >= (off_t)sizeof(header) &&
-                MacWSWindowMetricsAreValid(&header, (size_t)st.st_size);
+                S_ISREG(st.st_mode) && MacWSWindowMetricsAreValid(&header, (size_t)st.st_size) &&
+                MacWSPublishedByProcess(MacWSReadProcessGeneration(pid), &st);
             BOOL ready = NO;
             BOOL hasPanel = NO;
             if (valid &&
@@ -1641,7 +1662,7 @@ static BOOL WaitForLaunchEndpoint(pid_t pid, NSTimeInterval timeout,
         if (launch && launch->child == pid) {
             if (MacWSTryReapLaunch(pid, launch)) return NO;
         } else if (kill(pid, 0) != 0 && errno == ESRCH) return NO;
-        if (IsSocket(path)) return YES;
+        if (MacWSAppSocketReady(pid, path)) return YES;
         NSTimeInterval left = deadline.timeIntervalSinceNow;
         if (left > 0) usleep((useconds_t)(MIN(left, 0.05) * 1000000));
     }
@@ -1698,8 +1719,9 @@ static BOOL SendAppInputRecord(pid_t pid, MacWSInputRecord *record,
 // Ask that exact AppKit process to resolve and perform its standard enabled
 // Command-N menu target/action, then require a visible-window metrics witness.
 // This is the missing launch action, not a synthetic window or uptime check.
-static BOOL RequestFinderBrowserWindow(pid_t pid, NSTimeInterval timeout) {
-    if (!WaitForAppInputEndpoint(pid, MIN(timeout, 5.0))) {
+static BOOL RequestFinderBrowserWindow(pid_t pid, NSTimeInterval timeout,
+                                       MacWSLaunchExit *launch) {
+    if (!WaitForLaunchEndpoint(pid, MIN(timeout, 5.0), launch)) {
         HostLog(@"finder-bootstrap pid=%d result=no-appinput-endpoint", pid);
         return NO;
     }
@@ -1721,10 +1743,9 @@ static BOOL RequestFinderBrowserWindow(pid_t pid, NSTimeInterval timeout) {
     HostLog(@"finder-bootstrap pid=%d action=appkit-command-n sent=%@ "
             "errno=%d", pid, sent ? @"YES" : @"NO", sendError);
     if (!sent) return NO;
-    MacWSLaunchExit exitInfo = {.status = -1};
-    BOOL ready = WaitForWindowMetrics(pid, timeout, &exitInfo);
+    BOOL ready = WaitForWindowMetrics(pid, timeout, launch);
     HostLog(@"finder-bootstrap pid=%d result=%@ exit-status=%d", pid,
-            ready ? @"window-ready" : @"no-visible-window", exitInfo.status);
+            ready ? @"window-ready" : @"no-visible-window", launch ? launch->status : -1);
     return ready;
 }
 
@@ -1759,8 +1780,6 @@ static BOOL ReopenForPresentation(pid_t pid, NSTimeInterval timeout,
     HostLog(@"application-reopen pid=%d sent=%@ errno=%d",
             pid, sent ? @"YES" : @"NO", sendError);
     if (!sent) return NO;
-    MacWSLaunchExit local = {.status = -1};
-    if (!exitOut) exitOut = &local;
     BOOL ready = WaitForWindowMetricsFlagsAfterGeneration(
         pid, timeout, MacWSStreamWindowVisible, previousGeneration,
         exitOut, workspacePanel);
@@ -1768,7 +1787,7 @@ static BOOL ReopenForPresentation(pid_t pid, NSTimeInterval timeout,
             "current-generation=%llu exit-status=%d", pid,
             ready ? @"window-ready" : @"no-visible-window",
             (unsigned long long)previousGeneration,
-            (unsigned long long)ReadWindowMetricsGeneration(pid), exitOut->status);
+            (unsigned long long)ReadWindowMetricsGeneration(pid), exitOut ? exitOut->status : -1);
     return ready;
 }
 
@@ -1795,7 +1814,7 @@ static BOOL WaitForInitialApplicationWindow(pid_t pid, NSTimeInterval timeout,
                 MacWSStreamWindowVisible, 0, exitOut, workspacePanel))
             return YES;
         if (exitOut && exitOut->status >= 0) return NO;
-        if (canReopen && IsSocket(endpoint)) {
+        if (canReopen && MacWSAppSocketReady(pid, endpoint)) {
             remaining = deadline - CFAbsoluteTimeGetCurrent();
             if (remaining <= 0) return NO;
             HostLog(@"launch-app lifecycle-ready pid=%d route=%s", pid,
@@ -2586,8 +2605,7 @@ static void SeedApplicationSessions(void) {
                 @"/macws_app_input.%d.sock", pid];
             struct stat st;
             if (lstat(socket.fileSystemRepresentation, &st) ||
-                !S_ISSOCK(st.st_mode) || st.st_uid != generation.uid ||
-                st.st_mtimespec.tv_sec < (time_t)generation.seconds) continue;
+                !S_ISSOCK(st.st_mode) || !MacWSPublishedByProcess(generation, &st)) continue;
             identifier = @"custom-path";
         }
         if (MacWSSameProcess(generation, MacWSReadProcessGeneration(pid)))
@@ -4166,7 +4184,7 @@ static BOOL LaunchRootExecutable(const char *identifier,
             !CheckSettingsExtensionProcess(existingPID, 12.0, message))
             return NO;
         if (!existingWindow && finder)
-            existingWindow = RequestFinderBrowserWindow(existingPID, 8.0);
+            existingWindow = RequestFinderBrowserWindow(existingPID, 8.0, NULL);
         if (!existingWindow && !finder && !reopenLifecycle)
             // Runtime-confirmed on Terminal pid 14367 (2026-08-06): a
             // successful AppKit reopen publishes its window metrics within
@@ -4318,9 +4336,9 @@ static BOOL LaunchRootExecutable(const char *identifier,
     if (documentOpenPending) {
         ready = WaitForLaunchEndpoint(pid, MIN(timeout, 10.0), &launch);
     } else if (!strcmp(identifier, "finder")) {
-        ready = RequestFinderBrowserWindow(pid, timeout);
+        ready = RequestFinderBrowserWindow(pid, timeout, &launch);
     } else if (!strcmp(identifier, "system-settings") || !strcmp(identifier, "maps")) {
-        ready = RequestApplicationReopen(pid, timeout);
+        ready = ReopenForPresentation(pid, timeout, NULL, &launch);
     } else if (UsesGenericAppLaunch(identifier, rootPath)) {
         // Runtime-confirmed with Amadine pid 60156/60398 on 2026-08-11:
         // the application stayed at entryCount=0 with a live endpoint.

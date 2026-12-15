@@ -51,7 +51,7 @@ def xar(toc, data):
             + compressed + hashlib.sha1(compressed).digest() + data)
 
 
-def package(payload, info=INFO, extra=None, distribution=None, resources=None):
+def package(payload, info=INFO, extra=None, distribution=None, resources=None, components=()):
     toc = ET.Element("xar")
     root = parent = ET.SubElement(toc, "toc")
     checksum = ET.SubElement(root, "checksum", style="sha1")
@@ -66,6 +66,11 @@ def package(payload, info=INFO, extra=None, distribution=None, resources=None):
         entries["Distribution"] = distribution
     files = [(root if name == "Distribution" else parent, name, data)
              for name, data in entries.items()]
+    for name, manifest, content in components:
+        folder = ET.SubElement(root, "file")
+        ET.SubElement(folder, "name").text = name
+        ET.SubElement(folder, "type").text = "directory"
+        files.extend(((folder, "PackageInfo", manifest), (folder, "Payload", content)))
     if resources:
         folder = ET.SubElement(root, "file")
         ET.SubElement(folder, "name").text = "Resources"
@@ -290,14 +295,16 @@ class PackageReviewTests(unittest.TestCase):
         version.write_bytes(plistlib.dumps({"ProductVersion": "13.4"}))
         self.source = self.root / "Example.pkg"
 
-    def build(self, *items, declaration=license, resources=resources, main=b"example"):
-        dist = f"<installer-gui-script>{declaration}<pkg-ref>#Demo.pkg</pkg-ref></installer-gui-script>"
+    def build(self, *items, declaration=license, resources=resources, main=b"example", components=()):
+        references = "".join(f"<pkg-ref>#{name}</pkg-ref>" for name, *_ in components)
+        dist = (f"<installer-gui-script>{declaration}<pkg-ref>#Demo.pkg</pkg-ref>"
+                f"{references}</installer-gui-script>")
         plist = plistlib.dumps(dict(CFBundleExecutable="demo", CFBundleIdentifier="dev.demo",
                                     CFBundleShortVersionString="1"))
         payload = cpio(record("./Applications/Demo.app/Contents/Info.plist", plist),
                        record("./Applications/Demo.app/Contents/MacOS/demo", main), *items)
         self.source.write_bytes(package(payload, INFO.replace(b"/Applications", b"/"),
-                                        distribution=dist.encode(), resources=resources))
+                                        distribution=dist.encode(), resources=resources, components=components))
 
     def run_import(self, **options):
         # Only the synthetic executable is a placeholder. Exercise real
@@ -386,6 +393,91 @@ class PackageReviewTests(unittest.TestCase):
             with self.subTest(item=item[:130]), self.assertRaises(ValueError):
                 self.run_import()
             self.unpublished()
+
+    def test_split_fonts_keep_private_receipt_and_require_review_for_the_whole_product(self):
+        def build(first):
+            # Exercise both possible component orders and both payload roots.
+            self.build(components=[
+                ("Before.pkg", INFO.replace(b"/Applications", b"/Library/Fonts"),
+                 cpio(record("./One.otf", first))),
+                ("Last.pkg", INFO.replace(b"/Applications", b"/"),
+                 cpio(record("./Library/Fonts/Two.ttf", b"true" + bytes(16))))])
+
+        build(b"OTTO" + bytes(16))
+        stale = self.run_import()["licenseReview"]["token"]
+        one = b"OTTO" + bytes(32)
+        build(one)
+        with self.assertRaisesRegex(ValueError, "变化"):
+            self.run_import(accepted_license=stale)
+        self.unpublished()
+        preview = self.run_import(preview=True)
+        self.assertEqual(preview["privateFonts"], 2)
+        self.unpublished()
+        result = self.run_import(accepted_license=preview["licenseReview"]["token"])
+        self.assertTrue(result["installed"])
+        folder = self.home / maintenance.STORE / result["receipt"] / "Fonts"
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()},
+                         {"One.otf": one, "Two.ttf": b"true" + bytes(16)})
+        self.assertFalse((self.root / "Library").exists())
+        self.assertFalse((self.home / "Library/Fonts").exists())
+
+    def test_split_components_cannot_add_unrelated_files_or_reset_limits(self):
+        font_info = INFO.replace(b"/Applications", b"/Library/Fonts")
+        data = b"OTTO" + bytes(16)
+        valid = cpio(record("One.otf", data))
+        other = cpio(record("Two.otf", data))
+        self.source.write_bytes(package(valid, font_info))
+        with self.assertRaisesRegex(ValueError, "没有独立"):
+            self.run_import()
+        self.unpublished()
+        first = ("A.pkg", font_info, valid)
+        for manifest, payload in (
+                (font_info, valid), (font_info, cpio(record("one.otf", data))),
+                (font_info, cpio(record(".", mode=DIR))),
+                (font_info, cpio(record("Sub/Two.otf", data))),
+                (font_info, cpio(record("../Two.otf", data))),
+                (font_info, cpio(record("Two.otf", b"One.otf", LINK))),
+                (font_info, cpio(record("Two.otf", data), record("README.txt", b"text"))),
+                (font_info.replace(b"/Fonts", b"/Fonts/Nested"), other),
+                (font_info.replace(b"/Fonts", b"/FontsExtra"), other),
+                (font_info.replace(b"/Fonts", b"/Other"), other),
+                (font_info.replace(b"<payload/>", b"<scripts/>"), other)):
+            with self.subTest(manifest=manifest, payload=payload[:120]):
+                self.build(declaration="", resources=(), components=[first, ("B.pkg", manifest, payload)])
+                with self.assertRaises(ValueError):
+                    self.run_import()
+                self.unpublished()
+        second = ("B.pkg", font_info, other)
+        self.build(declaration="", resources=(), components=[first, second])
+        for name, maximum in (("MAX_FONTS", 1), ("MAX_TOTAL_FONT_BYTES", len(data)), ("MAX_ENTRIES", 3)):
+            with self.subTest(limit=name), patch.object(pkg, name, maximum), self.assertRaises(ValueError):
+                self.run_import()
+            self.unpublished()
+
+    @unittest.skipUnless(shutil.which("pkgbuild") and shutil.which("productbuild"),
+                         "Apple package tools unavailable")
+    def test_apple_productbuild_separate_font_component(self):
+        applications = self.root / "app-source"
+        contents = applications / "Demo.app/Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / "MacOS/demo").write_bytes(b"example")
+        (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
+            CFBundleExecutable="demo", CFBundleIdentifier="dev.demo", CFBundleVersion="1")))
+        fonts = self.root / "font-source"
+        fonts.mkdir()
+        (fonts / "Demo.otf").write_bytes(b"OTTO" + bytes(16))
+        packages = []
+        for source, location in ((fonts, "/Library/Fonts"), (applications, "/Applications/Tools")):
+            filename = self.root / (source.name + ".pkg")
+            subprocess.run(["pkgbuild", "--root", source, "--install-location", location,
+                            "--identifier", "dev.demo." + source.name, filename],
+                           check=True, capture_output=True)
+            packages.extend(["--package", filename])
+        subprocess.run(["productbuild", *packages, self.source], check=True, capture_output=True)
+        result = self.run_import(preview=True)
+        self.assertEqual(result["privateFonts"], 1)
+        self.assertEqual(result["path"], "/Users/mobile/Applications/Demo.app")
+        self.unpublished()
 
 
 if __name__ == "__main__":
