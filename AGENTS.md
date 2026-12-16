@@ -384,6 +384,18 @@ Application-specific memory:
 
 **Import ownership and session controls on M1**
 
+- [Native WebKit callsite trace](docs/evidence/macpad-webkit-callsite-20261217.md),
+  December 16–17. The installed macOS WebKit UUID is
+  72317905-49DA-3A07-A8C1-D93B91F653CB and libxpc is
+  F3F19227-FF8F-389C-A094-6F4C16E458AF. LLDB on the project CLI confirmed
+  the bundle constructor, one-shot instance call and unchanged name/queue
+  after the actual installed hook. The slow activation lookup returned
+  raw 0x9f with a same-PID WebContent denial. Do not equate that number
+  with an errno or the earlier fixture error 3. No page result passed.
+  The repository signing tools use ad-hoc signatures and trustcache,
+  without a developer-account identity. A separate user tool remains
+  unidentified. Do not infer its absence from the default-keychain query.
+
 - [M1 import and session evidence](docs/evidence/macpad-import-ownership-20261216.md)
   on December 16. The daemon answered its health check. Its log included
   the prepared editor's two plugin hosts and no original download path.
