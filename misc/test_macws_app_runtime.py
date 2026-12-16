@@ -89,6 +89,26 @@ class RuntimeEvidence(unittest.TestCase):
             self.assertEqual(result["counts"], expected)
             self.assertEqual(result["acceptance"], "untested")
 
+    def test_loopback_is_not_a_worker_and_an_exec_failure_is_not_a_ct_decision(self):
+        clip = "\n".join([
+            "loopback-check pid=42 phase=reply self=42 code=0 cocoa=0",
+            "loopback-check pid=42 phase=reply self=43 code=0 cocoa=0",
+            "service-check pid=42 phase=error worker=0 code=4099 cocoa=1",
+            "service-check pid=42 phase=error worker=0 code=4099 cocoa=0",
+            "html-import pid=43 cocoa=1 code=4099 depth=0 service=com.apple.private-name",
+            "web-app pid=44 uid=501 identity=matched launched=1 attached=1",
+            "web-app pid=44 uid=501 identity=matched launched=0 attached=1",
+            "1797414521.809 launch-app early-exit pid=45 status=9 namespace=9 code=1 flags=0x40 stage=document",
+            KERNEL + "AMFI: '/private': unsuitable CT policy 0x20 for this platform/device, rejecting signature.",
+            *(f"service-check pid=46 phase=reply worker={p} code=0 cocoa=0"
+              for p in (1, 46, 47, 2147483648)),
+        ]).encode()
+        for pid, counts in [(42, {"probe-loopback-reply": 1, "probe-service-invalid": 1}),
+                            (43, {"html-import-invalid": 1}), (44, {"web-app-matched-window": 1}),
+                            (45, {"exec-load-failed": 1}), (46, {"probe-service-reply": 1})]:
+            result = runtime.summarize(pid, clip)
+            self.assertEqual(result, dict(acceptance="untested", counts=counts, truncated=False))
+
     def test_color_retries_and_redaction(self):
         color = DENIED.replace("kernel_task[0]", "\033[1;36mkernel_task\033[1;37m[0]\033[0m")
         result = self.invoke("--pid", "54723", clip="\r\r\n".join([

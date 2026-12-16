@@ -5,6 +5,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+// hostd needs Procursus tools on iPadOS. Inside Ventura those names shadow
+// macOS commands (stat exited 134 on 20D67). Both launchers use absolute paths.
+#define MACWS_GUEST_COMMAND_PATH "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
+
 // Keep the user application's preferences and LaunchServices queries in the
 // same guest session. Only UID 501 callers receive this environment.
 enum { MacWSUserEnvironmentCount = 7 };
@@ -25,9 +29,6 @@ static inline size_t MacWSUserEnvironment(const char *rootFS,
     out[3] = userTemp ? "TMPDIR=/var/folders/zz/macws_uid501/T/" : "TMPDIR=/tmp";
     out[4] = "MACWS_SYNTHETIC_MOBILE_USER=1";
     out[5] = "MACWS_APP_MOUNT_COMPAT=1";
-    // hostd needs Procursus tools to manage iPadOS. Inside Ventura those
-    // names shadow macOS commands (stat exited 134 on 20D67). The outer
-    // timeout and chroot launcher are invoked by absolute path.
-    out[6] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin";
+    out[6] = MACWS_GUEST_COMMAND_PATH;
     return MacWSUserEnvironmentCount;
 }

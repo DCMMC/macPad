@@ -2,8 +2,11 @@
 
     python3 misc/macws_xpc_probe.py build /path/to/new-dir
     python3 misc/macws_xpc_probe.py run
+    python3 misc/macws_xpc_probe.py build /path/to/new-dir --control /path/to/macwsworkspacectl
 
-The zip is suitable for a normal install trial. No special entitlements or
+The default zip is suitable for a normal install trial. The optional control
+uses the project's CLI instead of the GUI and is run with verify-probe-service.
+It tests service lookup separately from NSWorkspace launch. No special entitlements or
 system registration are required. Manual launches show a small window, write
 one private JSON line per event to /private/tmp/macws-xpc-UID-PID.json, and
 exit after 45 seconds. The unattended Mac runner creates no windows.
@@ -13,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -30,10 +34,11 @@ def compile_tool(source, target, framework="AppKit"):
                     SOURCES / (source + ".m"), "-o", target], check=True, timeout=60)
 
 
-def build(directory):
+def build(directory, control=None):
     """Create a distinct bundle identity for each trial to avoid LS collisions."""
     directory.mkdir(mode=0o700)
-    app = directory / f"{APP}.app"
+    app_name = APP if control is None else "Workspace Service Check"
+    app = directory / f"{app_name}.app"
     service = app / "Contents/XPCServices/ProbeEcho.xpc"
     identifier = "org.macpad.WorkspaceProbe." + uuid.uuid4().hex
 
@@ -43,11 +48,19 @@ def build(directory):
         binaries.mkdir(parents=True)
         info = dict(CFBundleIdentifier=identifier + suffix, CFBundlePackageType=kind,
                     CFBundleExecutable=name, CFBundleName=name, CFBundleVersion="1",
-                    CFBundleShortVersionString="1.0", LSMinimumSystemVersion="12.0", **extra)
+                    CFBundleShortVersionString="1.0", LSMinimumSystemVersion="12.0")
+        info.update(extra)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
-        compile_tool(source, binaries / name, framework)
+        if source is None:
+            shutil.copy2(control, binaries / name)
+        else:
+            compile_tool(source, binaries / name, framework)
 
-    bundle(app, APP, "APPL", "", "Client", "AppKit", LSUIElement=True)
+    if control is None:
+        bundle(app, APP, "APPL", "", "Client", "AppKit", LSUIElement=True)
+    else:
+        bundle(app, "macwsworkspacectl", "APPL", "", None, None, LSUIElement=True,
+               LSMinimumSystemVersion="13.0")
     bundle(service, "ProbeEcho", "XPC!", ".echo", "ProbeEcho", "Foundation",
            XPCService=dict(ServiceType="Application"))
     with zipfile.ZipFile(app.with_suffix(".zip"), "x", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -148,13 +161,16 @@ def run(directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("build").add_argument("directory", type=Path)
+    builder = commands.add_parser("build")
+    builder.add_argument("directory", type=Path)
+    builder.add_argument("--control", type=Path, metavar="MACWSWORKSPACECTL",
+                         help="use an existing project CLI for a direct-launch control")
     commands.add_parser("run")
     args = parser.parse_args()
     if os.getuid() == 0:
         parser.error("run as an ordinary user")
     if args.action == "build":
-        app, _ = build(args.directory)
+        app, _ = build(args.directory, args.control)
         print(app.with_suffix(".zip"))
     else:
         with tempfile.TemporaryDirectory() as tmp:

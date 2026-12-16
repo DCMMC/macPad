@@ -1,5 +1,5 @@
 #import <AppKit/AppKit.h>
-#import "ProbeEcho.h"
+#import "../../include/macws_probe_echo.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -61,9 +61,7 @@
     __weak NSXPCConnection *peer = _peer;
     [proxy echo:challenge reply:^(NSUUID *response, int client, int worker, unsigned uid) {
         NSXPCConnection *connection = peer;
-        BOOL valid = [challenge isEqual:response] && client == getpid() && worker > 1 &&
-            worker != client && worker == connection.processIdentifier &&
-            uid == geteuid() && uid == connection.effectiveUserIdentifier;
+        BOOL valid = MacWSProbeReplyMatches(connection, challenge, response, client, worker, uid);
         [self finish:valid ? @"reply" : @"identity-mismatch" sequence:current worker:worker code:0];
     }];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{

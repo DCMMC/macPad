@@ -52,6 +52,59 @@ class ProbeEvidence(unittest.TestCase):
 
 @unittest.skipUnless(NATIVE, "Apple silicon developer tools and an ordinary user required")
 class NativeProbe(unittest.TestCase):
+    def test_direct_service_control_requires_the_exact_fixture_and_worker(self):
+        if os.stat("/dev/console").st_uid != os.getuid():
+            self.skipTest("requires a logged-in Aqua session")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            ctl = root / "macwsworkspacectl"
+            sources = Path(probe.__file__).resolve().parents[1] / "macwsworkspacectl"
+            subprocess.run(["xcrun", "clang", "-mmacosx-version-min=13.0", "-fobjc-arc",
+                            "-Werror", "-Wno-deprecated-declarations", "-framework", "AppKit",
+                            "-framework", "ApplicationServices", "-framework", "QuickLookThumbnailing",
+                            "-framework", "CoreImage", "-framework", "Metal", "-framework", "CoreGraphics",
+                            sources / "main.m", sources / "MacWSWebContent.m", "-o", ctl],
+                           check=True, timeout=60)
+
+            def run(image, expected, *args):
+                result = subprocess.run([image, "verify-probe-service", *args],
+                                        capture_output=True, text=True, timeout=12)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                if expected:
+                    self.assertNotIn("phase=request", result.stdout)
+                return result.stdout
+
+            run(ctl, 64)
+            local = subprocess.check_output([ctl, "verify-probe-loopback"], text=True, timeout=12)
+            self.assertRegex(local, rf"\Aloopback-check pid=([1-9]\d*) uid={os.getuid()} phase=request\n"
+                                    r"loopback-check pid=\1 phase=reply self=\1 code=0 cocoa=0\n\Z")
+            app, _ = probe.build(root / "trial", ctl)
+            client = app / "Contents/MacOS" / ctl.name
+            self.assertEqual(client.read_bytes(), ctl.read_bytes())
+            run(client, 64, "other.service")
+            reply = run(client, 0)
+            self.assertRegex(reply, rf"\Aservice-check pid=([1-9]\d*) uid={os.getuid()} phase=request\n"
+                                    r"service-check pid=\1 phase=reply worker=[1-9]\d* code=0 cocoa=0\n\Z")
+            self.assertNotIn("WorkspaceProbe", reply)
+            content = app / "Contents/XPCServices/ProbeEcho.xpc/Contents"
+            plist = content / "Info.plist"
+            original = plist.read_bytes()
+            for key, value in (("CFBundleIdentifier", "org.macpad.other"),
+                               ("CFBundlePackageType", "APPL"), ("CFBundleExecutable", "Other"),
+                               ("XPCService", {"ServiceType": "User"}), ("XPCService", "bad")):
+                with self.subTest(key=key):
+                    record = plistlib.loads(original)
+                    record[key] = value
+                    plist.write_bytes(plistlib.dumps(record))
+                    run(client, 65)
+            plist.write_bytes(original)
+            image = content / "MacOS/ProbeEcho"
+            image.rename(content / "MacOS/alias")
+            image.symlink_to("alias")
+            run(client, 65)
+            content.rename(content.with_name("Renamed"))
+            run(client, 66)
+
     def test_bundle_import_keeps_the_xpc_executable_intact(self):
         modules = Path(probe.__file__).resolve().parents[1] / "layout/usr/macOS/bin"
         with patch.object(sys, "path", [str(modules), *sys.path]):

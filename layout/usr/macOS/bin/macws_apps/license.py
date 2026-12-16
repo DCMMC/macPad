@@ -32,10 +32,12 @@ def license_entry(document, entries, language):
     if (not name.isprintable() or len(name) > 255 or "/" in name or "\\" in name
             or name.startswith(".") or not name.lower().endswith((".txt", ".rtf"))):
         raise ValueError(_UNREADABLE)
-    chinese = ("zh_CN", "zh-Hans", "zh_Hans", "zh")
-    english = ("English", "en", "en_US", "en-US")
+    # Control Center specifies a language only. Preserve prior defaults before
+    # trying further regions. Use the exact selected directory in the token.
+    chinese = ("zh_CN", "zh-Hans", "zh_Hans", "zh", "zh-CN", "zh-Hans-CN", "zh_Hans_CN")
+    english = ("English", "en", "en_US", "en-US", "en_GB", "en-GB")
     preferred = chinese + english if language == "zh" else english + chinese
-    for code in (*preferred, "und"):
+    for code in (*preferred, "Base", "und"):
         key = ("Resources", name) if code == "und" else ("Resources", code + ".lproj", name)
         if key in entries:
             return entries[key], code, name.rsplit(".", 1)[1].lower()

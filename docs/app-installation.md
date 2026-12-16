@@ -11,6 +11,8 @@
 
 部分离线 PKG 可以包含应用专用字体。应用和字体可以分装成同一个产品内的不同组件，详情见[双组件安装实测](evidence/macpad-package-service-runtime-20261216.md)。纯字体安装包不受支持。字体随对应版本一起备份和恢复，只在这个应用进程中注册。安装器不会执行安装脚本、安装驱动或向系统字体目录写入文件。预览仍然需要临时解包空间。确认导入后，安装器还会尝试在用户主目录补齐缺少的桌面、文稿、下载、影片、音乐和图片文件夹。
 
+离线 PKG 可以明确写出“默认选中且启用”的组件。需要根据条件选择组件或运行脚本的包仍需使用 macOS 安装器。预览可识别更多中英文地区目录及 Base 目录。请核对实际显示的条款。更换安装包或条款版本后要重新确认。
+
 **如何看安装结果**　“代码页一致”表示程序内容与包内记录相符，无法证明发布者身份或保证 iPadOS 允许启动。安装器还会检查常见位置的辅助程序、XPC 服务和扩展。如果提示“不一致”，请先向发布者重新获取完整安装包。标为“未核对”的组件可能超出检查范围或使用了无法识别的格式。
 
 控制中心导入时保留厂商签名，不调用工作区的自动签名工具。带有 Finder 自定义图标标记的包和辅助程序放在多层子目录的包都可以检查。应用名带重音字符时，macPad 会核实两种 Unicode 写法是否指向同一个应用，再读取安装记录。见 [PeaZip 原厂包和带重音字符的应用实测](evidence/macpad-import-content-20261216.md)。
@@ -85,6 +87,12 @@ Installed apps can still fail at launch. The library is a file inventory.
 | ZIP | Unencrypted archive with apps, a single flat package or one supported DMG |
 | DMG | Supported unencrypted HFS+ or APFS image with the same payload choices |
 | PKG | Offline flat component or product packages with apps under Applications and optional private fonts |
+
+Static choices may explicitly specify `start_selected="true"` and
+`start_enabled="true"`. A choice outline must account for all local
+components. Conditional selections still need macOS Installer. The
+[M1 trial](evidence/macpad-app-services-20261216.md) covers a working
+editor package and a vendor DMG that installed but failed to launch.
 
 Review any license presented before installation. Cancelling leaves the
 package uninstalled. A change to the package or localized license requires

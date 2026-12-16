@@ -274,29 +274,85 @@ def _check_volume(node, guest):
         raise ValueError(f"此 PKG 不支持当前 macOS {guest}，请下载适用于该系统的版本")
 
 
+def _check_choice(node):
+    # Import all local components only when the stated defaults agree.
+    # selected and enabled can be expressions, unlike the start_* defaults.
+    if (node.attrib.keys() - {"id", "title", "description", "tooltip", "customLocation",
+                              "start_selected", "start_enabled", "start_visible", "visible"}
+            or node.get("start_selected", "true") != "true"
+            or node.get("start_enabled", "true") != "true"
+            or node.get("start_visible", "true") not in ("true", "false")
+            or node.get("visible", "true") not in ("true", "false")
+            or node.get("customLocation", "/Applications").rstrip("/") != "/Applications"
+            or (node.text or "").strip()
+            or any(child.tag != "pkg-ref" or (child.tail or "").strip() for child in node)):
+        raise ValueError(_UNSUPPORTED)
+
+
+def _check_outline(root):
+    # Extracting every component is safe only for an unambiguous choice
+    # tree. A missing line can otherwise add a choice the installer omits.
+    outlines = root.findall("choices-outline")
+    if not outlines:
+        return
+    if len(outlines) != 1 or outlines[0].attrib:
+        raise ValueError(_UNSUPPORTED)
+    declared = [choice.get("id") for choice in root.findall("choice")]
+    listed = set()
+    for line in outlines[0].iter():
+        if line is outlines[0]:
+            continue
+        choice = line.get("choice")
+        if (line.tag != "line" or set(line.attrib) != {"choice"} or not choice
+                or choice in listed):
+            raise ValueError(_UNSUPPORTED)
+        listed.add(choice)
+    if not listed or len(declared) != len(listed) or set(declared) != listed:
+        raise ValueError(_UNSUPPORTED)
+
+    # productbuild splits each package's metadata, choice and local URL
+    # across records with the same id. Only a direct choice selects it.
+    selected = root.findall("choice/pkg-ref")
+    records = selected + root.findall("pkg-ref")
+    ids = {node.get("id") for node in selected}
+    if (not ids or any(not name or not name.strip() for name in ids)
+            or len(records) != len(root.findall(".//pkg-ref"))
+            or any(node.get("id") not in ids for node in records)):
+        raise ValueError(_UNSUPPORTED)
+    return ids
+
+
 def _check_distribution(root, components, guest):
     if root.tag != "installer-gui-script":
         raise ValueError(_INVALID)
     check_version_predicate(root, guest)
+    selected = _check_outline(root)
+    locations = {}
     refs = set()
     for node in root.iter():
+        if node.tag.startswith("{") and node.tag.rsplit("}", 1)[-1] in ("choice", "choices-outline", "pkg-ref"):
+            raise ValueError(_UNSUPPORTED)
         if node.tag == "volume-check":
             _check_volume(node, guest)
         if node.get("require-scripts", "false") != "false":
             raise ValueError(_UNSUPPORTED)
         if node.tag == "choice":
-            if any(k in node.attrib for k in ("selected", "enabled", "start_selected", "start_enabled")):
-                raise ValueError(_UNSUPPORTED)
-            if node.get("customLocation", "/Applications").rstrip("/") != "/Applications":
-                raise ValueError(_UNSUPPORTED)
+            _check_choice(node)
         if node.tag == "pkg-ref":
-            if node.get("onConclusion", "none") != "none" or "active" in node.attrib:
+            if (node.get("onConclusion", "none") != "none"
+                    or any(key.rsplit("}", 1)[-1] in ("active", "script", "onConclusionScript")
+                           for key in node.attrib)):
                 raise ValueError(_UNSUPPORTED)
             ref = (node.text or "").strip()
             if ref:
                 if not ref.startswith("#"):
                     raise ValueError(_UNSUPPORTED)
-                refs.add((unquote(ref[1:], errors="strict"),))
+                path = (unquote(ref[1:], errors="strict"),)
+                if selected is not None and locations.setdefault(node.get("id"), path) != path:
+                    raise ValueError(_UNSUPPORTED)
+                refs.add(path)
+    if selected is not None and (locations.keys() != selected or len(locations) != len(refs)):
+        raise ValueError(_UNSUPPORTED)
     if refs != components:
         raise ValueError("PKG 组件不完整或需要在线安装，请下载完整的独立应用版本")
 

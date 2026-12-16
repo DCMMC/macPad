@@ -58,6 +58,10 @@ def rules(pid):
         "dynamic-code-denied": denied + "dynamic-code-generation",
         "exec-path-failed": sandbox + r"\(err=2\) failed to set executable path",
         "exec-policy-failed": sandbox + r"\(err=1\) failed to apply exec policy",
+        # This is the initial waiter's observation. There is no PID in the
+        # AMFI text for a rejected path. Never infer a CT decision from 9/1.
+        "exec-load-failed": host + rf"launch-app early-exit pid={pid} status=9 namespace=9 "
+                                   r"code=1 flags=0x40 stage=(?:document|window)",
         "web-process-launch-failed": web + r"didFinishLaunching: Invalid connection "
                                      r"identifier \(web process failed to launch\)",
         "web-process-termination-or-launch-failure": web +
@@ -71,6 +75,16 @@ def rules(pid):
         "extension-observed": ext + r"process-observed pid=[1-9][0-9]* executable=/.+ content=unverified",
         "extension-missing": ext + "missing-process",
         # These describe only the macOS client checks, never a browser's UI.
+        "probe-loopback-reply": rf"loopback-check pid={pid} phase=reply self={pid} code=0 cocoa=0",
+        "probe-service-reply": rf"service-check pid={pid} phase=reply worker=(?P<worker>[1-9][0-9]{{0,9}})"
+                               r" code=0 cocoa=0",
+        "probe-service-invalid": rf"service-check pid={pid} phase=error worker=0 code=4099 cocoa=1",
+        "probe-loopback-invalid": rf"loopback-check pid={pid} phase=error self=0 code=4099 cocoa=1",
+        "html-import-invalid": rf"html-import pid={pid} cocoa=1 code=4099 depth=[0-2] "
+                               r"service=(?:unknown|com\.apple\.[a-zA-Z0-9_.-]{1,118})",
+        "web-app": rf"web-app pid={pid} uid=[1-9][0-9]{{0,9}} "
+                   r"identity=(?P<identity>matched|standalone|unverified|mismatch) "
+                   r"launched=1 attached=(?P<attached>[01])",
         "foundation-content-matched": rf"network-check pid={pid} phase=content-matched "
                                       r"status=200 bytes=(?P<size>[1-9][0-9]{0,4}) timeout=0 code=0",
         "foundation-check-failed": rf"network-check pid={pid} phase=(?:network-error|content-mismatch|"
@@ -209,6 +223,13 @@ def summarize(pid, data, truncated=False, *, services=None):
             if match:
                 if label == "foundation-content-matched" and int(match["size"]) > 65536:
                     break
+                if label == "probe-service-reply":
+                    worker = int(match["worker"])
+                    if worker == pid or not 1 < worker <= 2147483647:
+                        break
+                if label == "web-app":
+                    mode = "window" if match["attached"] == "1" else "appkit"
+                    label = f"web-app-{match['identity']}-{mode}"
                 if label.endswith("-progress"):
                     label = label + "-" + match["last"]
                 counts[label] += 1

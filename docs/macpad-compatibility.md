@@ -6,6 +6,8 @@
 
 ## 按能力验收
 
+[应用包身份、XPC 与真实页面的同机对照](evidence/macpad-app-services-20261216.md)覆盖原厂 MarkEdit、带显式默认选项的 PKG 和一份可分别在包内、包外执行的原生程序。M1 上进程内消息往返成功，应用内置的独立服务未回包。WebKit 在已核对应用身份并挂到窗口后仍无法显示内容。
+
 [原厂 DMG、应用身份和网页服务实测](evidence/macpad-import-content-20261216.md)覆盖了嵌套辅助程序、带重音字符的应用名、备份和恢复、应用间文稿读写。M1 可独立执行 JavaScript 和获取 HTTPS 正文，AppKit 导入 HTML 与 WebKit 加载网页仍分别失败。定位时要核对每个进程实际请求的服务。
 
 [同一应用的两个副本与跨应用读写](evidence/macpad-reopen-runtime-20261216.md)验证了按完整路径重开应用。两个 TextEdit 副本同时运行时，前台和菜单都能切换到指定副本，预置 Sublime 4200 也能读取另一编辑器保存的文稿。原厂 CotEditor 导入后仍遭系统拒绝。Safari 与独立的 macOS WebKit 客户端均未显示网页，HTTPS 对照通过。自检时请分别记录本地网页、HTTPS 连接、在线网页三项结果。
@@ -36,7 +38,7 @@
 | --- | --- | --- |
 | 1. 厂商原件 | 从安装包到落盘主程序逐一比对哈希，再看实际启动结果。 | M1 上 Hex Fiend、iTerm2、Moonlight 均未获准执行。不能承诺任意软件可用。 |
 | 2. 登录会话与进程 | `macwshostd/Applications/` 共用 UID 501 的偏好设置和临时目录。文稿、重开、回收都核对可执行文件、PID、有效 UID 和进程出生时间。 | 覆盖更多应用的辅助进程、系统睡眠和工作区重建。 |
-| 3. 服务和扩展 | `MacWSDesktopServices.h` 统一两条查询路径。`macwsworkspacectl/` 在登记后由新进程核对具体副本及扩展，保留系统设置独立流程。 | Mac 上的 XPC 往返已通过。iPad 测试包未进入主程序。Safari 的两个 WebKit 服务仍被拒绝。 |
+| 3. 服务和扩展 | `MacWSDesktopServices.h` 统一两条查询路径。`macwsworkspacectl/` 在登记后由新进程核对具体副本及扩展，保留系统设置独立流程。 | Mac 上的 XPC 往返已通过。M1 最初的 GUI 测试包未进入主程序。后续测试包已发出请求，返回 Cocoa 4099。Safari 的两个 WebKit 服务仍被拒绝。 |
 | 4. 文件、框架和设备 | `macws_apps/` 检查应用和组件的必需依赖。Host 支持从“文件”选择文稿、指定打开应用和预览副本。继续使用现有 Metal 和音频路径。 | 组件检查有读取上限。动态加载、驱动、设备访问、内容缩略图和媒体处理需实际工作负载。 |
 | 5. 安装与维护 | `MacWSHost/Launch/` 和 `maintenance.py` 提供许可确认、私有字体、安装记录、更新确认、移至备份、恢复和运行中保护。 | 可恢复移除保留磁盘占用。仅支持独立应用及其离线包，尚未验收每一步实体触控。 |
 | 6. 合并重复适配 | 通用打开流程按路径选择。桌面服务使用相同规则并保留各入口特有行为。 | 已有 JIT、游戏、Catalyst 等专用实现继续保留。迁移前需有同能力消费者和反例。 |
@@ -48,6 +50,19 @@
 python3 -I -B misc/macws_xpc_probe.py run
 python3 -I -B misc/macws_xpc_probe.py build /tmp/WorkspaceProbeTrial
 ```
+
+需要排查启动和消息投递的区别时，使用同一次构建的项目工具制作独立测试包。只在普通 macOS 用户会话运行。下列操作不联网。
+
+```sh
+python3 -I -B misc/macws_xpc_probe.py build /tmp/WorkspaceServiceTrial --control "$CTL"
+client="/tmp/WorkspaceServiceTrial/Workspace Service Check.app/Contents/MacOS/macwsworkspacectl"
+"$client" verify-probe-loopback
+"$client" verify-probe-service
+"$client" verify-web-content appkit
+"$client" verify-web-content window
+```
+
+`CTL` 指向当前构建的 macOS 版 `macwsworkspacectl`。在 iPad 上应先安装这个新生成的测试 ZIP，再用用户应用库内的路径运行。逐项检查退出码。进程内回包应显示 `self`。独立服务应显示另一个进程的 `worker`，同时核对随机请求值、UID、实际服务文件。用 `appkit` 检查启动完成通知，再用 `window` 把同一个视图装入未显示的窗口。两个模式都需要 DOM 交互和快照通过。联网对照使用 `verify-web-network window`。以上结果与 Safari 窗口里实际看到、能操作的网页分开记录。
 
 ### 安装后的恢复与重开
 

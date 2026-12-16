@@ -4237,6 +4237,10 @@ static BOOL LaunchRootExecutable(const char *identifier,
     char **ownedEnvironment = NULL;
     const char *additions[MacWSUserEnvironmentCount + 6];
     size_t additionCount = userLibrary ? MacWSUserEnvironment(kRootFS, additions) : 0;
+    // Provisioned apps also run in Ventura. Keep their existing account,
+    // preferences and temp directory while resolving guest tools there.
+    BOOL generic = UsesGenericAppLaunch(identifier, rootPath);
+    if (!userLibrary && generic) additions[additionCount++] = MACWS_GUEST_COMMAND_PATH;
     BOOL nativeAGX = strcmp(identifier, "glassdemo") == 0 ||
         RootApplicationRequiresNativeMetal(rootPath);
     if (nativeAGX) {
@@ -4259,7 +4263,7 @@ static BOOL LaunchRootExecutable(const char *identifier,
     }
     if (!userLibrary && (!strcmp(identifier, "glassdemo") ||
         !strcmp(identifier, "activity-monitor") || !strcmp(identifier, "finder") ||
-        UsesGenericAppLaunch(identifier, rootPath))) {
+        generic)) {
         // Runtime-confirmed by Amadine-2026-08-11-141854.ips: creating a
         // document made AppKit resolve a NIB image through NSWorkspace, which
         // dispatched LaunchServices bundle registration and recursively
@@ -4315,7 +4319,7 @@ static BOOL LaunchRootExecutable(const char *identifier,
         ready = RequestFinderBrowserWindow(pid, timeout, &launch);
     } else if (!strcmp(identifier, "system-settings") || !strcmp(identifier, "maps")) {
         ready = ReopenForPresentation(pid, timeout, NULL, &launch);
-    } else if (UsesGenericAppLaunch(identifier, rootPath)) {
+    } else if (generic) {
         // Runtime-confirmed with Amadine pid 60156/60398 on 2026-08-11:
         // the application stayed at entryCount=0 with a live endpoint.
         // A bare executable launch needs the ordinary AppKit reopen

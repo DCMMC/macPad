@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #import "MacWSWebContent.h"
+#include "../include/macws_application_identity.h"
 #include "../include/macws_session_result.h"
 
 static NSString *const MacWSWebCheckURL = @"https://example.com/";
@@ -133,7 +134,28 @@ static BOOL HasPageContrast(NSImage *image) {
 }
 @end
 
-int MacWSVerifyWebContent(BOOL online) {
+// Report only identity comparisons. A catalog record alone cannot tell us
+// which application the framework actually sees in this process.
+static void ReportWebApplication(BOOL launched, BOOL attached) {
+    NSBundle *bundle = NSBundle.mainBundle;
+    NSURL *url = MacWSPhysicalAppURL(bundle.bundleURL, YES);
+    NSRunningApplication *app = NSRunningApplication.currentApplication;
+    const char *identity = "standalone";
+    if ([url.pathExtension.lowercaseString isEqual:@"app"]) {
+        MacWSApplicationTarget target = {};
+        if (MacWSReadApplicationTarget(url, &target) ||
+            ![target.identifier isEqual:bundle.bundleIdentifier] ||
+            !MacWSRunningOwner(&target, MacWSReadProcessGeneration(getpid())))
+            identity = "unverified";
+        else
+            identity = MacWSApplicationMatches(&target, getpid(), app) ? "matched" : "mismatch";
+    }
+    printf("web-app pid=%d uid=%u identity=%s launched=%d attached=%d\n",
+           getpid(), geteuid(), identity, launched, attached);
+    fflush(stdout);
+}
+
+static int VerifyWebPage(BOOL online, BOOL launched, BOOL attachWindow) {
     if (!pthread_main_np() || !getuid() || getuid() != geteuid()) return 64;
     [NSApplication sharedApplication];
     // The same install name can be provided by Ventura's shared cache.
@@ -149,6 +171,24 @@ int MacWSVerifyWebContent(BOOL online) {
     check.online = online;
     check.phase = @"request";
     WKWebView *view = [[web alloc] initWithFrame:NSMakeRect(0, 0, 640, 400) configuration:options];
+    NSWindow *window = nil;
+    if (attachWindow) {
+        // No orderFront, activation or user documents. This tests a real
+        // AppKit view hierarchy without taking over the user's desktop.
+        window = [[NSWindow alloc] initWithContentRect:view.frame styleMask:NSWindowStyleMaskBorderless
+                                               backing:NSBackingStoreBuffered defer:NO];
+        window.releasedWhenClosed = NO;
+        window.contentView = view;
+        [window layoutIfNeeded];
+    }
+    if (launched) {
+        BOOL attached = window && view.window == window && window.contentView == view;
+        ReportWebApplication(launched, attached);
+        if (attached != attachWindow) {
+            [window close];
+            return 1;
+        }
+    }
     view.navigationDelegate = check;
     NSURL *url = [NSURL URLWithString:MacWSWebCheckURL];
     WKNavigation *navigation = online
@@ -164,6 +204,7 @@ int MacWSVerifyWebContent(BOOL online) {
     }
     view.navigationDelegate = nil;
     [view stopLoading];
+    [window close];
     BOOL passed = check.finished && [check.phase isEqual:@"content-rendered"];
     if (!passed) {
         // Keep the original summary intact. Never emit the actual URL, error
@@ -177,4 +218,46 @@ int MacWSVerifyWebContent(BOOL online) {
     if (passed) return 0;
     if (!check.finished) return MacWSCheckTimedOut;
     return [check.phase isEqual:@"process-terminated"] ? MacWSCheckContentTerminated : 1;
+}
+
+int MacWSVerifyWebContent(BOOL online) {
+    return VerifyWebPage(online, NO, NO);
+}
+
+int MacWSVerifyWebApplication(BOOL online, BOOL attachWindow) {
+    if (!pthread_main_np() || !getuid() || getuid() != geteuid()) return 64;
+    [NSApplication sharedApplication];
+    // A direct finishLaunching call did not publish the notification on
+    // the reference Mac. Run the actual application loop in this fresh CLI.
+    __block int result = MacWSCheckTimedOut;
+    void (^stop)(void) = ^{
+        [NSApp stop:nil];
+        // stop: takes effect after the next event. Never wait for user input.
+        [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+            location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0
+            context:nil subtype:0 data1:0 data2:0] atStart:YES];
+    };
+    NSTimer *deadline = [NSTimer scheduledTimerWithTimeInterval:3 repeats:NO block:^(NSTimer *timer) {
+        (void)timer;
+        ReportWebApplication(NO, NO);
+        stop();
+    }];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    id observer = [center addObserverForName:NSApplicationDidFinishLaunchingNotification
+        object:NSApp queue:nil usingBlock:^(NSNotification *note) {
+            (void)note;
+            if (!deadline.valid) return;
+            [deadline invalidate];
+            // Leave the launch notification before entering the bounded
+            // WebKit run loop. The main dispatch queue must remain available.
+            [NSTimer scheduledTimerWithTimeInterval:0 repeats:NO block:^(NSTimer *timer) {
+                (void)timer;
+                result = VerifyWebPage(online, YES, attachWindow);
+                stop();
+            }];
+        }];
+    [NSApp run];
+    [deadline invalidate];
+    [center removeObserver:observer];
+    return result;
 }

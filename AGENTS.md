@@ -623,6 +623,23 @@ Application-specific memory:
   Safari and an independent macOS WebKit client had denied lookups. These
   are application-scoped services. A declaration, a script result, or an
   HTTP body cannot establish a rendered page. Keep probes opt-in.
+- December 16, [application identity and service controls](docs/evidence/macpad-app-services-20261216.md).
+  Give generic provisioned launches the Ventura command path while preserving
+  the existing account and preferences. Do not change hostd's own tool path.
+  Static PKG defaults can explicitly select and enable a component. For a
+  declared outline, require agreement between choices, package IDs and
+  local payloads. Keep exact locale and package binding for license review.
+  Prepared Sublime and a packaged Ventura editor exchanged saved text.
+  Original MarkEdit 1.20.3 failed before document delivery with 9/1 and a
+  path-specific AMFI CT 0x20 message. Neither a workspace signer response
+  nor a successful import demonstrates first launch.
+- On M1 a registered UID 501 app matched its live AppKit identity, received
+  did-finish-launching and attached the view to NSWindow. Both macOS WebKit
+  tests still ended at request. Safari also showed no body and had the same
+  denied lookups. A private NSXPC loopback returned the correct UUID twice.
+  The independent embedded Echo service returned Cocoa 4099 with no verified
+  worker. Do not infer the WebKit policy decision from an Echo or HTML import
+  error. Keep the anonymous listener private to the opt-in test.
 - VS Code/Electron has exact adapters for address-space/JIT/W^X constraints,
   GPU rendering, audio and lifecycle. The current Code Mode host V8 crash is
   fixed at the exec boundary by injecting the existing page-granular W^X

@@ -135,7 +135,16 @@ static int RunCommandWithEnvironment(const char *const args[], char *const envir
     return 11;
 }
 static int spawnOwner(pid_t *pid, char *const args[], char **environment) {
-    checkToolPath(environment, [@(args[4]) hasPrefix:@MACWS_USER_APP_ROOT]);
+    NSString *path = @(args[4]);
+    BOOL inLibrary = [path hasPrefix:@MACWS_USER_APP_ROOT];
+    checkToolPath(environment, inLibrary || [path hasPrefix:@"/Applications/"] ||
+                  [path hasPrefix:@"/System/Cryptexes/"]);
+    if (!inLibrary) {
+        for (char **e = environment; *e; ++e) {
+            assert(strcmp(*e, "HOME=/Users/mobile"));
+            assert(strcmp(*e, "MACWS_SYNTHETIC_MOBILE_USER=1"));
+        }
+    }
     if ([@(args[4]) hasPrefix:@MACWS_USER_APP_ROOT]) {
         const char *entries[MacWSUserEnvironmentCount];
         size_t n = MacWSUserEnvironment(kRootFS, entries);
@@ -488,6 +497,10 @@ class DocumentLaunch(unittest.TestCase):
 
     def test_session_tools_do_not_inherit_host_path(self):
         self.run_probe("session-tools")
+
+    def test_explicit_system_path_uses_guest_commands_without_switching_user(self):
+        self.run_probe("desktop-ready",
+                       "/System/Cryptexes/App/System/Applications/Reader.app/Contents/MacOS/Reader")
 
     def test_registered_and_private_copies_start_then_reuse_without_reopen(self):
         for path in ("/Applications/Microsoft Word.app/Contents/MacOS/Microsoft Word",

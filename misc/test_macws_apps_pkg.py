@@ -173,6 +173,7 @@ class AppPackageTests(unittest.TestCase):
         self.reject(package(self.payload, extra={"Scripts": b"ignored"}))
         self.reject(package(self.payload, INFO.replace(b"<payload/>", b"<scripts><postinstall/></scripts>")))
         for choice in (b"<script>var a;</script>", b'<choice selected="false"/>',
+                       b'<choice xmlns="urn:other" start_selected="false"/>',
                        b"<pkg-ref>https://example.invalid/a.pkg</pkg-ref>",
                        b'<choice customLocation="/Library"/>',
                        b'<pkg-ref active="false">#Demo.pkg</pkg-ref>',
@@ -180,6 +181,73 @@ class AppPackageTests(unittest.TestCase):
             dist = (b"<installer-gui-script><pkg-ref>#Demo.pkg</pkg-ref>" + choice +
                     b"</installer-gui-script>")
             self.reject(package(self.payload, distribution=dist))
+
+    def test_only_unconditional_selected_and_enabled_defaults_are_supported(self):
+        def product(attributes, reference=b'<pkg-ref id="dev.demo"/>'):
+            dist = (b'<installer-gui-script minSpecVersion="1">'
+                    b'<options customize="never" require-scripts="false"/>'
+                    b'<choices-outline><line choice="dev.demo"/></choices-outline>'
+                    b'<choice id="dev.demo" ' + attributes + b'>' + reference + b'</choice>'
+                    b'<pkg-ref id="dev.demo">#Demo.pkg</pkg-ref></installer-gui-script>')
+            return package(self.payload, distribution=dist)
+
+        defaults = b'start_selected="true" start_enabled="true"'
+        for attributes in (b'start_selected="true"', b'start_enabled="true"',
+                           defaults + b' visible="false"'):
+            with self.subTest(attributes=attributes):
+                app = self.extract(product(attributes))
+                self.assertEqual((app / "Contents/MacOS/demo").read_bytes(), b"example")
+        for attributes in (b'start_selected="false"', b'start_enabled="false"',
+                           b'start_selected="true || check()"', b'start_enabled="1"',
+                           defaults + b' selected="false"', defaults + b' enabled="check()"',
+                           defaults + b' script="check()"', defaults + b' visible="check()"',
+                           defaults + b' xmlns:x="urn:other" x:selected="false"'):
+            with self.subTest(attributes=attributes):
+                self.reject(product(attributes))
+        for reference in (b'<pkg-ref id="dev.demo" active="check()"/>',
+                          b'<pkg-ref id="dev.demo" script="check()"/>',
+                          b'<pkg-ref id="dev.demo" onConclusionScript="check()"/>',
+                          b'<pkg-ref id="dev.demo" xmlns:x="urn:other" x:active="false"/>',
+                          b'<script>check()</script>', b'<pkg-ref>https://example.invalid/a.pkg</pkg-ref>'):
+            with self.subTest(reference=reference):
+                self.reject(product(defaults, reference))
+
+    def test_choice_outline_must_cover_the_declared_choices_once(self):
+        dist = (b'<installer-gui-script><choices-outline>'
+                b'<line choice="default"><line choice="dev.demo"/></line></choices-outline>'
+                b'<choice id="default"/><choice id="dev.demo" start_selected="true">'
+                b'<pkg-ref id="dev.demo"/></choice>'
+                b'<pkg-ref id="dev.demo">#Demo.pkg</pkg-ref></installer-gui-script>')
+        self.assertTrue(self.extract(package(self.payload, distribution=dist)).exists())
+        for line in (b'', b'<line choice="unknown"/>', b'<line choice="dev.demo"/>' * 2,
+                     b'<line choice="dev.demo" selected="false"/>',
+                     b'<line choice="dev.demo" script="check()"/>'):
+            changed = dist.replace(b'<line choice="dev.demo"/>', line)
+            with self.subTest(line=line):
+                self.reject(package(self.payload, distribution=changed))
+
+    def test_explicit_choices_must_reference_exactly_the_embedded_components(self):
+        # productbuild can split metadata, selection and location across
+        # three records for one id. Choice ids need not equal component ids.
+        def product(selected, other=b'<pkg-ref id="dev.other">#Other.pkg</pkg-ref>'):
+            dist = (b'<installer-gui-script><pkg-ref id="dev.demo"><bundle-version/></pkg-ref>'
+                    b'<choices-outline><line choice="apps"/></choices-outline>'
+                    b'<choice id="apps"><pkg-ref id="dev.demo"/>' + selected + b'</choice>'
+                    b'<pkg-ref id="dev.demo">#Demo.pkg</pkg-ref>' + other + b'</installer-gui-script>')
+            return package(self.payload, distribution=dist, components=[(
+                "Other.pkg", INFO.replace(b"dev.demo", b"dev.other"),
+                cpio(record("./Other.app/Contents/MacOS/other", b"more")))])
+
+        choice = b'<pkg-ref id="dev.other"/>'
+        for data in (product(choice), product(b'<pkg-ref id="dev.other">#Other.pkg</pkg-ref>', b'')):
+            app = self.extract(data)
+            self.assertEqual((app.parent / "Other.app/Contents/MacOS/other").read_bytes(), b"more")
+        for invalid in (product(b''), product(b'<pkg-ref id="missing"/>'),
+                        product(choice + b'<pkg-ref id="unresolved"/>'),
+                        product(choice, b'<pkg-ref id="dev.demo">#Other.pkg</pkg-ref>'),
+                        product(choice, b'<pkg-ref>#Other.pkg</pkg-ref>'),
+                        product(choice, b'<wrapper><pkg-ref id="dev.other">#Other.pkg</pkg-ref></wrapper>')):
+            self.reject(invalid)
 
     def test_reject_non_app_paths_and_dangerous_links(self):
         self.reject(package(self.payload, INFO.replace(b"/Applications", b"/Library")))
@@ -265,6 +333,29 @@ class AppPackageTests(unittest.TestCase):
             self.assertEqual((result / "Contents/Current").read_bytes(), exe.read_bytes())
             self.assertFalse(list(result.rglob("._*")))
 
+        # Exercise actual productbuild packaging of the same defaults and a
+        # localized license. Its final references use the encoded package name.
+        distribution = self.tmp / "Distribution"
+        subprocess.run(["productbuild", "--synthesize", "--package", component, distribution],
+                       check=True, capture_output=True)
+        xml = ET.parse(distribution)
+        choice = xml.find("choice[pkg-ref]")
+        choice.attrib.update(start_selected="true", start_enabled="true")
+        ET.SubElement(xml.getroot(), "license", file="Terms.txt")
+        xml.write(distribution, encoding="utf-8")
+        terms = self.tmp / "Resources/zh-CN.lproj/Terms.txt"
+        terms.parent.mkdir(parents=True)
+        terms.write_text("测试条款", encoding="utf-8")
+        licensed = self.tmp / "Licensed.pkg"
+        subprocess.run(["productbuild", "--distribution", distribution, "--package-path", self.tmp,
+                        "--resources", self.tmp / "Resources", licensed], check=True, capture_output=True)
+        review = pkg.PackageReview(preview=True)
+        dest = Path(tempfile.mkdtemp(dir=self.tmp))
+        pkg.extract_pkg(licensed, dest, review=review)
+        self.assertEqual(review.pending["language"], "zh-CN")
+        self.assertEqual(base64.b64decode(review.pending["data"]), terms.read_bytes())
+        self.assertEqual((dest / "Applications/Demo.app/Contents/Current").read_bytes(), exe.read_bytes())
+
         scripts = self.tmp / "scripts"
         scripts.mkdir()
         script = scripts / "postinstall"
@@ -348,9 +439,55 @@ class PackageReviewTests(unittest.TestCase):
         self.assertNotIn("licenseReview", result)
         self.assertTrue(result["installed"])
 
+    def test_license_variant_selection_is_stable_and_confirmation_is_locale_bound(self):
+        for code, language in (("zh-CN", "zh"), ("zh-Hans-CN", "zh"), ("zh_Hans_CN", "zh"),
+                               ("en-GB", "en"), ("en_GB", "en"), ("Base", "zh")):
+            with self.subTest(code=code):
+                self.build(resources=((code, "Terms.txt", self.terms),))
+                review = self.run_import(preview=True, language=language)["licenseReview"]
+                self.assertEqual(review["language"], code)
+                self.assertEqual(base64.b64decode(review["data"]), self.terms)
+                self.assertEqual(self.run_import(language=language)["licenseReview"], review)
+                self.unpublished()
+
+        # Even identical translations cannot share a confirmation token.
+        resources = tuple((code, "Terms.txt", self.terms) for code in ("Base", "en-GB", "zh-CN"))
+        for order in (resources, resources[::-1]):
+            self.build(resources=order)
+            zh = self.run_import(language="zh", preview=True)["licenseReview"]
+            en = self.run_import(language="en")["licenseReview"]
+            self.assertEqual((zh["language"], en["language"]), ("zh-CN", "en-GB"))
+            with self.assertRaisesRegex(ValueError, "变化"):
+                self.run_import(language="en", accepted_license=zh["token"])
+            self.unpublished()
+        self.assertTrue(self.run_import(language="zh", accepted_license=zh["token"])["installed"])
+
+    def test_control_center_prefers_existing_terms_before_new_region_fallbacks(self):
+        # Control Center requests a language, without a region. Keep existing
+        # language defaults even if other localizations occur first in XAR.
+        for language, default, regional in (("zh", "zh-Hans", "zh-CN"), ("zh", "zh", "zh-Hans-CN"),
+                                             ("en", "English", "en-US"), ("en", "en", "en-GB")):
+            with self.subTest(default=default, regional=regional):
+                specific = (regional, "Terms.txt", b"Regional terms")
+                generic = (default, "Terms.txt", b"Default terms")
+                for resources in ((specific, generic), (generic, specific)):
+                    self.build(resources=resources)
+                    review = self.run_import(language=language, offer_update=True)["licenseReview"]
+                    self.assertEqual(review["language"], default)
+                    self.assertEqual(base64.b64decode(review["data"]), b"Default terms")
+                    self.unpublished()
+        self.build(resources=(("en-US", "Terms.txt", b"Terms"),))
+        token = self.run_import(language="en", offer_update=True)["licenseReview"]["token"]
+        self.build(resources=(("en-GB", "Terms.txt", b"Terms"),))
+        with self.assertRaisesRegex(ValueError, "变化"):
+            self.run_import(language="en", offer_update=True, accepted_license=token)
+        self.unpublished()
+
     def test_unsupported_or_missing_license_never_skips_review(self):
         for declaration, resources in (
                 (self.license, ()), (self.license * 2, self.resources),
+                (self.license, (("en-GB-extra", "Terms.txt", b"Misleading prefix"),)),
+                (self.license, (("zh-CN", "Terms.txt", b""), ("Base", "Terms.txt", b"Fallback"))),
                 ('<license file="../Terms.txt"/>', self.resources),
                 ('<license file="Terms.pdf"/>', (("English", "Terms.pdf", b"PDF"),)),
                 (self.license, (("English", "Terms.txt", b""),)),

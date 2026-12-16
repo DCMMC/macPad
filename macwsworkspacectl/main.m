@@ -23,6 +23,7 @@
 #import "MacWSImageCheck.h"
 #import "MacWSApplicationCheck.h"
 #import "MacWSRunningApplication.h"
+#import "MacWSServiceCheck.h"
 #import "../include/macws_settings_paths.h"
 
 extern char **environ;
@@ -1291,9 +1292,18 @@ int main(int argc, const char *argv[]) {
             return MacWSVerifyScriptEngine();
         if (argc == 2 && !strcmp(argv[1], "verify-html-import"))
             return MacWSVerifyHTMLImport();
+        if (argc == 2 && !strcmp(argv[1], "verify-probe-loopback"))
+            return MacWSCheckProbeLoopback();
+        if (argc == 2 && !strcmp(argv[1], "verify-probe-service"))
+            return MacWSCheckProbeService();
         if (argc == 2 && (!strcmp(argv[1], "verify-web-content") ||
                           !strcmp(argv[1], "verify-web-network")))
             return MacWSVerifyWebContent(!strcmp(argv[1], "verify-web-network"));
+        if (argc == 3 && (!strcmp(argv[1], "verify-web-content") ||
+                          !strcmp(argv[1], "verify-web-network")) &&
+            (!strcmp(argv[2], "appkit") || !strcmp(argv[2], "window")))
+            return MacWSVerifyWebApplication(!strcmp(argv[1], "verify-web-network"),
+                                            !strcmp(argv[2], "window"));
         if (argc == 2 && !strcmp(argv[1], "inspect-address-space"))
             return MacWSInspectAddressSpace();
         if (argc == 2 && !strcmp(argv[1], "verify-user-session"))
@@ -1382,7 +1392,8 @@ int main(int argc, const char *argv[]) {
                 "register-settings-extensions | "
                 "verify-file-icon | verify-image-filter 2|8|16 | "
                 "verify-script-engine | verify-html-import | "
-                "verify-network | verify-web-content | verify-web-network | "
+                "verify-probe-loopback | verify-probe-service | "
+                "verify-network | verify-web-content [appkit|window] | verify-web-network [appkit|window] | "
                 "inspect-address-space | verify-user-session | verify-user-application PATH | register-user-application PATH | "
                 "verify-launchservices-catalog | "
                 "shared-file-list-ready | "
