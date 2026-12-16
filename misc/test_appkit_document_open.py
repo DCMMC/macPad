@@ -158,14 +158,25 @@ int main(void) { @autoreleasepool {
         if (all || !strcmp(mode, "urls")) {
             assert([delivered isEqual:(@[@"other.unclaimed", @"other.unclaimed"])]);
         } else assert(!delivered.count);
-        BOOL fail = !strcmp(mode, "decline");
-        if (!synchronous) {
+        BOOL xpc = !strcmp(mode, "xpc");
+        BOOL foreign = !strcmp(mode, "foreign");
+        BOOL fail = !strcmp(mode, "decline") || xpc || foreign;
+        if (xpc || foreign) {
+            MacWSControllerResult done = pending[1];
+            done(nil, NO, [NSError errorWithDomain:foreign ? @"Foreign" : NSCocoaErrorDomain
+                                               code:NSXPCConnectionInvalid userInfo:nil]);
+            complete(1, YES);
+            assert(!replies);
+            complete(0, NO);
+            assert(result == (foreign ? -1 : NSXPCConnectionInvalid));
+        } else if (!synchronous) {
             assert(!replies && pending.count == 2);
             complete(1, !fail);
             complete(1, fail);
             assert(!replies);
             complete(0, YES);
             complete(0, NO);
+            assert(result == (fail ? NSUserCancelledError : 0));
         }
         assert(replies == 1 && accepted != fail);
         assert(strstr(route, "NSDocumentController"));
@@ -218,7 +229,7 @@ class NativeDocuments(unittest.TestCase):
         self.run_mode("mixed", "urls")
 
     def test_out_of_order_duplicate_and_inline_controller_replies(self):
-        self.run_mode("success", "decline", "inline")
+        self.run_mode("success", "decline", "inline", "xpc", "foreign")
 
     def test_legacy_delegate_precedence_and_partial_failure(self):
         self.run_mode("legacy", "single")

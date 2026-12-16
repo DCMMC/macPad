@@ -13,6 +13,7 @@ DRIVER = r"""
 // Compile the production code in this translation unit to test its private
 // snapshot predicate without exporting a test-only symbol.
 #import "MacWSWebContent.m"
+#import "MacWSContentChecks.h"
 
 static int CheckBlankFrames(void) {
     uint8_t pixels[160 * 100];
@@ -44,6 +45,8 @@ static int CheckBlankFrames(void) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc == 2 && !strcmp(argv[1], "blank")) return CheckBlankFrames();
+        if (argc == 2 && !strcmp(argv[1], "script")) return MacWSVerifyScriptEngine();
+        if (argc == 2 && !strcmp(argv[1], "html")) return MacWSVerifyHTMLImport();
         if (argc != 1) return 64;
         return MacWSVerifyWebContent(NO);
     }
@@ -67,6 +70,7 @@ class NativeWebContent(unittest.TestCase):
         links = subprocess.check_output(["xcrun", "otool", "-L", self.driver], text=True, timeout=10)
         self.assertIn("AppKit.framework/", links)
         self.assertNotIn("WebKit.framework/", links)
+        self.assertNotIn("JavaScriptCore.framework/", links)
 
     def run_in_aqua(self, *args):
         if not os.getuid() or os.getuid() != os.geteuid() or os.stat("/dev/console").st_uid != os.getuid():
@@ -81,6 +85,12 @@ class NativeWebContent(unittest.TestCase):
 
     def test_uniform_snapshots_are_rejected(self):
         self.run_in_aqua("blank")
+
+    def test_standalone_frameworks(self):
+        for source in ("script", "html"):
+            with self.subTest(source=source):
+                result = self.run_in_aqua(source)
+                self.assertTrue(result.endswith(f"source={source} step=matched\n"), result)
 
     def test_local_dom_click_and_rendered_snapshot(self):
         # The production probe checks layout, clicks the button, verifies the

@@ -64,7 +64,8 @@ if [ -f "$3/fail" ] && [ "$5" = verify-web-content ]; then exit 1; fi
         return result.stdout
 
     def test_default_is_offline_and_network_is_independent(self):
-        local = ["verify-user-session", "inspect-address-space", "verify-web-content"]
+        local = ["verify-user-session", "inspect-address-space", "verify-script-engine",
+                 "verify-html-import", "verify-web-content"]
         self.check(0)
         self.assertEqual(self.trace.read_text().splitlines(), [*local, "verify-image-filter 16"])
         self.trace.unlink()

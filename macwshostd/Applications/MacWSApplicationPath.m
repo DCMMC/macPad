@@ -9,6 +9,22 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 
+static BOOL MatchesUserExecutable(const char *rootFS, NSString *requested,
+                                  NSString *physical, const struct stat *resolved) {
+    if ([requested isEqualToString:physical]) return YES;
+    if (!MacWSSameUserSpelling(requested, physical)) return NO;
+    // Check the original UTF-8 bytes directly. fileSystemRepresentation
+    // would decompose them again, defeating this independent lookup.
+    int root = open(rootFS, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (root < 0) return NO;
+    struct stat st;
+    const char *path = requested.UTF8String;
+    BOOL same = path && !fstatat(root, path + 1, &st, AT_SYMLINK_NOFOLLOW_ANY) &&
+        S_ISREG(st.st_mode) && st.st_dev == resolved->st_dev && st.st_ino == resolved->st_ino;
+    close(root);
+    return same;
+}
+
 NSString *ResolveExecutableRootPath(const char *rootFS, const char *requestedPath,
                                     NSString **errorOut) {
     if (errorOut) *errorOut = nil;
@@ -98,7 +114,8 @@ NSString *ResolveExecutableRootPath(const char *rootFS, const char *requestedPat
         NSArray<NSString *> *parts = guestPath.pathComponents;
         if (![rootPath hasPrefix:@MACWS_USER_APP_ROOT] ||
             ![guestPath hasPrefix:@MACWS_USER_APP_ROOT] ||
-            ![guestPath isEqualToString:[hostPath substringFromIndex:@(rootFS).length]] ||
+            !MatchesUserExecutable(rootFS, [hostPath substringFromIndex:@(rootFS).length],
+                                   guestPath, &status) ||
             parts.count != 8 || [parts[4] hasPrefix:@"."] ||
             ![parts[4].pathExtension.lowercaseString isEqual:@"app"] ||
             ![parts[5] isEqual:@"Contents"] || ![parts[6] isEqual:@"MacOS"]) {
@@ -106,8 +123,7 @@ NSString *ResolveExecutableRootPath(const char *rootFS, const char *requestedPat
             return nil;
         }
     }
-    HostLog(@"launch-path accepted requested=%s executable=%s",
-            requestedPath, resolved + rootLength);
+    HostLog(@"launch-path accepted requested=%@ executable=%@", rootPath, guestPath);
     return guestPath;
 }
 
@@ -127,7 +143,7 @@ int MacWSLockUserApplication(const char *rootFS, NSString *executable,
     NSString *bundle = executable.stringByDeletingLastPathComponent
         .stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
     if (![bundle hasPrefix:@MACWS_USER_APP_ROOT] ||
-        ![ResolveExecutableRootPath(rootFS, bundle.fileSystemRepresentation, NULL)
+        ![ResolveExecutableRootPath(rootFS, bundle.UTF8String, NULL)
             isEqual:executable]) {
         close(library);
         if (errorOut) *errorOut = @"应用入口已变更，请刷新应用列表";
@@ -166,9 +182,12 @@ NSString *MacWSReadDocumentHandler(const char *rootFS, NSString *file,
     if (!safari && ![app isEqual:@"/System/Library/CoreServices/Finder.app"] &&
         ![MacWSAppLibraryDirectories() containsObject:
             [app.stringByDeletingLastPathComponent substringFromIndex:1]]) return nil;
-    NSString *target = ResolveExecutableRootPath(rootFS, app.fileSystemRepresentation, NULL);
+    // Keep the handler's original spelling until the independent file check.
+    const char *requested = [app hasPrefix:@MACWS_USER_APP_ROOT]
+        ? app.UTF8String : app.fileSystemRepresentation;
+    NSString *target = ResolveExecutableRootPath(rootFS, requested, NULL);
     NSString *bundle = target.stringByDeletingLastPathComponent
         .stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
     if (safari && [bundle isEqual:cryptex]) return bundle;
-    return [app isEqual:bundle] ? app : nil;
+    return ([app isEqual:bundle] || MacWSSameUserSpelling(app, bundle)) ? bundle : nil;
 }

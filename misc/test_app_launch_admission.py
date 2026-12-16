@@ -130,6 +130,8 @@ int main(void) {
         # spent checking a missing sidecar, including a check that runs late.
         start = SOURCE.rindex('static BOOL WaitForWindowMetricsFlagsAfterGeneration(')
         poller = SOURCE[start:SOURCE.index('\n}', start) + 2]
+        start = SOURCE.rindex('static MacWSLaunchPresentation ReadLaunchPresentation(')
+        reader = SOURCE[start:SOURCE.index('\n}', start) + 2]
         program = r'''
 #import <Foundation/Foundation.h>
 #include <assert.h>
@@ -138,6 +140,7 @@ int main(void) {
 #include "macws_host_protocol.h"
 #include "macws_stream_protocol.h"
 #include "Applications/MacWSLaunchExit.h"
+#include "Applications/MacWSLaunchPresentation.h"
 #include "Applications/MacWSProcessGeneration.h"
 static uint64_t simulatedMicros, budget, work;
 static unsigned checks, sleeps;
@@ -156,7 +159,7 @@ static int advance(useconds_t delay) {
 #define clock_gettime_nsec_np(clock) (simulatedMicros * NSEC_PER_USEC)
 #define open(...) absent()
 #define usleep(delay) advance(delay)
-''' + poller + r'''
+''' + reader + '\n' + poller + r'''
 static void run(uint64_t timeout, uint64_t cost, uint64_t prior) {
     simulatedMicros = checks = sleeps = firstSleep = 0;
     budget = timeout;
@@ -185,6 +188,75 @@ int main(void) { @autoreleasepool {
             subprocess.run([str(binary)], cwd=folder, timeout=3, check=True)
 
     @unittest.skipUnless(shutil.which('clang'), 'Apple Foundation required')
+    def test_recovery_keeps_the_owner_of_auxiliary_ui(self):
+        # Replay the two existing process ownership models. Only process table
+        # observations and dispatch to the retirement transaction are simulated.
+        def definition(signature):
+            start = SOURCE.rindex('static ' + signature + '(')
+            return SOURCE[start:SOURCE.index('\n}', start) + 2]
+
+        program = r'''
+#import <Foundation/Foundation.h>
+#include "Applications/MacWSApplicationRetirement.h"
+#include "Applications/MacWSLaunchPresentation.h"
+#include <assert.h>
+#include <errno.h>
+#include <signal.h>
+#define HostLog(...) ((void)0)
+static const char *kSteamOuterExecutable = "/outer";
+static const char *kSteamLiveExecutable = "/client";
+static const char *kSteamUIExecutable = "/helper";
+static pid_t observed;
+static unsigned retired;
+static MacWSLaunchPresentation ReadLaunchPresentation(pid_t pid, uint32_t flags, uint64_t after) {
+    assert(flags == MacWSStreamWindowVisible && after == 0);
+    return (MacWSLaunchPresentation){.preserveOwner = pid == observed};
+}
+BOOL MacWSRetireApplication(pid_t pid, NSString *path, MacWSRetirementReason reason,
+                           MacWSJobMatches job, NSString **message) {
+    assert(pid == 42 && reason == MacWSRetireWindowless);
+    assert((job != nil) == [path isEqual:@"/client"]);
+    retired++;
+    return YES;
+}
+static int childrenOf(pid_t pid, void *out, int size) {
+    assert(pid == 42 && size >= 3 * sizeof(pid_t));
+    memcpy(out, (pid_t[]){43, 44, 45}, 3 * sizeof(pid_t));
+    return 3;
+}
+#define dlsym(handle, name) childrenOf
+#define kill(pid, sig) 0
+#define RootExecutablePathForPID(pid) ((pid) == 44 ? @"/unrelated" : @"/helper")
+#define SteamPIDMatchesProductionJob(...) NO
+#define WaitForWindowMetrics(...) NO
+''' + '\n'.join(definition(name) for name in (
+            'BOOL PreservePresentedApplication', 'pid_t FindSteamUIProcess',
+            'BOOL TerminateWindowlessRootExecutable',
+        )) + r'''
+int main(void) { @autoreleasepool {
+    NSString *message = nil;
+    observed = 42;
+    assert(!TerminateWindowlessRootExecutable(42, @"/test", &message));
+    assert(message.length && !retired);
+    observed = 45;
+    assert(!FindSteamUIProcess(42, YES));
+    assert(!TerminateWindowlessRootExecutable(42, @"/client", &message));
+    assert(!retired);
+    observed = 44;
+    assert(TerminateWindowlessRootExecutable(42, @"/client", &message));
+    assert(TerminateWindowlessRootExecutable(42, @"/test", &message));
+    assert(retired == 2);
+} return 0; }
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / 'recovery'
+            subprocess.run(['clang', '-x', 'objective-c', '-', '-fobjc-arc',
+                            '-framework', 'Foundation', '-I', str(ROOT / 'macwshostd'),
+                            '-Wall', '-Werror', '-o', str(binary)],
+                           input=program, text=True, check=True)
+            subprocess.run([str(binary)], cwd=folder, timeout=3, check=True)
+
+    @unittest.skipUnless(shutil.which('clang'), 'Apple Foundation required')
     def test_workspace_panel_admission_and_reopen_generation(self):
         # Run the actual metrics poller and reopen transport over private files
         # and a Unix socket. Only the chroot path becomes the fixture cwd.
@@ -193,6 +265,8 @@ int main(void) { @autoreleasepool {
             return SOURCE[start:SOURCE.index('\n}', start) + 2]
 
         helpers = '\n'.join(definition(name) for name in (
+            'MacWSLaunchPresentation ReadLaunchPresentation',
+            'BOOL PreservePresentedApplication',
             'uint64_t ReadWindowMetricsGeneration',
             'BOOL WaitForWindowMetricsFlagsAfterGeneration',
             'BOOL WaitForWindowMetricsFlags', 'BOOL WaitForWindowMetrics',
@@ -215,6 +289,7 @@ int main(void) { @autoreleasepool {
 #include "macws_host_protocol.h"
 #include "macws_stream_protocol.h"
 #include "Applications/MacWSLaunchExit.h"
+#include "Applications/MacWSLaunchPresentation.h"
 #include "Applications/MacWSProcessGeneration.h"
 #define HostLog(...) ((void)0)
 ''' + helpers + r'''
@@ -225,10 +300,12 @@ static BOOL admit(NSString *rootPath, BOOL *workspacePanel) {
 }
 
 static char path[PATH_MAX];
-static void publish(uint64_t generation, uint32_t windowID, uint32_t first, uint32_t second) {
+static void publishVersion(uint16_t version, uint64_t generation, uint32_t windowID,
+                           uint32_t first, uint32_t second) {
     MacWSWindowMetricsHeader header = {
-        .magic = MACWS_WINDOW_METRICS_MAGIC, .version = MACWS_WINDOW_METRICS_VERSION,
-        .size = sizeof(header), .entrySize = sizeof(MacWSWindowMetricsEntry),
+        .magic = MACWS_WINDOW_METRICS_MAGIC, .version = version,
+        .size = sizeof(header), .entrySize = version == 2
+            ? MACWS_WINDOW_METRICS_V2_ENTRY_SIZE : sizeof(MacWSWindowMetricsEntry),
         .entryCount = second ? 2u : 1u, .generation = generation,
     };
     MacWSWindowMetricsEntry entries[] = {
@@ -236,8 +313,12 @@ static void publish(uint64_t generation, uint32_t windowID, uint32_t first, uint
     };
     FILE *out = fopen("next.bin", "wb");
     assert(out && fwrite(&header, sizeof(header), 1, out) == 1);
-    assert(fwrite(entries, sizeof(entries[0]), header.entryCount, out) == header.entryCount);
+    for (uint32_t i = 0; i < header.entryCount; i++)
+        assert(fwrite(&entries[i], header.entrySize, 1, out) == 1);
     assert(fclose(out) == 0 && rename("next.bin", path) == 0);
+}
+static void publish(uint64_t generation, uint32_t windowID, uint32_t first, uint32_t second) {
+    publishVersion(MACWS_WINDOW_METRICS_VERSION, generation, windowID, first, second);
 }
 
 int main(void) { @autoreleasepool {
@@ -246,6 +327,8 @@ int main(void) { @autoreleasepool {
     const uint32_t panel = MacWSWindowMetricsWorkspacePanel;
     const uint32_t visible = MacWSStreamWindowVisible;
     const uint32_t transient = MacWSStreamWindowTransient;
+    const uint32_t menu = MacWSStreamWindowMenuBar;
+    const uint32_t resize = MacWSStreamWindowResizable;
     NSString *app = @MACWS_USER_APP_ROOT "Example.app/Contents/MacOS/Example";
     BOOL fallback = NO;
     MacWSLaunchExit status = {.status = -1};
@@ -268,6 +351,7 @@ int main(void) { @autoreleasepool {
     assert(!ReadWindowMetricsGeneration(pid));
     assert(!WaitForWindowMetricsFlagsAfterGeneration(pid, 0.01,
         visible, 0, NULL, &fallback));
+    assert(!PreservePresentedApplication(pid, NULL));
     assert(!access(path, F_OK));
     publish(7, 42, panel, 0);
     assert(ReadWindowMetricsGeneration(pid) == 7);
@@ -295,6 +379,34 @@ int main(void) { @autoreleasepool {
     assert(!admit(app, &fallback) && !fallback);
     publish(8, 0, visible, 0);
     assert(!admit(app, &fallback) && !fallback);
+    // All launch paths apply the same Scene requirements. A dialog or
+    // menu can prevent recovery without satisfying an Open request.
+    for (uint32_t i = 0; i < 5; ++i) {
+        uint32_t flags = ((uint32_t[]){transient, menu, panel, panel | menu, 0})[i];
+        publish(8, i == 4 ? 0 : 42, flags | visible | resize, 0);
+        assert(!WaitForWindowMetrics(pid, 0.01, &status));
+        assert(!WaitForWindowMetricsFlags(pid, 0.01, visible | resize, NULL));
+        assert(!WaitForWindowMetricsFlagsAfterGeneration(pid, 0.01,
+            visible | resize, 0, NULL, &fallback) && !fallback);
+        BOOL accepted = WaitForWindowMetricsFlagsAfterGeneration(
+            pid, 0.01, visible, 0, NULL, &fallback);
+        assert(accepted == (i == 2) && fallback == accepted);
+        NSString *message = nil;
+        assert(PreservePresentedApplication(pid, &message) && message.length);
+        publish(8, 42, flags | visible, visible | resize);
+        assert(WaitForWindowMetricsFlags(pid, 0.01, visible | resize, NULL));
+        assert(admit(app, &fallback) && !fallback);
+    }
+    publish(8, 42, transient, resize);
+    assert(!PreservePresentedApplication(pid, NULL));
+    publishVersion(2, 8, 42, visible | transient, visible | resize);
+    assert(WaitForWindowMetricsFlags(pid, 0.01, visible | resize, NULL));
+    publishVersion(2, 8, 42, visible | transient, resize);
+    assert(!WaitForWindowMetrics(pid, 0.01, NULL));
+    assert(PreservePresentedApplication(pid, NULL));
+    publish(8, 42, visible | MacWSStreamWindowFullscreenCanvas, 0);
+    assert(WaitForWindowMetrics(pid, 0.01, NULL));
+    assert(!WaitForWindowMetricsFlags(pid, 0.01, visible | resize, NULL));
     publish(0, 42, panel, 0);
     assert(!ReadWindowMetricsGeneration(pid));
     assert(!admit(app, &fallback) && !fallback);

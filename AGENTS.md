@@ -605,6 +605,24 @@ Application-specific memory:
   both logged service denials despite a passing HTTPS control. Require
   rendered Ventura content and interaction. See
   `docs/evidence/macpad-reopen-runtime-20261216.md`.
+- December 16 import and service follow-up in
+  `docs/evidence/macpad-import-content-20261216.md`. Preserve an app's
+  empty regular Finder `Icon\r` marker. Nested helper inspection shares
+  the existing byte, component and directory budgets. Check the exact
+  physical directory and executable before accepting canonical Unicode
+  variants. Preserve each receipt's spelling across backup and recovery,
+  including the live helper check. Never fold case or follow links for
+  this comparison. A visible menu, transient window or zero ID can keep
+  a process alive without qualifying as a Scene. Retain Cocoa failure
+  codes locally and wait for every document callback.
+- Original PeaZip 10.6.0 imported unchanged and failed exec policy (9/8).
+  Keep the original Sublime 4200 result (9/1 plus an AMFI log) distinct.
+  The prepared editor saved text and a new process displayed it. In
+  separate UID 501 checks JavaScriptCore and Foundation HTTPS passed.
+  The HTML importer reported Cocoa 4099 naming the TextKit agent. Both
+  Safari and an independent macOS WebKit client had denied lookups. These
+  are application-scoped services. A declaration, a script result, or an
+  HTTP body cannot establish a rendered page. Keep probes opt-in.
 - VS Code/Electron has exact adapters for address-space/JIT/W^X constraints,
   GPU rendering, audio and lifecycle. The current Code Mode host V8 crash is
   fixed at the exec boundary by injecting the existing page-granular W^X

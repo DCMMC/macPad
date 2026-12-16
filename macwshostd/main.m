@@ -60,6 +60,7 @@
 #import "Applications/MacWSProcessIdentity.h"
 #import "Applications/MacWSApplicationSessions.h"
 #import "Applications/MacWSLaunchChecks.h"
+#import "Applications/MacWSLaunchPresentation.h"
 #import "Applications/MacWSLaunchExit.h"
 #import "Applications/MacWSLaunchArtifacts.h"
 #import "Applications/MacWSApplicationRetirement.h"
@@ -1490,26 +1491,35 @@ static BOOL UsesGenericAppLaunch(const char *identifier, NSString *path) {
         [path hasPrefix:@MACWS_USER_APP_ROOT];
 }
 
-// A native Host launch is complete when AppInputBridge has published at least
-// one real NSWindow descriptor. This replaces the VNC framebuffer
-// acknowledgement, which is intentionally absent from the localhost-only
-// pointer-proxy job selected by `start --no-vnc`.
-static uint64_t ReadWindowMetricsGeneration(pid_t pid) {
+// A native Host launch needs an independently presentable AppKit window.
+// Readiness, workspace panel fallback and preservation of existing UI are
+// separate decisions made from the same owner-validated publication.
+static MacWSLaunchPresentation ReadLaunchPresentation(
+        pid_t pid, uint32_t requiredFlags, uint64_t after) {
     char path[PATH_MAX];
     snprintf(path, sizeof(path),
              "/var/mnt/rootfs/private/tmp/macws_window_metrics.%d.bin", pid);
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
-    if (fd < 0) return 0;
-    MacWSWindowMetricsHeader header = {0};
-    struct stat st = {0};
-    ssize_t count = read(fd, &header, sizeof(header));
-    BOOL valid = fstat(fd, &st) == 0 &&
-        count == (ssize_t)sizeof(header) &&
-        st.st_size >= (off_t)sizeof(header) &&
-        S_ISREG(st.st_mode) && MacWSWindowMetricsAreValid(&header, (size_t)st.st_size) &&
-        MacWSPublishedByProcess(MacWSReadProcessGeneration(pid), &st);
+    if (fd < 0) return (MacWSLaunchPresentation){0};
+    MacWSLaunchPresentation result =
+        MacWSInspectLaunchPresentation(fd, pid, requiredFlags, after);
     close(fd);
-    return valid ? header.generation : 0;
+    return result;
+}
+
+static uint64_t ReadWindowMetricsGeneration(pid_t pid) {
+    return ReadLaunchPresentation(pid, 0, 0).generation;
+}
+
+// A failed launch or reopen can leave a dialog waiting for user input.
+// Recheck the exact current publication before automatic windowless
+// recovery. Do not report readiness or retire a window's owner here.
+static BOOL PreservePresentedApplication(pid_t pid, NSString **message) {
+    if (!ReadLaunchPresentation(pid, MacWSStreamWindowVisible, 0).preserveOwner)
+        return NO;
+    if (message) *message = @"已保留应用，请在完整工作区查看现有窗口或对话框。";
+    HostLog(@"launch-app preserve pid=%d reason=published-ui", pid);
+    return YES;
 }
 
 static BOOL WaitForWindowMetricsFlagsAfterGeneration(
@@ -1517,9 +1527,6 @@ static BOOL WaitForWindowMetricsFlagsAfterGeneration(
         uint64_t minimumGenerationExclusive, MacWSLaunchExit *exitOut,
         BOOL *workspacePanel) {
     if (workspacePanel) *workspacePanel = NO;
-    char path[PATH_MAX];
-    snprintf(path, sizeof(path),
-             "/var/mnt/rootfs/private/tmp/macws_window_metrics.%d.bin", pid);
     // AppInputBridge removes this PID-scoped sidecar in the target process's
     // constructor before it starts publishing.  Removing it here races a
     // process that is already running (notably a reused VS Code launch): its
@@ -1534,55 +1541,13 @@ static BOOL WaitForWindowMetricsFlagsAfterGeneration(
     while (clock_gettime_nsec_np(CLOCK_MONOTONIC) < deadline) {
         if (MacWSTryReapLaunch(pid, exitOut)) return NO;
 
-        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
-        if (fd >= 0) {
-            struct stat st = {0};
-            MacWSWindowMetricsHeader header = {0};
-            ssize_t count = read(fd, &header, sizeof(header));
-            BOOL valid = fstat(fd, &st) == 0 &&
-                count == (ssize_t)sizeof(header) &&
-                st.st_size >= (off_t)sizeof(header) &&
-                S_ISREG(st.st_mode) && MacWSWindowMetricsAreValid(&header, (size_t)st.st_size) &&
-                MacWSPublishedByProcess(MacWSReadProcessGeneration(pid), &st);
-            BOOL ready = NO;
-            BOOL hasPanel = NO;
-            if (valid &&
-                (minimumGenerationExclusive == 0 ||
-                 header.generation > minimumGenerationExclusive)) {
-                // NSApplication.windows retains ordered-out panels and other
-                // invisible objects after the last user window closes.
-                // Runtime-confirmed with Terminal after Scene discard: the
-                // sidecar still had entries while displayd's validated
-                // catalog had no window for that PID. A launch is reusable
-                // only when at least one real AppKit window is visible.
-                for (uint32_t index = 0; index < header.entryCount; index++) {
-                    MacWSWindowMetricsEntry entry = {0};
-                    off_t offset = (off_t)header.size +
-                        (off_t)index * header.entrySize;
-                    if (pread(fd, &entry, header.entrySize, offset) !=
-                            (ssize_t)header.entrySize)
-                        break;
-                    if (workspacePanel && requiredFlags == MacWSStreamWindowVisible) {
-                        if (!entry.windowID || (entry.flags & MacWSStreamWindowTransient))
-                            continue;
-                        if (entry.flags & MacWSWindowMetricsWorkspacePanel) {
-                            // Keep looking for an independent window in this generation.
-                            hasPanel = YES;
-                            continue;
-                        }
-                    }
-                    if ((entry.flags & requiredFlags) == requiredFlags) {
-                        ready = YES;
-                        break;
-                    }
-                }
-            }
-            close(fd);
-            if (ready) return YES;
-            if (workspacePanel && hasPanel) {
-                *workspacePanel = YES;
-                return YES;
-            }
+        MacWSLaunchPresentation current =
+            ReadLaunchPresentation(pid, requiredFlags, minimumGenerationExclusive);
+        if (current.scene) return YES;
+        if (workspacePanel && requiredFlags == MacWSStreamWindowVisible &&
+            current.workspacePanel) {
+            *workspacePanel = YES;
+            return YES;
         }
         // The initial-window race gives us only 50 ms before checking the
         // AppInput endpoint. Include time spent reading the metrics file.
@@ -2334,7 +2299,7 @@ static void StartWorkspacePowerCoordinator(void) {
 // Steam Helper child owns the AppKit window and AppInputBridge endpoint.  Do
 // not scan by process name: CEF renderer/GPU helpers have the same executable,
 // and a helper left by a different Steam generation must not satisfy launch.
-static pid_t FindSteamUIProcess(pid_t steamPID, BOOL requireVisibleWindow) {
+static pid_t FindSteamUIProcess(pid_t steamPID, BOOL requireScene) {
     if (steamPID <= 1) return 0;
     typedef int (*MacWSProcListChildPIDs)(pid_t, void *, int);
     static MacWSProcListChildPIDs procListChildPIDs;
@@ -2361,8 +2326,13 @@ static pid_t FindSteamUIProcess(pid_t steamPID, BOOL requireVisibleWindow) {
         if (![path isEqualToString:@(kSteamUIExecutable)]) continue;
         errno = 0;
         if (kill(child, 0) != 0 && errno == ESRCH) continue;
-        if (!requireVisibleWindow) return child;
-        if (WaitForWindowMetrics(child, 0.11, NULL)) return child;
+        if (requireScene) {
+            if (WaitForWindowMetrics(child, 0.11, NULL)) return child;
+        } else if (ReadLaunchPresentation(child, MacWSStreamWindowVisible, 0).preserveOwner) {
+            // A helper with a dialog may need input in the full desktop even
+            // though it cannot satisfy a standalone Scene request.
+            return child;
+        }
     }
     return 0;
 }
@@ -2654,12 +2624,16 @@ static void StartApplicationSessionSupervisor(void) {
 // by an existing window is not a reason to retire that window's owner.
 static BOOL TerminateWindowlessRootExecutable(pid_t pid, NSString *rootPath,
                                               NSString **message) {
+    if (PreservePresentedApplication(pid, message)) return NO;
     MacWSJobMatches job = nil;
     if ([rootPath isEqualToString:@(kSteamOuterExecutable)] ||
-        [rootPath isEqualToString:@(kSteamLiveExecutable)])
+        [rootPath isEqualToString:@(kSteamLiveExecutable)]) {
+        pid_t ui = FindSteamUIProcess(pid, NO);
+        if (ui > 1 && PreservePresentedApplication(ui, message)) return NO;
         job = ^BOOL(pid_t owner, NSString *actual) {
             return SteamPIDMatchesProductionJob(owner, actual);
         };
+    }
     return MacWSRetireApplication(pid, rootPath, MacWSRetireWindowless, job, message);
 }
 
@@ -3354,6 +3328,8 @@ static BOOL LaunchVSCode(BOOL documentOpenPending, NSString **message) {
             pid, 3.0, workspaceFlags, NULL);
         if (!markerMatches)
             WriteVSCodeHealthMarker(pid, FileSizeAtPath(kVSCodeLog));
+        if (!workspaceReady && !electronUnresponsive && !metalCommandFailure &&
+            PreservePresentedApplication(pid, message)) return NO;
         if (!workspaceReady || electronUnresponsive || metalCommandFailure) {
             // Runtime-confirmed on 2026-07-31: Electron logged
             // `CodeWindow: detected unresponsive`; its metrics sidecar then

@@ -50,6 +50,8 @@ probe() {
 
 probe verify-user-session
 probe inspect-address-space
+probe verify-script-engine
+probe verify-html-import
 probe verify-web-content
 if [ "$online" = yes ]; then
     probe verify-network

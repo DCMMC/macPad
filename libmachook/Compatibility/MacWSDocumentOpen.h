@@ -202,7 +202,11 @@ static void MacWSOpenOneManagedDocument(id controller, NSURL *url,
         if (consumed) return;
         consumed = YES;
         BOOL ok = document != nil && error == nil;
-        finish(ok, "NSDocumentController", ok ? 0 : -1);
+        // Preserve the Cocoa status for the existing local log. Never send
+        // URLs, localized descriptions or userInfo over the input channel.
+        NSInteger code = [error.domain isEqual:NSCocoaErrorDomain] ? error.code : 0;
+        int failure = code > 0 && code <= INT_MAX ? (int)code : -1;
+        finish(ok, "NSDocumentController", ok ? 0 : failure);
     };
     ((void (*)(id, SEL, id, BOOL, MacWSControllerResult))objc_msgSend)(controller,
         sel_registerName("openDocumentWithContentsOfURL:display:completionHandler:"),
@@ -240,14 +244,13 @@ static void MacWSRouteDocumentURLs(id application, id delegate, NSArray<NSURL *>
     // No shared current-document pointer or nested run loop across opens.
     BOOL mixed = unclaimed.count != 0;
     __block NSUInteger remaining = managed.count + (mixed ? 1 : 0);
-    __block BOOL accepted = YES;
+    __block int failure = 0;
     MacWSDocumentResult completed = ^(BOOL ok, const char *handler, int status) {
         (void)handler;
-        (void)status;
-        if (!ok) accepted = NO;
+        if (!ok && !failure) failure = status ?: -1;
         if (--remaining == 0)
-            finish(accepted, mixed ? "NSDocumentController+delegate" : "NSDocumentController",
-                   accepted ? 0 : -1);
+            finish(!failure, mixed ? "NSDocumentController+delegate" : "NSDocumentController",
+                   failure);
     };
     if (mixed) MacWSOpenUnclaimedURLs(application, delegate, unclaimed, completed);
     for (NSURL *url in managed) MacWSOpenOneManagedDocument(controller, url, completed);

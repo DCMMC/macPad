@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 import uuid
 
@@ -67,6 +68,14 @@ int main(int argc, char **argv) {
         if (argc != 4) return 99;
         if (!strcmp(argv[1], "public")) return MacWSInspectRunningApplication(argv[2], argv[3]);
         NSURL *url = MacWSPhysicalAppURL([NSURL fileURLWithPath:@(argv[2]) isDirectory:YES], YES);
+        if (!strcmp(argv[1], "target")) {
+            MacWSApplicationTarget target = {};
+            int code = MacWSReadApplicationTarget(url, &target);
+            if (code) return code;
+            assert(MacWSApplicationFileUnchanged(&target));
+            assert([target.binary.lastPathComponent isEqual:@(argv[3])]);
+            return 0;
+        }
         return MacWSInspectRunningURL(url, atoi(argv[3]));
     }
 }
@@ -104,6 +113,22 @@ class RunningApplication(unittest.TestCase):
                      "/Applications/Example.app/Contents/Helpers/Example.app"]:
             self.assertEqual(self.inspect(64, "public", path, str(os.getpid())), "")
 
+    def test_physical_main_image_spelling_only(self):
+        for form in ("NFC", "NFD"):
+            app = self.root / form / "Café.app"
+            folder = app / "Contents/MacOS"
+            folder.mkdir(parents=True)
+            (folder / unicodedata.normalize(form, "Résumé")).touch(mode=0o755)
+            physical = os.listdir(folder)[0]
+            (folder / "Alias").symlink_to(physical)
+            for declared, code in (("Résumé", 0), (unicodedata.normalize("NFD", "Résumé"), 0),
+                                   ("résumé", 65), ("Alias", 65)):
+                info = dict(CFBundleIdentifier="org.macpad.Target", CFBundlePackageType="APPL",
+                            CFBundleExecutable=declared)
+                (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+                with self.subTest(form=form, declared=declared):
+                    self.inspect(code, "target", app, physical)
+
     def test_two_directly_spawned_copies_have_distinct_exact_owners(self):
         if (os.getuid() < 501 or os.getuid() != os.geteuid() or
                 os.stat("/dev/console").st_uid != os.getuid() or
@@ -111,11 +136,13 @@ class RunningApplication(unittest.TestCase):
             self.skipTest("requires ordinary console user in Aqua")
         app = self.root / "First/Sample.app"
         other = self.root / "Second/Sample.app"
-        exe = "Contents/MacOS/Sample"
+        # A file URL constructed from the manifest may normalize the main
+        # image even when proc_pidpath returns the physical spelling.
+        exe = "Contents/MacOS/Résumé"
         (app / exe).parent.mkdir(parents=True)
         fixture.compile_tool(fixture.APP, app / exe)
         info = dict(CFBundleIdentifier="org.macpad.RunningCheck." + uuid.uuid4().hex,
-                    CFBundleExecutable="Sample", CFBundleName="Sample", CFBundlePackageType="APPL",
+                    CFBundleExecutable="Résumé", CFBundleName="Sample", CFBundlePackageType="APPL",
                     CFBundleVersion="1", LSUIElement=True)
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
         shutil.copytree(app, other)

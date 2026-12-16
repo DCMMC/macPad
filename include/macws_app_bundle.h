@@ -11,6 +11,27 @@
 // general application library. Only this canonical path is a catalog entry.
 #define MACWS_SAFARI_APP_PATH "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"
 
+// A file provider can preserve NFC while a file URL or LaunchServices
+// returns NFD. Constrain normalization to the ordinary user library and
+// verify both original byte strings against the same physical entry.
+static inline BOOL MacWSSameUserSpelling(NSString *a, NSString *b) {
+    return [a hasPrefix:@MACWS_USER_APP_ROOT] && [b hasPrefix:@MACWS_USER_APP_ROOT] &&
+        [a rangeOfString:@"\0"].location == NSNotFound &&
+        [b rangeOfString:@"\0"].location == NSNotFound &&
+        [a.decomposedStringWithCanonicalMapping isEqual:b.decomposedStringWithCanonicalMapping];
+}
+
+static inline BOOL MacWSMatchesAppDirectory(NSString *path, NSString *record) {
+    if ([path isEqual:record]) return YES;
+    if (!MacWSSameUserSpelling(path, record)) return NO;
+    struct stat first, second;
+    return path.UTF8String && record.UTF8String &&
+        !fstatat(AT_FDCWD, path.UTF8String, &first, AT_SYMLINK_NOFOLLOW_ANY) &&
+        !fstatat(AT_FDCWD, record.UTF8String, &second, AT_SYMLINK_NOFOLLOW_ANY) &&
+        S_ISDIR(first.st_mode) && S_ISDIR(second.st_mode) &&
+        first.st_dev == second.st_dev && first.st_ino == second.st_ino;
+}
+
 // Relative to the guest root. The catalog and lifecycle boundary agree on
 // exactly which top-level applications may be represented by the Host.
 static inline NSArray<NSString *> *MacWSAppLibraryDirectories(void) {

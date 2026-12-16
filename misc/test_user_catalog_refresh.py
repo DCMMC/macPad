@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 import uuid
 
@@ -32,7 +33,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
         for (int i = 2; i <= 4; ++i) {
             NSString *candidate = @(argv[i]);
             printf("copy-%d preferred=%d registered=%d\n", i - 2,
-                [preferred.path isEqual:candidate], MacWSHasAppRecord(identifier, candidate));
+                MacWSMatchesAppDirectory(candidate, preferred.path), MacWSHasAppRecord(identifier, candidate));
         }
         return 0;
     }
@@ -107,13 +108,22 @@ class UserCatalogRefresh(unittest.TestCase):
                     yes = int(i == expected)
                     self.assertIn(f"document-{i} listed={yes} editor={yes}", output)
 
-            user = library / "User Editor.app"
+            user = library / "Café Editor.app"
             sibling = library / "Workspace Editor.app"
             backup = library / ".previous"
             try:
                 for app in (sibling, user):
                     bundle(app, documents[0])
                     probe("register", app)
+                # The URL database and provider filenames can differ in
+                # canonical spelling, even when both identify one directory.
+                for form in ("NFC", "NFD"):
+                    alias = user.with_name(unicodedata.normalize(form, user.name))
+                    result = subprocess.run(
+                        [tool, "copies", alias, user, user.with_name("CAFÉ Editor.app")],
+                        text=True, capture_output=True, check=True, timeout=8).stdout
+                    self.assertRegex(result, r"copy-0 preferred=. registered=1")
+                    self.assertRegex(result, r"copy-2 preferred=. registered=0")
                 # Both records must survive live desktop verification. The
                 # single-result API can identify only one preferred copy.
                 copies = subprocess.check_output(

@@ -176,6 +176,23 @@ static bool MacWSFontCollect(int folder, NSDictionary *hashes, MacWSPackageFont 
     return true;
 }
 
+// Compare receipt, dyld and physical names without folding case. An
+// equivalent Unicode spelling must also resolve to the pinned entry.
+static bool MacWSFontMatchesEntry(int parent, int fd, const char *requested, id recorded) {
+    if (![recorded isKindOfClass:objc_getClass("NSString")]) return false;
+    NSString *leaf = recorded;
+    NSString *expected = MacWSFontString(requested).decomposedStringWithCanonicalMapping;
+    if (![expected isEqual:leaf.decomposedStringWithCanonicalMapping]) return false;
+    struct stat pinned, current;
+    char physical[PATH_MAX];
+    if (!leaf.UTF8String || fstat(fd, &pinned) ||
+        fstatat(parent, leaf.UTF8String, &current, AT_SYMLINK_NOFOLLOW_ANY) ||
+        pinned.st_dev != current.st_dev || pinned.st_ino != current.st_ino ||
+        fcntl(fd, F_GETPATH, physical)) return false;
+    const char *slash = strrchr(physical, '/');
+    return slash && [expected isEqual:MacWSFontString(slash + 1).decomposedStringWithCanonicalMapping];
+}
+
 static size_t MacWSRegisterPackageFontsAt(const char *homePath, const char *path) {
     char app[NAME_MAX + 1], token[33];
     if (getuid() != 501 || geteuid() != 501) return 0;
@@ -204,12 +221,12 @@ static size_t MacWSRegisterPackageFontsAt(const char *homePath, const char *path
     if (![version isKindOfClass:objc_getClass("NSNumber")] ||
         CFGetTypeID((__bridge CFTypeRef)version) != CFNumberGetTypeID() || [version doubleValue] != 1 ||
         ![row[MacWSFontString("receipt")] isEqual:MacWSFontString(token)] ||
-        ![row[MacWSFontString("name")] isEqual:MacWSFontString(app)] ||
-        ![row[MacWSFontString("executable")] isEqual:MacWSFontString(exe)]) return 0;
+        !MacWSFontMatchesEntry(apps, bundle, app, row[MacWSFontString("name")])) return 0;
     MACWS_FONT_FD contents = MacWSFontOpen(bundle, "Contents", true, 0);
     MACWS_FONT_FD macOS = MacWSFontOpen(contents, "MacOS", true, 0);
     MACWS_FONT_FD program = MacWSFontOpen(macOS, exe, false, 0);
-    if (program < 0 || fstat(program, &st) || !(st.st_mode & S_IXUSR)) return 0;
+    if (program < 0 || fstat(program, &st) || !(st.st_mode & S_IXUSR) ||
+        !MacWSFontMatchesEntry(macOS, program, exe, row[MacWSFontString("executable")])) return 0;
     NSData *plist = MacWSFontRead(contents, "Info.plist", 0, 4u << 20);
     NSArray *digests = row[MacWSFontString("sha256")];
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
@@ -219,7 +236,7 @@ static size_t MacWSRegisterPackageFontsAt(const char *homePath, const char *path
     NSDictionary *info = [objc_getClass("NSPropertyListSerialization")
         propertyListWithData:plist options:NSPropertyListImmutable format:NULL error:NULL];
     if (![info isKindOfClass:objc_getClass("NSDictionary")] ||
-        ![info[MacWSFontString("CFBundleExecutable")] isEqual:MacWSFontString(exe)]) return 0;
+        !MacWSFontMatchesEntry(macOS, program, exe, info[MacWSFontString("CFBundleExecutable")])) return 0;
     id identifier = info[MacWSFontString("CFBundleIdentifier")] ?: MacWSFontString("");
     if (![identifier isKindOfClass:objc_getClass("NSString")] ||
         ![identifier isEqual:row[MacWSFontString("identifier")]]) return 0;

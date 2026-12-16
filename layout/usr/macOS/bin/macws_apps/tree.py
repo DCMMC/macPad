@@ -18,10 +18,15 @@ MAX_FONT_BYTES = 32 << 20
 MAX_TOTAL_FONT_BYTES = 512 << 20
 
 
-def parts_of(name: str) -> list[str]:
+def parts_of(name: str, *, icon_file=False) -> list[str]:
     parts = name.split("/")
+    # Finder stores a custom icon in the resource fork of an empty file
+    # literally named "Icon\r". Preserve its name byte for byte. Only the
+    # final CR of an app's own marker can qualify, never a path component.
+    marker = (icon_file and len(parts) >= 2 and parts[-1] == "Icon\r"
+              and parts[-2].lower().endswith(".app") and not parts[-2].startswith("."))
     if (len(parts) > 64 or len(name.encode()) > 900 or "\\" in name
-            or any(ord(c) < 32 or ord(c) == 127 for c in name)
+            or any(ord(c) < 32 or ord(c) == 127 for c in (name[:-1] if marker else name))
             or any(p in ("", ".", "..") or len(p.encode()) > 255 for p in parts)):
         raise ValueError("安装包包含无效或越界路径")
     return parts
@@ -61,11 +66,11 @@ class Tree:
         self.links = []
         self.until_space_check = 0
 
-    def _claim(self, name: str, directory: bool = False, *, create=True, mode=0) -> Path:
+    def _claim(self, name: str, directory: bool = False, *, create=True, mode=0, size=None) -> Path:
         if mode & 0o7000:
             raise ValueError("不支持包含特殊权限的文件")
         path = self.dest
-        parts = parts_of(name)
+        parts = parts_of(name, icon_file=not directory and size == 0 and not mode & 0o111)
         for i, part in enumerate(parts):
             path /= part
             is_dir = directory or i < len(parts) - 1
@@ -92,7 +97,7 @@ class Tree:
             self.until_space_check = 16 << 20
         self.until_space_check -= size
         self.remaining -= size
-        path = self._claim(rel, mode=mode)
+        path = self._claim(rel, mode=mode, size=size)
         with path.open("xb") as out:
             copy_exact(stream, size, out)
         path.chmod(0o755 if mode & 0o111 else 0o644)

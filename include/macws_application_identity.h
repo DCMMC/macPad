@@ -31,6 +31,12 @@ typedef struct {
     struct stat original;
 } MacWSApplicationTarget;
 
+static inline BOOL MacWSApplicationFileUnchanged(const MacWSApplicationTarget *target) {
+    struct stat current;
+    return !fstatat(AT_FDCWD, target->binary.fileSystemRepresentation, &current, AT_SYMLINK_NOFOLLOW_ANY) &&
+        target->original.st_dev == current.st_dev && target->original.st_ino == current.st_ino;
+}
+
 static inline int MacWSReadApplicationTarget(NSURL *url, MacWSApplicationTarget *target) {
     if (!target || !url.isFileURL) return 64;
     NSURL *contents = [url URLByAppendingPathComponent:@"Contents" isDirectory:YES];
@@ -45,21 +51,23 @@ static inline int MacWSReadApplicationTarget(NSURL *url, MacWSApplicationTarget 
     BOOL valid = [info[@"CFBundlePackageType"] isEqual:@"APPL"] &&
         [identifier isKindOfClass:NSString.class] && identifier.length && identifier.length <= 255 &&
         [identifier rangeOfString:@"\0"].location == NSNotFound && relative &&
-        !fstatat(folder, relative.fileSystemRepresentation, &original, AT_SYMLINK_NOFOLLOW_ANY) &&
+        relative.UTF8String &&
+        !fstatat(folder, relative.UTF8String, &original, AT_SYMLINK_NOFOLLOW_ANY) &&
         S_ISREG(original.st_mode) && (original.st_mode & 0111);
     close(folder);
     if (!valid) return 65;
-    target->url = url;
-    target->binary = [contents URLByAppendingPathComponent:relative isDirectory:NO];
-    target->identifier = identifier;
-    target->original = original;
+    // Appending the plist name to a file URL can decompose it. Keep the
+    // physical spelling used by proc_pidpath and the verified AppKit reply.
+    // Permit only a canonical equivalent leaf on the very same file.
+    NSURL *declared = [contents URLByAppendingPathComponent:relative isDirectory:NO];
+    NSURL *binary = MacWSPhysicalAppURL(declared, NO);
+    if (![binary.URLByDeletingLastPathComponent isEqual:declared.URLByDeletingLastPathComponent] ||
+        ![binary.lastPathComponent.decomposedStringWithCanonicalMapping
+            isEqual:name.decomposedStringWithCanonicalMapping]) return 65;
+    MacWSApplicationTarget checked = {url, binary, identifier, original};
+    if (!MacWSApplicationFileUnchanged(&checked)) return 65;
+    *target = checked;
     return 0;
-}
-
-static inline BOOL MacWSApplicationFileUnchanged(const MacWSApplicationTarget *target) {
-    struct stat current;
-    return !fstatat(AT_FDCWD, target->binary.fileSystemRepresentation, &current, AT_SYMLINK_NOFOLLOW_ANY) &&
-        target->original.st_dev == current.st_dev && target->original.st_ino == current.st_ino;
 }
 
 // Only this public subset of NSRunningApplication is needed. The iOS SDK
@@ -118,7 +126,7 @@ static inline int MacWSWithLocalApplication(NSString *path, int (^operation)(NSU
         if (![@[@MACWS_SAFARI_APP_PATH, @"/System/Cryptexes/App/System/Applications/Safari.app",
                 @"/System/Applications/Safari.app", @"/Applications/Safari.app"] containsObject:path])
             return 64;
-    } else if (![url.path isEqual:path] ||
+    } else if (!MacWSMatchesAppDirectory(path, url.path) ||
                ![MacWSAppLibraryDirectories() containsObject:
                    [path.stringByDeletingLastPathComponent substringFromIndex:1]]) {
         return 64;

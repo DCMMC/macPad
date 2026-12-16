@@ -17,6 +17,7 @@
 #import "MacWSUserCatalog.h"
 #import "MacWSUserSession.h"
 #import "MacWSAddressSpace.h"
+#import "MacWSContentChecks.h"
 #import "MacWSNetworkCheck.h"
 #import "MacWSWebContent.h"
 #import "MacWSImageCheck.h"
@@ -1286,6 +1287,10 @@ int main(int argc, const char *argv[]) {
             return MacWSInspectRunningApplication(argv[2], argv[3]);
         if (argc == 2 && !strcmp(argv[1], "verify-network"))
             return MacWSVerifyNetwork();
+        if (argc == 2 && !strcmp(argv[1], "verify-script-engine"))
+            return MacWSVerifyScriptEngine();
+        if (argc == 2 && !strcmp(argv[1], "verify-html-import"))
+            return MacWSVerifyHTMLImport();
         if (argc == 2 && (!strcmp(argv[1], "verify-web-content") ||
                           !strcmp(argv[1], "verify-web-network")))
             return MacWSVerifyWebContent(!strcmp(argv[1], "verify-web-network"));
@@ -1376,6 +1381,7 @@ int main(int argc, const char *argv[]) {
                 "repair-launchservices-catalog | "
                 "register-settings-extensions | "
                 "verify-file-icon | verify-image-filter 2|8|16 | "
+                "verify-script-engine | verify-html-import | "
                 "verify-network | verify-web-content | verify-web-network | "
                 "inspect-address-space | verify-user-session | verify-user-application PATH | register-user-application PATH | "
                 "verify-launchservices-catalog | "

@@ -5,6 +5,7 @@ or unused helpers can coexist. No child is assumed to be used at runtime.
 """
 from __future__ import annotations
 
+from collections import deque
 from contextlib import contextmanager
 from itertools import islice
 import os
@@ -14,7 +15,11 @@ import struct
 
 _MAX_ENTRIES = 256
 _MAX_COMPONENTS = 32
+_MAX_TOOL_DEPTH = 4
 _KINDS = {".xpc": "xpc", ".appex": "extension", ".app": "helper"}
+_NON_TOOL_DIRS = {"contents", "resources", "frameworks", "plugins", "xpcservices",
+                  "extensions", "_codesignature"}
+_NON_TOOL_SUFFIXES = (".bundle", ".framework", ".plugin", ".lproj", ".xcassets")
 
 
 @contextmanager
@@ -75,13 +80,17 @@ def inspect_components(contents, main, check, *, stable=False, plugins=False):
     report = dict(count=0, kinds=kinds, attention=0, samples=[], truncated=False)
     remaining = _MAX_ENTRIES
     optional_plugins = []
+    tool_dirs = deque()
 
-    def entries(base, folder, visit, prefix=("Contents",)):
+    def entries(base, folder, visit, prefix=("Contents",), *, expected=None):
         # scandir is lazy. Bound even directories full of irrelevant files.
         nonlocal remaining
         try:
             parts = tuple(folder.split("/"))
             with directory(base, *parts) as fd, os.scandir(fd) as items:
+                if expected is not None and not os.path.samestat(expected, os.fstat(fd)):
+                    report["truncated"] = True
+                    return
                 if stable:
                     # The import budget can affect a staged ZIP's helper modes.
                     # Never choose a random subset of an oversized directory.
@@ -103,7 +112,10 @@ def inspect_components(contents, main, check, *, stable=False, plugins=False):
         except InterruptedError:
             raise
         except FileNotFoundError:
-            pass  # Most apps omit several of these optional directories.
+            # Missing optional roots are normal. A queued directory was
+            # already observed and must still be the same physical folder.
+            if expected is not None:
+                report["truncated"] = True
         except (OSError, NotImplementedError):
             report["truncated"] = True
 
@@ -157,7 +169,34 @@ def inspect_components(contents, main, check, *, stable=False, plugins=False):
                     continue  # Usually points to Versions/Current/<folder>.
             entries(base, folder, tool_or_bundle if folder == "Helpers" else candidate, prefix)
 
-    def tool_or_bundle(parent, item, prefix):
+    def tool_or_bundle(parent, item, prefix, depth=0):
+        # Only the image visitor requests plug-ins and loose executables.
+        # Do not extend the service manifest search into arbitrary folders.
+        if not plugins:
+            return candidate(parent, item, prefix, tools=True)
+        if os.path.splitext(item.name)[1].lower() in _KINDS:
+            if not depth:
+                candidate(parent, item, prefix)
+            return
+        if item.is_dir(follow_symlinks=False):
+            name = item.name.lower()
+            if name in _NON_TOOL_DIRS or name.endswith(_NON_TOOL_SUFFIXES):
+                return
+            if depth >= _MAX_TOOL_DEPTH:
+                report["truncated"] = True
+                return
+            tool_dirs.append((prefix + (item.name,), item.stat(follow_symlinks=False), depth + 1))
+            return
+        if depth:
+            # No bundle inference in a tool subdirectory. Ignore aliases,
+            # special files and files shared with an unknown location.
+            if not item.is_file(follow_symlinks=False):
+                return
+            info = item.stat(follow_symlinks=False)
+            if info.st_nlink != 1:
+                if not os.path.samestat(main, info):
+                    report["truncated"] = True
+                return
         candidate(parent, item, prefix, tools=True)
 
     def version(parent, item, prefix):
@@ -190,6 +229,13 @@ def inspect_components(contents, main, check, *, stable=False, plugins=False):
                     record("plugin", name, check(parent, name, loader, loose=False, plugin=True))
             if len(optional_plugins) > attempts:
                 raise _LimitReached
+        # A breadth-first tail keeps existing helpers and plug-ins first in
+        # all budgets. Reopen from Contents without retaining any DirEntry.
+        while tool_dirs:
+            path, expected, depth = tool_dirs.popleft()
+            entries(contents, "/".join(path[1:]),
+                    lambda fd, item, prefix: tool_or_bundle(fd, item, prefix, depth),
+                    expected=expected)
     except InterruptedError:
         raise
     except OSError:

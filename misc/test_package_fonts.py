@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -151,6 +152,50 @@ int main(int argc, char **argv) { @autoreleasepool {
         self.row["name"] = renamed.name
         self.save()
         self.run_probe(guest, "1 1")
+
+    def test_receipt_and_manifest_match_canonical_names_only(self):
+        app = self.app.rename(self.app.with_name("Café.app"))
+        (app / "Contents/MacOS/Example").rename(app / "Contents/MacOS/Résumé")
+        manifest = app / "Contents/Info.plist"
+        info = plistlib.loads(manifest.read_bytes())
+        guest = "/Users/mobile/Applications/Café.app/Contents/MacOS/Résumé"
+        for form in ("NFD", "NFC"):
+            self.row["name"] = unicodedata.normalize(form, "Café.app")
+            self.row["executable"] = unicodedata.normalize(form, "Résumé")
+            info["CFBundleExecutable"] = unicodedata.normalize(
+                "NFC" if form == "NFD" else "NFD", "Résumé")
+            manifest.write_bytes(plistlib.dumps(info))
+            self.row["sha256"][0] = self.digest(manifest)
+            self.save()
+            for request in ("NFC", "NFD"):
+                with self.subTest(receipt=form, request=request):
+                    self.run_probe(unicodedata.normalize(request, guest), "1 1")
+        self.run_probe(guest.replace("Café", "café"))
+        self.run_probe(guest.replace("Résumé", "résumé"))
+        for key, invalid in (("name", "café.app"), ("executable", "résumé"),
+                             ("executable", "Résumé\0"), ("name", 42)):
+            original = self.row[key]
+            self.row[key] = invalid
+            self.save()
+            with self.subTest(key=key, value=invalid):
+                self.run_probe(guest)
+            self.row[key] = original
+        info["CFBundleExecutable"] = "résumé"
+        manifest.write_bytes(plistlib.dumps(info))
+        self.row["sha256"][0] = self.digest(manifest)
+        self.save()
+        self.run_probe(guest)
+        # Even mutually consistent metadata must match physical case.
+        self.row["executable"] = "résumé"
+        self.save()
+        self.run_probe(guest.replace("Résumé", "résumé"))
+        self.row["name"] = "café.app"
+        self.row["executable"] = "Résumé"
+        info["CFBundleExecutable"] = "Résumé"
+        manifest.write_bytes(plistlib.dumps(info))
+        self.row["sha256"][0] = self.digest(manifest)
+        self.save()
+        self.run_probe(guest.replace("Café", "café"))
 
     def test_rejects_collections_even_when_extension_is_ttf(self):
         self.font.write_bytes(b"ttcf" + self.font.read_bytes()[4:])

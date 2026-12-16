@@ -353,8 +353,8 @@ BOOL MacWSDeliverDocuments(xpc_object_t request, const MacWSDocumentServices *se
             if (message) *message = @"等待应用确认文稿超时，请先检查文稿是否已打开";
             break;
     }
-    HostLog(@"open-documents app=%s pid=%d nonce=%016llx count=%lu "
-            "result=%@", applicationPath ?: "(nil)", targetPID,
+    HostLog(@"open-documents app=%@ pid=%d nonce=%016llx count=%lu "
+            "result=%@", applicationPath ? @(applicationPath) : @"(nil)", targetPID,
             (unsigned long long)nonce, (unsigned long)paths.count, outcome);
     if (reply != DocumentReplyAccepted) return NO;
     if (targetPIDOut) *targetPIDOut = targetPID;

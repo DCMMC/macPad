@@ -234,8 +234,16 @@ def _read(slot, token):
 def _match(parent, name, token, slot, *, check_bytes=True):
     row = _read(slot, token)
     with directory(parent, name) as app:
-        if row["name"] != name or _identity(app) != token:
+        if _identity(app) != token:
             raise ValueError(STALE)
+        if row["name"] != name:
+            # APFS can resolve two canonical spellings to one directory.
+            # Require both names to resolve independently, without aliases.
+            if unicodedata.normalize("NFD", row["name"]) != unicodedata.normalize("NFD", name):
+                raise ValueError(STALE)
+            with directory(parent, row["name"]) as recorded:
+                if not os.path.samestat(os.fstat(app), os.fstat(recorded)):
+                    raise ValueError(STALE)
         if check_bytes and _fingerprint(app, row) != row.get("sha256"):
             raise ValueError(STALE)
         if check_bytes:
@@ -268,7 +276,8 @@ def _ensure_closed(root, name):
         paths.add(str(root)[len("/private"):])
     elif str(root).startswith("/var/"):
         paths.add("/private" + str(root))
-    aliases = tuple(os.fsencode(x + LIBRARY + name + "/") for x in paths)
+    libraries = tuple(os.fsencode(x + LIBRARY) for x in paths)
+    expected = unicodedata.normalize("NFD", name)
     if sys.platform == "darwin":
         libc = ctypes.CDLL(None, use_errno=True)
         pids = (ctypes.c_int * 8192)()
@@ -283,8 +292,15 @@ def _ensure_closed(root, name):
                 if ctypes.get_errno() in (errno.ESRCH, errno.ENOENT):
                     continue
                 raise ValueError("无法确认应用已退出")
-            if buf.value.startswith(aliases):
-                raise ValueError("请先退出应用及其辅助程序，再试一次")
+            path = buf.value
+            if not path.startswith(libraries):
+                continue
+            for prefix in libraries:
+                if path.startswith(prefix):
+                    bundle, slash, _ = path[len(prefix):].partition(b"/")
+                    if slash and unicodedata.normalize("NFD", os.fsdecode(bundle)) == expected:
+                        raise ValueError("请先退出应用及其辅助程序，再试一次")
+                    break
     else:
         raise ValueError("此平台无法确认应用已退出")
 
@@ -332,13 +348,14 @@ def _replace_copy(root, apps, name, old, current, src, slot, incoming, *, before
         raise ValueError(STALE)
     if before_move:
         before_move()
-    _move_copy(apps, name, old, previous)
+    # Preserve each version's recorded spelling, including on rollback.
+    _move_copy(apps, current["name"], old, previous)
     try:
-        _move_copy(src, name, apps, token)
+        _move_copy(src, incoming["name"], apps, token)
     except Exception:
         # If a third-party install obstructs rollback, leave the previous
         # version discoverable in Backups. Never overwrite the new occupant.
-        _move_copy(old, name, apps, previous)
+        _move_copy(old, current["name"], apps, previous)
         raise
 
 
@@ -350,8 +367,8 @@ def move(root, path, token, *, restore):
     with library(root) as (home, apps), _store(home) as store, directory(store, token) as slot:
         src, dst = (slot, apps) if restore else (apps, slot)
         _ensure_closed(root, name)
-        _match(src, name, token, slot)
-        _move_copy(src, name, dst, token)
+        row = _match(src, name, token, slot)
+        _move_copy(src, row["name"], dst, token)
     return dict(path=path, receipt=token, restored=restore, removed=not restore)
 
 

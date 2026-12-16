@@ -9,7 +9,7 @@
 static BOOL MacWSHasAppRecord(NSString *identifier, NSString *path) {
     for (NSURL *url in [NSWorkspace.sharedWorkspace
             URLsForApplicationsWithBundleIdentifier:identifier])
-        if (url.isFileURL && [path isEqual:url.path]) return YES;
+        if (url.isFileURL && MacWSMatchesAppDirectory(path, url.path)) return YES;
     return NO;
 }
 

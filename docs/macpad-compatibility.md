@@ -6,6 +6,8 @@
 
 ## 按能力验收
 
+[原厂 DMG、应用身份和网页服务实测](evidence/macpad-import-content-20261216.md)覆盖了嵌套辅助程序、带重音字符的应用名、备份和恢复、应用间文稿读写。M1 可独立执行 JavaScript 和获取 HTTPS 正文，AppKit 导入 HTML 与 WebKit 加载网页仍分别失败。定位时要核对每个进程实际请求的服务。
+
 [同一应用的两个副本与跨应用读写](evidence/macpad-reopen-runtime-20261216.md)验证了按完整路径重开应用。两个 TextEdit 副本同时运行时，前台和菜单都能切换到指定副本，预置 Sublime 4200 也能读取另一编辑器保存的文稿。原厂 CotEditor 导入后仍遭系统拒绝。Safari 与独立的 macOS WebKit 客户端均未显示网页，HTTPS 对照通过。自检时请分别记录本地网页、HTTPS 连接、在线网页三项结果。
 
 [12 月 16 日的跨应用实测](evidence/macpad-native-document-routing-20261216.md)覆盖了用户应用目录、原生文稿控制器、传统应用委托、默认打开方式和多窗口排序。TextEdit 能读到预置 Sublime 4200 保存的文本，macOS“预览”能打开并缩放 PDF。Safari 虽然显示过网址，网页正文仍为空白。独立 macOS WebKit 客户端也未能渲染本地页或 HTTPS 页。
@@ -103,12 +105,14 @@ python3 -I -B misc/macws_app_matrix.py \
 sudo /var/jb/usr/bin/sh misc/macws_session_check.sh
 ```
 
-命令行脚本在本地自检的基础上增加了虚拟地址预留检查。需要联网时，在命令末尾加 `--network`，再分别用 Foundation 和 macOS WebKit 打开固定的 `https://example.com/`。这些检查不会在应用启动或每帧显示时运行。
+命令行脚本在本地自检的基础上增加了虚拟地址预留、脚本执行和富文本导入检查。需要联网时，在命令末尾加 `--network`，再分别用 Foundation 和 macOS WebKit 打开固定的 `https://example.com/`。这些检查不会在应用启动或每帧显示时运行。
 
 | 检查 | 如何读结果 |
 | --- | --- |
 | `verify-user-session` | 普通及可重入查询应返回相同的用户名、UID、GID 和主目录。文件协调读取须回调一次且字节相符，六个标准目录须归当前用户所有且可写。 |
 | `inspect-address-space` | 逐档查看 `mapped` 和 `released`。退出 0 表示采样完成。未触碰预留页，不能据此估算可用物理内存。 |
+| `verify-script-engine` | 在独立 JavaScriptCore 上下文里计算并再次修改类型化数组，核对两次结果。 |
+| `verify-html-import` | 通过 AppKit 解析固定的离线 HTML，核对实体和中文正文。遇到 Cocoa 4099 时，记录错误中可识别的 Apple 服务名。 |
 | `verify-image-filter 16` | 在独立进程检查 128×128 图像的不透明像素数和颜色误差。也可用半径 2 或 8 单独复测。 |
 | `verify-web-content` | 在本地页面触发按钮，检查文字变化和快照。 |
 | `verify-network` | HTTP 200 且匹配标题和正文才通过。不能由此推断网页已经渲染。 |

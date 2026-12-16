@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,6 +129,37 @@ int main(int argc, const char **argv) { @autoreleasepool {
         binary.symlink_to(self.launcher)
         self.resolve(app)
         self.resolve(app + "/" + relative)
+
+    def test_user_library_retains_physical_spelling_across_unicode_forms(self):
+        # The ZIP writer preserves member names. A plist, a catalog reader
+        # and the filesystem representation may use different Unicode forms.
+        library = "/Users/mobile/Applications/"
+        folder = self.root / library[1:]
+        result = self.root / "handler.plist"
+        for label, stem, main, form in (("one", "Café", "Plain", "NFC"),
+                                        ("two", "Café", "Résumé", "NFD"),
+                                        ("three", "편집기", "편집", "NFC")):
+            app = unicodedata.normalize(form, f"{label} {stem}.app")
+            contents = folder / app / "Contents"
+            bin_dir = contents / "MacOS"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / unicodedata.normalize(form, main)).touch(mode=0o755)
+            (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": main}))
+            actual = library + next(n for n in os.listdir(folder) if n.startswith(label))
+            executable = actual + "/Contents/MacOS/" + os.listdir(bin_dir)[0]
+            for requested in ("NFC", "NFD"):
+                with self.subTest(app=app, requested=requested):
+                    path = unicodedata.normalize(requested, library + app)
+                    self.resolve(path, executable)
+                    self.resolve(unicodedata.normalize(requested, executable), executable)
+                    result.write_bytes(plistlib.dumps({"application_path": path, "document_path": "/demo"}))
+                    default = subprocess.check_output([self.probe, self.root, result, "/demo"],
+                                                      text=True, timeout=5)
+                    self.assertEqual(default.rstrip(), actual)
+                    self.resolve(path.replace(label, label.upper()))
+            alias = folder / (label + " Alias.app")
+            alias.symlink_to(contents.parent)
+            self.resolve(library + alias.name)
 
     def test_only_installed_declared_app_can_launch_outside_maintenance(self):
         self.plist.write_bytes(plistlib.dumps({"CFBundleExecutable": self.launcher.name}))

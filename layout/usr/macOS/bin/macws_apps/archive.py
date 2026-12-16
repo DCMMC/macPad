@@ -125,7 +125,8 @@ def _zip_member_name(item):
         # structure or a name already marked as UTF-8. Validate both paths.
         old = original.removeprefix("./").removesuffix("/")
         new = name.removeprefix("./").removesuffix("/")
-        left, right = parts_of(old), parts_of(new)
+        # The extraction plan checks the member type and mode separately.
+        left, right = (parts_of(p, icon_file=item.file_size == 0) for p in (old, new))
         if (item.flag_bits & 0x800 or original.endswith("/") != name.endswith("/")
                 or original.startswith("./") != name.startswith("./")
                 or len(left) != len(right) or _wanted(old) != _wanted(new)
@@ -172,7 +173,8 @@ def _zip_selection(archive, dest, members, selected):
         if kind == "d" and item.file_size:
             raise ValueError("目录大小异常")
         # Tree.directory always creates 0755. Only files consume Unix modes.
-        plan._claim(name, kind == "d", create=False, mode=mode if kind == "-" else 0)
+        plan._claim(name, kind == "d", create=False, mode=mode if kind == "-" else 0,
+                    size=item.file_size)
         if selected is None or not (name == selected or name.startswith(selected + "/")):
             with archive.open(item):
                 pass
@@ -194,12 +196,19 @@ def _unpack_zip(archive, tree, reader, selected):
             if _zip_image(name):
                 images.append((item, name))
             continue
-        parts_of(name)
         mode = item.external_attr >> 16 if item.create_system == 3 else 0
         kind = stat.filemode(mode)[0] if stat.S_IFMT(mode) else "-"
         if item.is_dir() and kind not in ("d", "-"):
             raise ValueError("ZIP 目录与文件类型不匹配")
-        members.append((item, name, "d" if item.is_dir() else kind, mode))
+        kind = "d" if item.is_dir() else kind
+        # Require unambiguous attributes for the one control-character
+        # exception, including archives declaring a non-Unix creator.
+        raw_mode = item.external_attr >> 16
+        parts_of(name, icon_file=(kind == "-" and item.file_size == 0
+                                  and not item.external_attr & 0x10
+                                  and stat.S_IFMT(raw_mode) in (0, stat.S_IFREG)
+                                  and not raw_mode & 0o7111))
+        members.append((item, name, kind, mode))
     root = None if selected is _ALL else _zip_selection(archive, tree.dest, members, selected)
     for item, name, kind, mode in members:
         if root and name != root and not name.startswith(root + "/"):
@@ -288,7 +297,7 @@ def _listing(data):
         if size < 0 or total > MAX_BYTES or len(entries) >= MAX_ENTRIES:
             raise ValueError("磁盘映像解压后过大或文件过多")
         if _wanted(name):
-            parts_of(name)
+            parts_of(name, icon_file=mode.startswith("-") and size == 0 and "x" not in mode)
             if any(c in mode for c in "sStT"):
                 raise ValueError("不支持包含特殊权限的文件")
         entries.append((name, mode, size, fields.get("Symbolic Link")))

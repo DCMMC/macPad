@@ -444,7 +444,13 @@ def _cpio(stream, location, tree, budget) -> int:
             if not stat.S_ISDIR(mode) or size:
                 raise ValueError(_INVALID)
             continue
-        parts = location + parts_of(relative)
+        if relative.endswith("Icon\r"):
+            # The app directory can be part of the component install location.
+            parts = parts_of("/".join([*location, relative]),
+                             icon_file=stat.S_ISREG(mode) and links == 1 and size == 0
+                             and not mode & 0o111)
+        else:
+            parts = location + parts_of(relative)
         path = "/".join(parts)
         if stat.S_ISREG(mode) and parts[-1].startswith("._"):
             # pkgbuild emits AppleDouble sidecars, including ./._Applications,

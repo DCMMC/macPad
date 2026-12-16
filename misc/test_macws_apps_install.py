@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -715,6 +716,59 @@ class SignedAppInstall(Guest):
                 self.assertTrue(self.target.exists())
             finally:
                 child.terminate()
+
+    def test_canonical_alias_preserves_receipt_and_helper_guard(self):
+        source = self.source.rename(self.source.with_name("Café.app"))
+        result = install.install(source, self.root)
+        name = result["name"]
+        alt = unicodedata.normalize("NFD", name)
+        if alt == name:
+            alt = unicodedata.normalize("NFC", name)
+        if not (self.apps / alt).exists():
+            self.assertIsNone(maintenance.receipt_for(self.root, maintenance.LIBRARY + alt))
+            return
+        path = maintenance.LIBRARY + alt
+        token = result["receipt"]
+        self.assertIsNone(maintenance.receipt_for(self.root, maintenance.LIBRARY + alt.upper()))
+        self.assertEqual(maintenance.receipt_for(self.root, path), token)
+        # The helper path and receipt spelling may independently be NFC or NFD.
+        helper = self.apps / name / "Contents/MacOS/Worker"
+        subprocess.run(["clang", "-x", "c", "-", "-o", helper], check=True,
+                       input=b"#include <unistd.h>\nint main(void) {return sleep(10);}")
+        with subprocess.Popen([helper]) as child:
+            try:
+                for form in ("NFC", "NFD"):
+                    with self.assertRaisesRegex(ValueError, "退出应用"):
+                        maintenance._ensure_closed(self.root.resolve(), unicodedata.normalize(form, name))
+                with self.assertRaisesRegex(ValueError, "退出应用"):
+                    maintenance.move(self.root, path, token, restore=False)
+            finally:
+                child.terminate()
+        helper.unlink()
+        self.assertTrue(maintenance.move(self.root, path, token, restore=False)["removed"])
+        self.assertTrue(maintenance.restore_offer(self.root, path, token)["vacant"])
+        self.assertTrue(maintenance.move(self.root, path, token, restore=True)["restored"])
+        self.assertEqual(maintenance.receipt_for(self.root, result["path"]), token)
+        self.assertEqual(os.listdir(self.apps), [name])
+        source = source.rename(source.with_name(alt))
+        repeated = install.install(source, self.root, offer_update=True)
+        self.assertTrue(repeated["alreadyInstalled"])
+        self.assertEqual(repeated["receipt"], token)
+        manifest = source / "Contents/Info.plist"
+        info = plistlib.loads(manifest.read_bytes())
+        info["CFBundleShortVersionString"] = "2.0"
+        manifest.write_bytes(plistlib.dumps(info))
+        subprocess.run(["codesign", "-f", "-s", "-", "--timestamp=none", source],
+                       check=True, capture_output=True)
+        offer = install.install(source, self.root, offer_update=True)
+        second = install.install(source, self.root, update=offer["update"])
+        self.assertEqual(os.listdir(self.apps), [second["name"]])
+        self.assertEqual(maintenance.removed(self.root)[0]["path"], result["path"])
+        old = maintenance.restore_offer(self.root, path, token)
+        restored = maintenance.restore_offer(self.root, path, token, replace=old["replace"])
+        self.assertEqual(restored["backup"], second["receipt"])
+        self.assertEqual(os.listdir(self.apps), [name])
+        self.assertEqual(maintenance.receipt_for(self.root, path), token)
 
     def test_external_replacement_during_process_scan_keeps_both_copies(self):
         first, proposal = self.prepare_update()
