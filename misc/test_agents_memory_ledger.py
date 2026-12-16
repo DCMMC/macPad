@@ -44,6 +44,8 @@ class AgentsMemoryLedgerContract(unittest.TestCase):
             "open-documents", "launched PID 37258", "saved text in window 321",
             "macpad-editor-web-20261215.md",
             "unmodified vendor 4200 download was denied", "previously prepared 4200 copy",
+            "378 file-backed sections", "nine executable files and both architectures",
+            "macpad-import-ownership-20261216.md#same-build-binary-comparison",
         ):
             with self.subTest(witness=witness):
                 self.assertIn(witness, summary)

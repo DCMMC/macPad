@@ -50,6 +50,8 @@ static NSString *MacWSLocalizedPhase(NSString *phase, BOOL english) {
     NSDictionary<NSString *, UIButton *> *_applicationButtons;
     UILabel *_state, *_serviceLabel, *_phaseLabel, *_statusLabel, *_interopLabel;
     UILabel *_noticeLabel, *_startupLogSectionLabel, *_applicationsSectionLabel;
+    NSString *_lastStatusError;
+    BOOL _showingStatusError;
     UILabel *_languageSectionLabel, *_touchSectionLabel, *_displaySectionLabel, *_zoomSectionLabel;
     UIView *_dot;
     UISegmentedControl *_tabs, *_languageControl;
@@ -456,9 +458,31 @@ static NSString *MacWSLocalizedPhase(NSString *phase, BOOL english) {
 }
 
 - (void)setNotice:(NSString *)notice success:(BOOL)success {
+    _showingStatusError = NO;
     _noticeLabel.hidden = notice.length == 0;
     _noticeLabel.text = notice;
     _noticeLabel.textColor = success ? UIColor.systemGreenColor : UIColor.systemOrangeColor;
+}
+
+- (void)updateStatusNotice:(NSDictionary *)reply {
+    // Other Scenes and document opens can resolve a launch failure. A
+    // partial reply or a disconnected service cannot confirm recovery.
+    NSString *error = reply[@"last_error"];
+    if ([reply[@"connection_error"] boolValue] || ![error isKindOfClass:NSString.class]) return;
+    if (!error.length) {
+        _lastStatusError = nil;
+        if (_showingStatusError) [self setNotice:@"" success:YES];
+        return;
+    }
+
+    // Repeated status polls must not overwrite a newer local message.
+    // An actual failed operation may report the same error again.
+    BOOL failedOperation = [reply[@"ok"] isEqual:@NO];
+    BOOL safetyTrip = [reply[@"safety_trip"] isEqual:error] && ![reply[@"windowserver_running"] boolValue];
+    if ([_lastStatusError isEqualToString:error] && !failedOperation && !safetyTrip) return;
+    _lastStatusError = [error copy];
+    [self setNotice:error success:NO];
+    _showingStatusError = YES;
 }
 
 - (void)showStartupRequest {
@@ -482,6 +506,7 @@ static NSString *MacWSLocalizedPhase(NSString *phase, BOOL english) {
 }
 
 - (void)applyState:(MacWSControlState)state reply:(NSDictionary *)reply {
+    [self updateStatusNotice:reply];
     BOOL changed = state.connected != _workspace.connected || state.busy != _workspace.busy ||
                    state.running != _workspace.running || state.rootReady != _workspace.rootReady;
     _workspace = state;

@@ -103,6 +103,60 @@ show that the daemon processed a specific file, changed it or caused a
 successful launch. These trials did not re-sign the vendor app or change
 the system's admission policy.
 
+## Same-build binary comparison
+
+On December 16, a fresh archive from the vendor matched the ZIP digest
+above. The workspace and user-library copies of the prepared main executable
+both had the earlier `3e4c6422…` digest. A read-only comparison covered
+**all nine** differing files, including the command-line tool in
+`Contents/SharedSupport/bin`. Each file contained x86_64 and arm64.
+
+RE-confirmed via arm64 `sublime_text+0x13e8` and the per-slice records
+in final_compare.log. For each architecture, use `lipo -detailed_info`
+for the slice range, `otool -arch <arch> -l` for the UUID and section
+ranges, and `otool -arch <arch> -L` for the ordered dependencies.
+Compare file-backed sections using their segment and section names,
+offsets relative to the slice, lengths and SHA-256 digests. Exclude empty
+and zero-fill ranges. Count each pair once.
+
+| Architecture | Files | Matching sections | Bytes compared in sections |
+| --- | ---: | ---: | ---: |
+| arm64 | 9 | 189 | 28,192,751 |
+| x86_64 | 9 | 189 | 29,162,712 |
+
+The UUID and library list matched for every pair. An independent byte
+comparison within each slice also covered the header, load commands,
+padding and link-edit data outside the named sections. Only the embedded
+signature and its size metadata differed. The comparison excludes the
+outer universal container and filesystem metadata. No application file
+was edited. This strengthens the historical evidence for a difference in
+signing. It does not identify who prepared the installed copy, establish
+what system state it depended on, or demonstrate sufficiency of a script.
+
+Runtime-confirmed via new.json, native.log, direct.log and MacWSHostd.log.
+The new user-library installation again matched all 152 regular files,
+including the 69 sidecars read directly from the ZIP. The input was the
+original ZIP throughout. With the application closed, request the
+[stock NSWorkspace check](macpad-air-runtime-20261216.md#native-application-activation-and-web-clients)
+for that precise path as UID 501. The same error chain previously occurred
+for the working prepared editor and TextEdit. After confirming no live
+editor, the separate Control Center launch request reached the exact
+vendor image. Only the latter trial has the path-specific kernel message.
+The kernel log prefix and terminal colors are omitted here.
+
+```text
+application-check caller=38054 uid=501 phase=failed
+application-error depth=0 domain=NSCocoaErrorDomain code=256
+application-error depth=1 domain=RBSRequestErrorDomain code=5
+application-error depth=2 domain=RBSAssertionErrorDomain code=2
+1797421112.844 launch-app id=custom-path pid=38432 executable=/Users/mobile/Applications/Sublime Text.app/Contents/MacOS/sublime_text
+AMFI: '/Users/mobile/Applications/Sublime Text.app/Contents/MacOS/sublime_text': unsuitable CT policy 0x20 for this platform/device, rejecting signature.
+1797421112.899 launch-app early-exit pid=38432 status=9 namespace=9 code=1 flags=0x40 stage=window
+```
+
+After the trial the temporary app and its receipt were removed following
+identity, process and tree checks. The prepared editor remained in place.
+
 ## Imported documents shared between editors
 
 In a fresh private batch in MacWS Imports, create Café.txt and 한글.txt
@@ -226,6 +280,26 @@ one lookup error 3 and one invalid connection. The response does not
 establish why the worker was unavailable. Do not treat an HTML import
 error or this lookup result as a WebKit policy log.
 
+The later standalone check used the same workspace CLI digest. Under
+UID 501 the window-attached WebKit checks exited 42 in separate processes.
+Runtime-confirmed via check.log, webtest.log and the filtered kernel log.
+The network response belongs to a Foundation client. No WebKit DOM or
+snapshot was observed. These processes were independent of the three
+Safari windows below.
+
+```text
+network-check pid=37544 phase=content-matched status=200 bytes=577 timeout=0 code=0
+web-app pid=38320 uid=501 identity=standalone launched=1 attached=1
+web-progress pid=38320 source=local last=request status=0
+web-check pid=38320 source=local phase=process-terminated timeout=0 code=0
+web-app pid=38330 uid=501 identity=standalone launched=1 attached=1
+web-progress pid=38330 source=https last=request status=0
+web-check pid=38330 source=https phase=process-terminated timeout=0 code=0
+System Policy: macwsworkspacectl(38320) deny(1) mach-lookup com.apple.WebKit.WebContent (xpc)
+System Policy: macwsworkspacectl(38330) deny(1) mach-lookup com.apple.WebKit.WebContent (xpc)
+System Policy: macwsworkspacectl(38330) deny(1) mach-lookup com.apple.WebKit.Networking (xpc)
+```
+
 ## Native Safari
 
 Runtime-confirmed via MacWSHostd.log, safari10.log, sflocal11.log,
@@ -255,9 +329,13 @@ System Policy: Safari(34858) deny(1) mach-lookup com.apple.WebKit.Networking (xp
 
 ## Regression and cleanup
 
-The Guide suite ran 1,105 tests and macPad ran 1,101, each with two
-skips and no failures. Both C protocol suites and runtime-switch audits
-passed. Final review kept the existing helper queue ahead of the extra
+The intermediate Guide suite ran 1,105 tests and macPad ran 1,101, each
+with two skips and no failures. A later AGENTS.md edit displaced the
+initial signing summary. On both committed trees the memory contract
+then failed its 14 subtests for that summary. The follow-up restored the
+ordering and added coverage for the two-architecture comparison. Both
+C protocol suites and runtime-switch audits passed. Final review kept
+the existing helper queue ahead of the extra
 tool directory, continued skipping Finder's companion to the empty
 Icon marker and added account advice to the document response. The
 167 focused tests then passed in each repository. Installed archive.py
@@ -271,8 +349,8 @@ showed “Final document 812” in TextEdit window 1024 under UID 501.
 ```
 
 The deployment updated the catalog utility, hostd and installer tools.
-The Host header refactor was compiled and tested locally. The installed
-Host retained the same import path grammar. No iPad or workspace restart
+The initial Host header refactor was compiled and tested locally. The
+later Host deployment is recorded below. No iPad or workspace restart
 was required. The prepared editor remained intact. Temporary apps were
 removed after checking their receipts and tree digests. Test documents
 were checked and removed. No desktop screenshots are published.
@@ -280,3 +358,68 @@ were checked and removed. No desktop screenshots are published.
 Thermal state was nominal at the sampled points (27.39–27.69 °C reported
 battery temperature during the comparisons). These short operations
 do not measure sustained performance or energy use.
+
+## Retiring a resolved launch error in Control Center
+
+Runtime-confirmed via MacWSHost.log, MacWSHostd.log and private captures
+editor1, editor3, editor4, editor5 and editor6. After the original editor
+failed, a fresh document open in the prepared user-library copy succeeded.
+The panel still displayed the earlier orange launch failure 11 seconds
+after its log reported an empty error. The status handler forwarded only
+nonempty errors. The label had no record of which message came from the
+service.
+
+```text
+1797421490.654 open-documents app=/Users/mobile/Applications/Sublime Text (4200).app pid=39107 nonce=55d988177c535dda count=1 result=appkit-accepted
+1797421493.156 control-status connected=YES busy=NO rootfs=YES ws=YES input=YES system-input=YES/46026 frame=NO phase=就绪 error=
+1797421504.557 ui-snapshot written=YES bytes=2039744 scale=1.0 path=/var/mobile/Library/Logs/MacWSHost-ui.png
+keys=17 records=34 pid=39107 window=1044
+1797421677.462 launch-app reaped id=custom-path pid=39107 result=exit-0
+1797421691.454 open-documents app=/Users/mobile/Applications/Sublime Text (4200).app pid=39636 nonce=4bf5213c398c8c73 count=1 result=appkit-accepted
+1797421827.996 launch-app reaped id=custom-path pid=39636 result=exit-0
+```
+
+Window 1044 showed “Review 8162”. Select all, type “macpad saved 8162”
+and save. The first check, 1.3 seconds after the save request, still read
+the old text. The later capture and on-disk bytes agreed on the edit.
+The 17 bytes hashed to
+`2a986c9d87ec804140e879fbf454a60bab75165887003b634ef97545dd7f9946`.
+A new PID showed the edit in window 1050. Both sessions had the two
+plugin hosts. This was an interaction test of the previously prepared
+copy. The delay between key delivery and saved output remains unprofiled.
+
+Control Center now tracks ownership of the displayed error. An explicit
+empty error from a connected service retires only that notice. Newer local
+messages survive. Repeated polls cannot replace them with a stale error.
+The Foundation replay in `misc/test_app_inspection_host.py` covers missing
+and partial replies, identical text from different sources, another failed
+operation and a repeated safety notification.
+
+Both repositories built the arm64 Host. The normal Host-only pipeline
+restarted the iPad client. The built and installed executable both hashed
+to `e677123a6db2f8b628ad7f7fe0a54cb830b7422b00a6425bde8da83d916503a7`.
+WindowServer stayed at PID 45775 and its published sequence advanced from
+94487 to 95364. Runtime-confirmed via MacWSHost.log, MacWSHostd.log, the
+screen captures editor7 through editor11 and the PID-filtered Safari trace.
+The missing test path produced an orange error. Opening a local HTML file
+in macOS Safari cleared the old error and left the newer window message
+visible. No local heading or button appeared. Submitting example.com in
+window 1051 produced a reload warning and a blank body. Command-L showed
+the requested domain. The following errors occurred in this same Safari
+process. Prefixes and color codes are omitted.
+
+```text
+1797423082.507 control-status connected=YES busy=NO rootfs=YES ws=YES input=YES system-input=YES/46026 frame=NO phase=操作失败 error=路径不存在
+1797423103.830 open-documents app=/System/Cryptexes/App/System/Applications/Safari.app pid=42378 nonce=5726bebd3938be88 count=1 result=appkit-accepted
+1797423104.612 control-status connected=YES busy=NO rootfs=YES ws=YES input=YES system-input=YES/46026 frame=NO phase=就绪 error=
+System Policy: Safari(42378) deny(1) mach-lookup com.apple.WebKit.WebContent (xpc)
+System Policy: Safari(42378) deny(1) mach-lookup com.apple.WebKit.Networking (xpc)
+0x11b005440 - [PID=0] WebProcessProxy::didFinishLaunching: Invalid connection identifier (web process failed to launch)
+1797423292.299 launch-app reaped id=custom-path pid=42378 result=exit-0
+```
+
+The final suites ran 1,107 tests in the Guide and 1,103 in macPad.
+Each skipped the two private fixtures for WeChat and Office. All other
+tests passed. The temporary app, documents, captures and device build
+directory were removed. The workspace remained ready and thermal state
+was nominal at the last check.

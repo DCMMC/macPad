@@ -5460,9 +5460,6 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         MacWSLog(@"workspace-offline controls-shown=YES mode=%u window=%u",
                  _streamMode, _windowID);
     }
-    NSString *lastError = status[@"last_error"];
-    if (lastError.length) [self setNotice:lastError success:NO];
-
     if (ws && !_metalView.streamServiceConnected &&
         !(_bootstrapTerminalPending && _windowID == 0))
         [_metalView configureStreamMode:_streamMode windowID:_windowID];

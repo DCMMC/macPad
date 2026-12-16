@@ -245,6 +245,83 @@ int main(void) { @autoreleasepool {
                            text=True, check=True)
             subprocess.run([exe], check=True, timeout=5)
 
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("clang"), "Requires Foundation")
+    def test_resolved_launch_error_does_not_survive_or_erase_newer_notices(self):
+        panel = (HOST / "ControlCenter/MacWSControlCenter.m").read_text()
+        methods = panel[panel.index("- (void)setNotice:"):panel.index("- (void)showStartupRequest")]
+        apply = panel.split("- (void)applyState:", 1)[1].split("\n}", 1)[0]
+        self.assertIn("[self updateStatusNotice:reply]", apply)
+        self.assertNotIn("[self setNotice:lastError", (HOST / "main.m").read_text())
+        source = r"""
+#import <Foundation/Foundation.h>
+#include <assert.h>
+@interface UIColor : NSObject
++ (NSString *)systemGreenColor;
++ (NSString *)systemOrangeColor;
+@end
+@implementation UIColor
++ (NSString *)systemGreenColor { return @"success"; }
++ (NSString *)systemOrangeColor { return @"failure"; }
+@end
+@interface Label : NSObject
+@property BOOL hidden;
+@property (copy) NSString *text, *textColor;
+@end
+@implementation Label
+@end
+@interface Panel : NSObject
+- (void)run;
+@end
+@implementation Panel {
+    Label *_noticeLabel;
+    NSString *_lastStatusError;
+    BOOL _showingStatusError;
+}
+""" + methods + r"""
+- (void)run {
+    _noticeLabel = [Label new];
+    NSDictionary *failure = @{@"ok":@YES, @"last_error":@"launch failed"};
+    NSDictionary *ready = @{@"ok":@YES, @"last_error":@""};
+    [self updateStatusNotice:failure];
+    assert(!_noticeLabel.hidden && [_noticeLabel.textColor isEqual:@"failure"]);
+    for (NSDictionary *reply in @[@{}, @{@"last_error":NSNull.null},
+                                  @{@"connection_error":@YES, @"last_error":@""}]) {
+        [self updateStatusNotice:reply];
+        assert([_noticeLabel.text isEqual:@"launch failed"]);
+    }
+    [self updateStatusNotice:ready];
+    assert(_noticeLabel.hidden && !_noticeLabel.text.length);
+    [self updateStatusNotice:failure];
+    assert(!_noticeLabel.hidden);
+    [self setNotice:@"saved" success:YES];
+    [self updateStatusNotice:failure];
+    [self updateStatusNotice:ready];
+    assert([_noticeLabel.text isEqual:@"saved"] && [_noticeLabel.textColor isEqual:@"success"]);
+    [self updateStatusNotice:failure];
+    [self setNotice:@"launch failed" success:NO];
+    [self updateStatusNotice:ready];
+    assert(!_noticeLabel.hidden && [_noticeLabel.text isEqual:@"launch failed"]);
+    [self updateStatusNotice:failure];
+    [self setNotice:@"submitted" success:YES];
+    [self updateStatusNotice:@{@"ok":@NO, @"last_error":@"launch failed"}];
+    assert([_noticeLabel.text isEqual:@"launch failed"]);
+    NSDictionary *trip = @{@"ok":@YES, @"last_error":@"thermal", @"safety_trip":@"thermal",
+                           @"windowserver_running":@NO};
+    [self updateStatusNotice:trip];
+    [self setNotice:@"other" success:YES];
+    [self updateStatusNotice:trip];
+    assert([_noticeLabel.text isEqual:@"thermal"]);
+}
+@end
+int main(void) { @autoreleasepool { [[Panel new] run]; } }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "notices"
+            subprocess.run(["clang", "-x", "objective-c", "-", "-fobjc-arc",
+                            "-Wall", "-Wextra", "-Werror", "-framework", "Foundation", "-o", exe],
+                           input=source, text=True, check=True)
+            subprocess.run([exe], check=True, timeout=5)
+
     def test_control_center_lifecycle(self):
         host = (HOST / "main.m").read_text()
         shell = (HOST / "ControlCenter/MacWSControlCenter.m").read_text()
