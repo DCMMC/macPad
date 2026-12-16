@@ -22,6 +22,7 @@
 #import "MacWSWebContent.h"
 #import "MacWSImageCheck.h"
 #import "MacWSApplicationCheck.h"
+#import "MacWSApplicationLifecycle.h"
 #import "MacWSRunningApplication.h"
 #import "MacWSServiceCheck.h"
 #import "../include/macws_settings_paths.h"
@@ -728,11 +729,17 @@ static int VerifyLaunchServicesCatalog(void) {
 
 static int OpenApplication(const char *pathBytes) {
     NSString *path = [NSString stringWithUTF8String:pathBytes ?: ""];
+    BOOL user = [path hasPrefix:@MACWS_USER_APP_ROOT];
+    NSString *suffix = user ? path.pathExtension.lowercaseString : path.pathExtension;
     BOOL directory = NO;
     if (path.length == 0 ||
+        ![suffix isEqualToString:@"app"] ||
+        (user && ([path.lastPathComponent hasPrefix:@"."] ||
+                  ![path isEqual:[@MACWS_USER_APP_ROOT stringByAppendingString:path.lastPathComponent]] ||
+                  !MacWSUserBundleMatchesURL(path, [NSURL fileURLWithPath:path isDirectory:YES]))) ||
         ![[NSFileManager defaultManager] fileExistsAtPath:path
                                                isDirectory:&directory] ||
-        !directory || ![path.pathExtension isEqualToString:@"app"]) {
+        !directory) {
         fprintf(stderr,
                 "macwsworkspacectl: application bundle does not exist: %s\n",
                 pathBytes ?: "(null)");
@@ -1296,6 +1303,14 @@ int main(int argc, const char *argv[]) {
             return MacWSCheckProbeLoopback();
         if (argc == 2 && !strcmp(argv[1], "verify-probe-service"))
             return MacWSCheckProbeService();
+        if (argc == 3 && !strcmp(argv[2], "appkit")) {
+            if (!strcmp(argv[1], "verify-probe-service"))
+                return MacWSAppKitProbe("service-app", MacWSCheckProbeService);
+            if (!strcmp(argv[1], "verify-probe-loopback"))
+                return MacWSAppKitProbe("loopback-app", MacWSCheckProbeLoopback);
+            if (!strcmp(argv[1], "verify-html-import"))
+                return MacWSAppKitProbe("html-app", MacWSVerifyHTMLImport);
+        }
         if (argc == 2 && (!strcmp(argv[1], "verify-web-content") ||
                           !strcmp(argv[1], "verify-web-network")))
             return MacWSVerifyWebContent(!strcmp(argv[1], "verify-web-network"));
@@ -1391,8 +1406,8 @@ int main(int argc, const char *argv[]) {
                 "repair-launchservices-catalog | "
                 "register-settings-extensions | "
                 "verify-file-icon | verify-image-filter 2|8|16 | "
-                "verify-script-engine | verify-html-import | "
-                "verify-probe-loopback | verify-probe-service | "
+                "verify-script-engine | verify-html-import [appkit] | "
+                "verify-probe-loopback [appkit] | verify-probe-service [appkit] | "
                 "verify-network | verify-web-content [appkit|window] | verify-web-network [appkit|window] | "
                 "inspect-address-space | verify-user-session | verify-user-application PATH | register-user-application PATH | "
                 "verify-launchservices-catalog | "

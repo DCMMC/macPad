@@ -6,6 +6,8 @@
 
 ## 按能力验收
 
+[M1 导入完整性、文件所有者与原生服务对照](evidence/macpad-import-ownership-20261216.md)记录了原版 Sublime 4200 的 152 个文件逐一匹配后仍被拒绝启动。预置版与系统 TextEdit 已能往返编辑同一份带非英文文件名的导入文稿。原生 Safari、独立 WebKit、应用内置服务和进程内通信分别验收。
+
 [应用包身份、XPC 与真实页面的同机对照](evidence/macpad-app-services-20261216.md)覆盖原厂 MarkEdit、带显式默认选项的 PKG 和一份可分别在包内、包外执行的原生程序。M1 上进程内消息往返成功，应用内置的独立服务未回包。WebKit 在已核对应用身份并挂到窗口后仍无法显示内容。
 
 [原厂 DMG、应用身份和网页服务实测](evidence/macpad-import-content-20261216.md)覆盖了嵌套辅助程序、带重音字符的应用名、备份和恢复、应用间文稿读写。M1 可独立执行 JavaScript 和获取 HTTPS 正文，AppKit 导入 HTML 与 WebKit 加载网页仍分别失败。定位时要核对每个进程实际请求的服务。
@@ -58,9 +60,14 @@ python3 -I -B misc/macws_xpc_probe.py build /tmp/WorkspaceServiceTrial --control
 client="/tmp/WorkspaceServiceTrial/Workspace Service Check.app/Contents/MacOS/macwsworkspacectl"
 "$client" verify-probe-loopback
 "$client" verify-probe-service
+"$client" verify-probe-loopback appkit
+"$client" verify-probe-service appkit
+"$client" verify-html-import appkit
 "$client" verify-web-content appkit
 "$client" verify-web-content window
 ```
+
+`appkit` 会等待同一进程的 AppKit 启动通知。`service-lookup` 仅记录项目自有服务查询返回的错误号。要判断 WebKit 是否遭拒，需在同一次启动中另查对应进程的系统日志。
 
 `CTL` 指向当前构建的 macOS 版 `macwsworkspacectl`。在 iPad 上应先安装这个新生成的测试 ZIP，再用用户应用库内的路径运行。逐项检查退出码。进程内回包应显示 `self`。独立服务应显示另一个进程的 `worker`，同时核对随机请求值、UID、实际服务文件。用 `appkit` 检查启动完成通知，再用 `window` 把同一个视图装入未显示的窗口。两个模式都需要 DOM 交互和快照通过。联网对照使用 `verify-web-network window`。以上结果与 Safari 窗口里实际看到、能操作的网页分开记录。
 

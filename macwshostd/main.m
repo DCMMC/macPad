@@ -4067,7 +4067,7 @@ static BOOL LaunchRootExecutable(const char *identifier,
                                  NSString *rootPath,
                                  const char *logPath,
                                  NSTimeInterval timeout,
-                                 BOOL documentOpenPending,
+                                 BOOL documentOpenPending, BOOL userImport,
                                  NSString **message, BOOL *workspacePanel) {
     BOOL userLibrary = [rootPath hasPrefix:@MACWS_USER_APP_ROOT];
     if (!userLibrary) workspacePanel = NULL;
@@ -4215,9 +4215,13 @@ static BOOL LaunchRootExecutable(const char *identifier,
         posix_spawn_file_actions_addclose(&actions, logFD);
     }
     const char *rootExecutable = rootPath.fileSystemRepresentation;
-    // The user library is independent from the existing provisioned workspace.
-    // Never retry these downloads under the workspace administrator account.
-    const char *login = userLibrary ? "501" : "0";
+    // Ventura editors replace the original inode on save. A fresh system
+    // handler for a mobile-owned import must create that replacement as
+    // mobile too. Keep fixed profiles, live sessions and other opens intact.
+    BOOL userLogin = userLibrary || (documentOpenPending && userImport &&
+        ([rootPath hasPrefix:@"/System/Applications/"] ||
+         [rootPath hasPrefix:@"/System/Volumes/Preboot/Cryptexes/App/System/Applications/"]));
+    const char *login = userLogin ? "501" : "0";
     const char *ordinaryArgv[] = {kChrootExec, login, login, kRootFS,
                                   rootExecutable, NULL};
     const char *cleanStateArgv[] = {kChrootExec, login, login, kRootFS,
@@ -4236,11 +4240,11 @@ static BOOL LaunchRootExecutable(const char *identifier,
     char **childEnvironment = environ;
     char **ownedEnvironment = NULL;
     const char *additions[MacWSUserEnvironmentCount + 6];
-    size_t additionCount = userLibrary ? MacWSUserEnvironment(kRootFS, additions) : 0;
+    size_t additionCount = userLogin ? MacWSUserEnvironment(kRootFS, additions) : 0;
     // Provisioned apps also run in Ventura. Keep their existing account,
     // preferences and temp directory while resolving guest tools there.
     BOOL generic = UsesGenericAppLaunch(identifier, rootPath);
-    if (!userLibrary && generic) additions[additionCount++] = MACWS_GUEST_COMMAND_PATH;
+    if (!userLogin && generic) additions[additionCount++] = MACWS_GUEST_COMMAND_PATH;
     BOOL nativeAGX = strcmp(identifier, "glassdemo") == 0 ||
         RootApplicationRequiresNativeMetal(rootPath);
     if (nativeAGX) {
@@ -4261,7 +4265,7 @@ static BOOL LaunchRootExecutable(const char *identifier,
         additions[additionCount++] = "CA_VSYNC_OFF=1";
         additions[additionCount++] = "MACWS_APP_DISPLAY_SETTLE_MS=750";
     }
-    if (!userLibrary && (!strcmp(identifier, "glassdemo") ||
+    if (!userLogin && (!strcmp(identifier, "glassdemo") ||
         !strcmp(identifier, "activity-monitor") || !strcmp(identifier, "finder") ||
         generic)) {
         // Runtime-confirmed by Amadine-2026-08-11-141854.ips: creating a
@@ -4306,7 +4310,7 @@ static BOOL LaunchRootExecutable(const char *identifier,
     // Capture the child's birth immediately. launchdchrootexec can still
     // be switching to the requested login; publish only the final identity.
     MacWSProcessGeneration owner = MacWSReadProcessGeneration(pid);
-    owner.uid = userLibrary ? 501 : 0;
+    owner.uid = userLogin ? 501 : 0;
     HostLog(@"launch-app id=%s pid=%d executable=%@", identifier, pid,
             rootPath);
     // A document can itself create the first window. Do not send a
@@ -4457,7 +4461,7 @@ static BOOL LaunchGeekbench(NSString **message) {
 }
 
 static BOOL LaunchRequestedPath(const char *requestedPath,
-                                BOOL documentOpenPending,
+                                BOOL documentOpenPending, BOOL userImport,
                                 NSString **message, BOOL *workspacePanel,
                                 NSString **resolvedExecutable) {
     NSString *error = nil;
@@ -4482,7 +4486,7 @@ static BOOL LaunchRequestedPath(const char *requestedPath,
     }
     BOOL launched = LaunchRootExecutable("custom-path", rootPath,
         "/var/mobile/Library/Logs/CustomApp.host.log", 30.0,
-        documentOpenPending, message, workspacePanel);
+        documentOpenPending, userImport, message, workspacePanel);
     if (library >= 0) close(library);
     return launched;
 }
@@ -4534,7 +4538,7 @@ static BOOL LaunchAllowedApp(const char *identifier, BOOL documentOpenPending,
         strcmp(identifier, "system-settings") != 0 &&
         strcmp(identifier, "glassdemo") != 0;
     if (!LaunchRootExecutable(identifier, @(app->rootPath), app->logPath,
-                              30.0, endpointOnly, message, NULL)) return NO;
+                              30.0, endpointOnly, NO, message, NULL)) return NO;
     if (endpointOnly) return YES;
     if (strcmp(identifier, "glassdemo") == 0) {
         *message = @"GlassDemo 窗口已就绪；从窗口列表打开后即可直接触控";
@@ -4576,9 +4580,9 @@ static pid_t DocumentApplicationOwner(NSString *rootPath) {
     return [gApplicationSessions selectedOwnerOfExecutable:rootPath];
 }
 
-static BOOL LaunchDocumentApplication(const char *application, NSString **executable,
-                                      NSString **message) {
-    return LaunchRequestedPath(application, YES, message, NULL, executable);
+static BOOL LaunchDocumentApplication(const char *application, BOOL userImport,
+                                      NSString **executable, NSString **message) {
+    return LaunchRequestedPath(application, YES, userImport, message, NULL, executable);
 }
 
 static BOOL OpenDocumentsRequest(xpc_object_t request, pid_t *targetPIDOut,
@@ -4942,6 +4946,10 @@ static BOOL CopyProviderFileForHost(NSString *sourcePath,
 
     uint64_t total = 0;
     BOOL copied = MacWSCopyStableRegularFile(sourceFD, destinationFD, &total) == 0;
+    // The root staging fallback creates the same private copy that Host
+    // would have created as mobile. Transfer only our newly created file,
+    // via its descriptor, after the source and destination hashes agree.
+    if (copied && fchown(destinationFD, 501, 501) != 0) copied = NO;
     int savedErrno = copied ? 0 : errno;
     if (close(destinationFD) != 0 && copied) {
         copied = NO;
@@ -5524,7 +5532,7 @@ static void ServeRequest(xpc_object_t request) {
             ok = LaunchRequestedPath(
                 xpc_dictionary_get_string(request, MACWS_CONTROL_KEY_APP_PATH),
                 xpc_dictionary_get_bool(
-                    request, MACWS_CONTROL_KEY_DOCUMENT_OPEN_PENDING),
+                    request, MACWS_CONTROL_KEY_DOCUMENT_OPEN_PENDING), NO,
                 &message, &workspacePanel, NULL);
             if (ok) {
                 os_unfair_lock_lock(&gStateLock);

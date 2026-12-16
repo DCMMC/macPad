@@ -2,6 +2,8 @@
 
 ## 从控制中心安装
 
+安装成功表示文件已进入应用库。请另点 **打开应用**，检查真实内容和操作。原版 Sublime 4200 的 152 个文件全部匹配后仍遇到系统拒绝，详见[同一安装包的前后对照](evidence/macpad-import-ownership-20261216.md)。
+
 1. 从可信来源下载支持 Apple 芯片和当前 macOS 版本的独立应用。优先选择厂商的 ZIP 或未加密 DMG。
 2. 在 macPad 控制中心的 **应用** 页选 **安装应用…**，从“文件”选择安装包，再选 **检查并安装**。一个包里有多个应用时，选择其中一个。共享 ZIP 也可以选 **作为文稿打开**。遇到许可协议时，请阅读条款并自行决定是否同意。取消后不会安装。
 3. 看到 **已安装** 后，点 **打开应用**。重复导入时，若安装记录和整个应用目录内容一致，直接点 **打开应用** 即可。核对过程仍需要临时解包空间。
@@ -126,7 +128,12 @@ Get a fresh copy before opening it. Unsupported or over-budget components
 remain unchecked. The inspector can also skip a directory that exceeds the
 remaining entry budget. A partial scan is labeled explicitly.
 
-The same limits cover tools in nested helper directories. The installer
+The same limits cover tools in nested helper directories and
+`Contents/SharedSupport/bin`. ZIP imports keep ordinary non-executable
+`._` files inside the chosen bundle as data. The installer does not apply
+their extended attributes or import the separate `__MACOSX` tree. If a
+previous import omitted files, the two trees differ. Save your work and
+use the library's backup action before a fresh install. The installer
 preserves Finder's empty custom-icon marker at the root of an app. If a
 file provider and LaunchServices spell an accented name differently,
 macPad checks the directory identity before using a receipt.
@@ -185,6 +192,11 @@ saved file after closing and reopening it. After a timeout or partial
 failure, check the open windows before retrying. See the
 [editor and PDF results](evidence/macpad-native-document-routing-20261216.md).
 
+For one mobile-owned file in MacWS Imports, a new generic system document
+handler opens in the mobile session so a save can stay readable by other
+user apps. Fixed shortcuts and running instances keep their original
+accounts. This does not change ownership of earlier documents.
+
 If the default handler fails after sharing a document from Files, select
 **Open With…** to choose an app for the imported copy. The library lists
 all candidates, ranking declared file types and their families first.
@@ -224,6 +236,15 @@ bash misc/device_pipeline.sh --component apps
 These steps update both hook slices, the guest catalog utility, Metal routes and the
 Host, hostd, probe and app modules. Reopen apps to load the new libraries. Without the optional
 reader the installer can use an existing system reader for formats it supports.
+
+For a deployment that needs both HFS+ and APFS, add `--require-dmg` to
+`--component apps`, `app-tools`, `runtime` or `full`. The pipeline uses
+`APP_ARCHIVE_READER` for a complete local build, otherwise it checks
+`tmp/macws-archive-reader` and the installed reader. To build from a
+local source archive instead, set `MACWS_7ZIP_SOURCE` to the pinned
+`7zip-26.06.tar.gz`. Use only one of these two variables. The pipeline
+does not download a missing dependency. A full reinstall can reuse a
+packaged reader only with the matching source, notices and rebuild script.
 
 For a non-installing inspection as the ordinary iPad user, run
 

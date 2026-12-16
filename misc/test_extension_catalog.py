@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,10 +18,26 @@ class ExtensionCatalog(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.tool = Path(tmp.name) / "discover"
+        cls.library = Path(tmp.name).resolve() / "Applications"
+        # Exercise the legacy CLI's actual path preflight, stopping before
+        # NSWorkspace gets a chance to open anything.
+        cli = (ROOT / "macwsworkspacectl/main.m").read_text()
+        start = cli.index("static int OpenApplication(")
+        preflight = cli[start:cli.index("\n    // LaunchServices supplies", start)]
         source = r"""
-#import "macws_extension_catalog.h"
+#import "macws_user_app_path.h"
+#undef MACWS_USER_APP_ROOT
+#define MACWS_USER_APP_ROOT TRIAL_LIBRARY
+#import "MacWSExtensionRecords.h"
+""" + preflight + r"""
+    return 0;
+}
 int main(int argc, char **argv) { @autoreleasepool {
+    (void)CheckExtensionRecords;
+    if (argc == 3 && !strcmp(argv[1], "legacy")) return OpenApplication(argv[2]);
     if (argc != 4) return 2;
+    if (!strcmp(argv[1], "record"))
+        return MacWSUserBundleMatchesURL(@(argv[2]), [NSURL URLWithString:@(argv[3])]) ? 0 : 1;
     NSArray *paths = @[[NSURL fileURLWithPath:@(argv[1]) isDirectory:YES],
                        [NSURL fileURLWithPath:@(argv[2]) isDirectory:YES]];
     NSError *error = nil;
@@ -37,7 +54,8 @@ int main(int argc, char **argv) { @autoreleasepool {
 } }
 """
         subprocess.run(["clang", "-x", "objective-c", "-", "-fobjc-arc", "-Wall", "-Wextra",
-                        "-Werror", "-I", ROOT / "include", "-framework", "Foundation",
+                        "-Werror", "-I", ROOT / "include", "-I", ROOT / "macwsworkspacectl",
+                        f'-DTRIAL_LIBRARY="{cls.library}/"', "-framework", "Foundation",
                         "-o", cls.tool], input=source, text=True, check=True)
 
     def setUp(self):
@@ -45,9 +63,10 @@ int main(int argc, char **argv) { @autoreleasepool {
         self.addCleanup(root.cleanup)
         self.base = Path(root.name).resolve()
         self.one = self.base / "System"
-        self.two = self.base / "Viewer.app/Contents/PlugIns"
+        self.two = self.library / "Viewer.app/Contents/PlugIns"
         self.a = self.extension(self.one, "External", "example.one")
         self.b = self.extension(self.two, "Included", "example.two")
+        self.addCleanup(shutil.rmtree, self.library)
 
     def extension(self, root, name, identifier, point="example.viewer"):
         url = root / (name + ".appex")
@@ -81,6 +100,64 @@ int main(int argc, char **argv) { @autoreleasepool {
         self.two.mkdir()
         (self.two / "Alias.appex").symlink_to(self.a)
         self.assertFalse(self.scan(1))
+
+    def test_mixed_case_suffix_only_for_user_extensions(self):
+        mixed = self.b.rename(self.b.with_suffix(".AppEx"))
+        self.a.rename(self.a.with_suffix(".APPEX"))
+        self.assertEqual(self.scan(), [])
+        self.assertEqual(self.scan(point=""), [f"example.two\t{mixed}\texample.viewer\t-"])
+        self.extension(self.two, "Other", "example.two")
+        self.assertFalse(self.scan(1, point=""))
+
+    def test_legacy_open_only_accepts_mixed_suffix_for_exact_user_entry(self):
+        app = self.library / "Café.App"
+        alias = self.library / "Alias.aPP"
+        nested = self.two / "Other.App"
+        hidden = self.library / ".hidden.APP"
+        fixed = self.one / "Fixed.app"
+        for path in (app, nested, hidden, fixed):
+            path.mkdir()
+        alias.symlink_to(app)
+        for path, status in ((app, 0), (alias, 66), (nested, 66), (hidden, 66),
+                             (app.with_name("CAFÉ.App"), 66), (fixed, 0),
+                             (fixed.with_suffix(".App"), 66)):
+            with self.subTest(path=path):
+                result = subprocess.run([self.tool, "legacy", path], timeout=4, capture_output=True)
+                self.assertEqual(result.returncode, status, result.stderr)
+
+    def test_user_mixed_case_link_or_invalid_manifest_fails_discovery(self):
+        mixed = self.two / "Alias.ApPeX"
+        mixed.symlink_to(self.a)
+        self.assertFalse(self.scan(1, point=""))
+        mixed.unlink()
+        self.b.rename(mixed)
+        (mixed / "Contents/Info.plist").write_bytes(b"")
+        self.assertFalse(self.scan(1, point=""))
+
+    def test_user_record_allows_only_same_directory_and_canonical_unicode(self):
+        def verify(expected, url, ok=False):
+            with self.subTest(expected=expected, url=url):
+                result = subprocess.run([self.tool, "record", expected, url], timeout=4)
+                self.assertEqual(result.returncode, 0 if ok else 1)
+
+        item = self.b.rename(self.two / "Café.AppEx")
+        verify(item, item.as_uri(), True)
+        nfd = item.with_name(unicodedata.normalize("NFD", item.name))
+        verify(item, nfd.as_uri(), nfd.exists() and nfd.samefile(item))
+        verify(nfd, item.as_uri(), nfd.exists() and nfd.samefile(item))
+        sibling = self.extension(self.two, "Other", "example.two")
+        alias = self.two / "Alias.appex"
+        alias.symlink_to(item)
+        for url in [alias.as_uri(), sibling.as_uri(), item.with_name("CAFÉ.AppEx").as_uri(),
+                    item.as_uri().replace("file://", "https://invalid.test"),
+                    item.as_uri().replace("file://", "file://remote.invalid"),
+                    item.as_uri() + "?other", item.as_uri() + "#other", "relative.AppEx"]:
+            verify(item, url)
+        verify(alias, alias.as_uri())
+        verify(self.a, self.a.as_uri())
+        verify(item / "Contents/Info.plist", (item / "Contents/Info.plist").as_uri())
+        shutil.rmtree(item)
+        verify(item, item.as_uri())
 
     def test_user_bundle_keeps_both_points_in_one_record(self):
         url = self.extension(self.two, "Share", "example.share")

@@ -136,16 +136,16 @@ static int RunCommandWithEnvironment(const char *const args[], char *const envir
 }
 static int spawnOwner(pid_t *pid, char *const args[], char **environment) {
     NSString *path = @(args[4]);
-    BOOL inLibrary = [path hasPrefix:@MACWS_USER_APP_ROOT];
-    checkToolPath(environment, inLibrary || [path hasPrefix:@"/Applications/"] ||
+    BOOL mobile = [path hasPrefix:@MACWS_USER_APP_ROOT] || [mode isEqual:@"provider-system"];
+    checkToolPath(environment, mobile || [path hasPrefix:@"/Applications/"] ||
                   [path hasPrefix:@"/System/Cryptexes/"]);
-    if (!inLibrary) {
+    if (!mobile) {
         for (char **e = environment; *e; ++e) {
             assert(strcmp(*e, "HOME=/Users/mobile"));
             assert(strcmp(*e, "MACWS_SYNTHETIC_MOBILE_USER=1"));
         }
     }
-    if ([@(args[4]) hasPrefix:@MACWS_USER_APP_ROOT]) {
+    if (mobile) {
         const char *entries[MacWSUserEnvironmentCount];
         size_t n = MacWSUserEnvironment(kRootFS, entries);
         for (size_t i = 0; i < n; i++) {
@@ -158,7 +158,7 @@ static int spawnOwner(pid_t *pid, char *const args[], char **environment) {
         assert(!strcmp(entries[5], "MACWS_APP_MOUNT_COMPAT=1"));
     }
     launches++;
-    assert(!strcmp(args[1], [@(args[4]) hasPrefix:@MACWS_USER_APP_ROOT] ? "501" : "0"));
+    assert(!strcmp(args[1], mobile ? "501" : "0") && !strcmp(args[1], args[2]));
     *pid = getppid();
     image = @(args[4]);
     generation = (MacWSProcessGeneration){*pid, atoi(args[1]), 1234, 42};
@@ -211,6 +211,7 @@ static NSString *batchFile = @"/Users/Shared/MacWS Imports/6117A448-B351-4750-B0
 static NSString *ResolveImportedDocumentApplication(NSString *path, NSString **message) {
     resolved++;
     assert([path isEqual:batchFile]);
+    if ([mode isEqual:@"provider-system"]) return @"/System/Applications/Editor.app";
     return [mode isEqual:@"no-handler"] ? nil : @"/Applications/Microsoft Word.app/Contents/MacOS/Microsoft Word";
 }
 """
@@ -235,14 +236,14 @@ static int chownProbe(int fd, uid_t uid, gid_t gid) {
 }
 static MacWSProcessGeneration documentGeneration(pid_t pid) {
     assert(pid == getppid());
-    uid_t uid = [mode isEqual:@"wrong-process-uid"] ? 0 : 501;
+    uid_t uid = ([mode isEqual:@"wrong-process-uid"] || [mode isEqual:@"provider-root"]) ? 0 : 501;
     BOOL recycled = readReply && [mode hasPrefix:@"changed-generation"];
     return (MacWSProcessGeneration){pid, uid, 1234, recycled ? 43 : 42};
 }
 static int endpointInfo(const char *path, struct stat *info) {
     int result = lstat(path, info);
     assert(!result && info->st_uid == getuid());
-    info->st_uid = [mode isEqual:@"wrong-endpoint-uid"] ? 0 : 501;
+    info->st_uid = ([mode isEqual:@"wrong-endpoint-uid"] || [mode isEqual:@"provider-root"]) ? 0 : 501;
     if (readReply && [mode hasPrefix:@"changed-socket"]) info->st_ino++;
     if ([mode isEqual:@"old-endpoint"]) info->st_mtimespec = (struct timespec){1234, 41999};
     return result;
@@ -251,7 +252,7 @@ static int ackInfo(int fd, struct stat *info) {
     int result = fstat(fd, info);
     assert(!result && info->st_uid == getuid());
     readReply = YES;
-    info->st_uid = [mode hasPrefix:@"wrong-ack-uid"] ? 0 : 501;
+    info->st_uid = ([mode hasPrefix:@"wrong-ack-uid"] || [mode isEqual:@"provider-root"]) ? 0 : 501;
     return result;
 }
 #define geteuid() 0
@@ -259,6 +260,12 @@ static int ackInfo(int fd, struct stat *info) {
 #define MacWSReadProcessGeneration documentGeneration
 #define lstat endpointInfo
 #define fstat ackInfo
+static int documentInfo(const char *path, struct stat *info) {
+    int result = stat(path, info);
+    if (!result) info->st_uid = 501;
+    return result;
+}
+#define stat(path,info) documentInfo(path,info)
 #import "Documents/MacWSDocumentDelivery.m"
 void checkTimeout(void) {
     DocumentFiles files;
@@ -361,7 +368,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         gActiveAppPID = 123;
         gActiveAppID = @"previous";
         BOOL success = [mode isEqual:@"desktop-ready"];
-        assert(LaunchRequestedPath(argv[2], document, &message, NULL, NULL) == success);
+        assert(LaunchRequestedPath(argv[2], document, NO, &message, NULL, NULL) == success);
         assert(message.length && snapshots == 1 && !retired);
         if (!success) assert(gActiveAppPID == 123 && [gActiveAppID isEqual:@"previous"]);
         if (success) {
@@ -401,7 +408,8 @@ int main(int argc, char **argv) { @autoreleasepool {
         if (!invalid) xpc_array_set_string(paths, XPC_ARRAY_APPEND, "/other.txt");
     }
     xpc_dictionary_set_value(request, MACWS_CONTROL_KEY_DOCUMENT_PATHS, paths);
-    BOOL success = [mode isEqual:@"ok"] || [mode isEqual:@"provider"];
+    BOOL success = [mode isEqual:@"ok"] || [mode isEqual:@"provider"] || [mode isEqual:@"provider-root"] ||
+                   [mode isEqual:@"provider-system"];
     for (int iteration = 0; iteration < (success ? 2 : 1); ++iteration) {
         pid_t target = 99;
         assert(OpenDocumentsRequest(request, &target, &message) == success);
@@ -416,12 +424,15 @@ int main(int argc, char **argv) { @autoreleasepool {
             assert(!registeredPID && !transfers && !sent);
         NSString *reply = success ? @"appkit-accepted" : @(argv[3]);
         if (reply.length) {
-            assert(readReply && sent == iteration + 1 && transfers == sent);
+            BOOL rootHandler = [mode isEqual:@"provider-root"];
+            assert(readReply && sent == iteration + 1 && transfers == (rootHandler ? 0 : sent));
+            assert([message containsString:@"管理员身份"] == rootHandler);
             assert([deliveryLog hasSuffix:[@"result=" stringByAppendingString:reply]]);
             if ([reply isEqual:@"owner-changed"]) {
                 assert([message containsString:@"变化"]);
             } else if ([reply isEqual:@"appkit-declined"]) {
                 assert([message containsString:imported ? @"拒绝" : @"部分文稿可能已打开"]);
+                assert([message containsString:@"读取权限"] == !imported);
             } else if ([reply isEqual:@"ack-invalid"]) {
                 assert([message containsString:@"无效"]);
             }
@@ -526,7 +537,8 @@ class DocumentLaunch(unittest.TestCase):
         self.run_probe("desktop-drop-reuse")
 
     def test_default_handler_uses_one_existing_provider_copy(self):
-        for mode in ("provider", "no-handler", "invalid-default", "invalid-directory", "invalid-missing"):
+        self.run_probe("provider-system", "/System/Applications/Editor.app/Contents/MacOS/Editor")
+        for mode in ("provider", "provider-root", "no-handler", "invalid-default", "invalid-directory", "invalid-missing"):
             with self.subTest(mode=mode):
                 self.run_probe(mode)
 

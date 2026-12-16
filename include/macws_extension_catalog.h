@@ -55,7 +55,12 @@ static inline NSArray<NSDictionary *> *MacWSExtensionCandidates(
             return [a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
         }];
         for (NSURL *url in contents) {
-            if (![url.pathExtension isEqual:@"appex"]) continue;
+            // The user importer accepts mixed-case suffixes. Preserve the
+            // exact URL, including its case, for the LaunchServices record.
+            NSString *suffix = url.pathExtension;
+            if (!point && [url.path hasPrefix:@MACWS_USER_APP_ROOT])
+                suffix = suffix.lowercaseString;
+            if (![suffix isEqual:@"appex"]) continue;
             NSURL *directory = [url URLByAppendingPathComponent:@"Contents" isDirectory:YES];
             int fd = open(directory.fileSystemRepresentation,
                           O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);

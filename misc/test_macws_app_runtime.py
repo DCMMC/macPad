@@ -109,6 +109,27 @@ class RuntimeEvidence(unittest.TestCase):
             result = runtime.summarize(pid, clip)
             self.assertEqual(result, dict(acceptance="untested", counts=counts, truncated=False))
 
+    def test_appkit_controls_do_not_relabel_lookup_errors_as_denials(self):
+        clip = "\n".join([
+            "service-app pid=31244 uid=501 identity=matched launched=1 attached=0",
+            "service-lookup pid=31244 error=3",
+            "service-check pid=31244 phase=error worker=0 code=4099 cocoa=1",
+            "service-lookup pid=31244 error=0003",
+            "service-lookup pid=31244 error=123456",
+            "service-lookup pid=31244 error=3 - Private",
+            "service-lookup pid=31223 error=unknown",
+            "loopback-app pid=31256 uid=501 identity=matched launched=1 attached=0",
+            "html-app pid=31272 uid=501 identity=mismatch launched=1 attached=0",
+            "html-app pid=31272 uid=501 identity=matched launched=0 attached=0",
+            "html-app pid=31272 uid=501 identity=matched launched=1 attached=1"])
+        for pid, counts in [(31244, {"probe-service-app-matched": 1, "probe-service-lookup-3": 1,
+                                    "probe-service-invalid": 1}),
+                            (31223, {"probe-service-lookup-unknown": 1}),
+                            (31256, {"probe-loopback-app-matched": 1}),
+                            (31272, {"probe-html-app-mismatch": 1})]:
+            self.assertEqual(self.invoke("--pid", str(pid), clip=clip),
+                             dict(acceptance="untested", counts=counts, truncated=False))
+
     def test_color_retries_and_redaction(self):
         color = DENIED.replace("kernel_task[0]", "\033[1;36mkernel_task\033[1;37m[0]\033[0m")
         result = self.invoke("--pid", "54723", clip="\r\r\n".join([

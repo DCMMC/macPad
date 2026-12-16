@@ -1,8 +1,28 @@
 #pragma once
 #import <AppKit/AppKit.h>
+#include <pthread.h>
 #import "../include/macws_application_identity.h"
 #import "../include/macws_probe_listener.h"
 #include "../include/macws_session_result.h"
+
+// Only classify a lookup failure of the fixture's own named connection.
+// Never log the description, service name, paths or localized error text.
+static NSString *MacWSProbeLookupError(NSError *error) {
+    if (![error.domain isEqual:NSCocoaErrorDomain] || error.code != NSXPCConnectionInvalid)
+        return nil;
+    NSString *debug = error.userInfo[NSDebugDescriptionErrorKey];
+    if (![debug isKindOfClass:NSString.class] || debug.length > 2048) return @"unknown";
+    NSString *key = @"failed at lookup with error ";
+    NSRange marker = [debug rangeOfString:key];
+    if (marker.location == NSNotFound ||
+        (marker.location && ![[debug substringToIndex:marker.location] hasSuffix:@": "]))
+        return @"unknown";
+    NSString *tail = [debug substringFromIndex:NSMaxRange(marker)];
+    NSRange digits = [tail rangeOfString:@"^[1-9][0-9]{0,4}(?= - |\\.?\\z)"
+                                 options:NSRegularExpressionSearch];
+    if (digits.location == NSNotFound || [tail containsString:key]) return @"unknown";
+    return @([tail substringWithRange:digits].integerValue).stringValue;
+}
 
 static int MacWSCheckEcho(NSXPCConnection *peer, NSString *binary, struct stat image) {
     peer.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(ProbeEcho)];
@@ -14,6 +34,7 @@ static int MacWSCheckEcho(NSXPCConnection *peer, NSString *binary, struct stat i
     __block const char *phase = NULL;
     __block NSInteger code = 0;
     __block BOOL cocoa = NO;
+    __block NSString *lookup = nil;
     __block int worker = 0;
     id<ProbeEcho> proxy = [peer remoteObjectProxyWithErrorHandler:^(NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -21,6 +42,7 @@ static int MacWSCheckEcho(NSXPCConnection *peer, NSString *binary, struct stat i
             phase = "error";
             code = error.code;
             cocoa = [error.domain isEqual:NSCocoaErrorDomain];
+            if (binary) lookup = MacWSProbeLookupError(error);
         });
     }];
     [proxy echo:challenge reply:^(NSUUID *response, int client, int pid, unsigned uid) {
@@ -48,6 +70,7 @@ static int MacWSCheckEcho(NSXPCConnection *peer, NSString *binary, struct stat i
         }
     }
     [peer invalidate];
+    if (lookup) printf("service-lookup pid=%d error=%s\n", getpid(), lookup.UTF8String);
     printf("%s pid=%d phase=%s %s=%d code=%ld cocoa=%d\n", label, getpid(),
            phase ?: "timeout", binary ? "worker" : "self", worker, (long)code, cocoa);
     return !phase ? MacWSCheckTimedOut : worker ? 0 : 1;

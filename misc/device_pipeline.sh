@@ -19,6 +19,7 @@ COMPONENT=sync
 DO_SYNC=1
 RESTART_WORKSPACE=0
 REPAIR_DESKTOP=0
+REQUIRE_DMG=0
 
 usage() {
     cat <<'EOF'
@@ -30,6 +31,7 @@ Usage: bash misc/device_pipeline.sh [options]
   input-only, catalog, hostd-only, apps, app-tools, shaders and hooks-only verify just the artifacts they install.
   Use input or workspace for the additional runtime script comparison.
   --no-sync                    Build current device tree without synchronizing
+  --require-dmg                Require Dmg, HFS and APFS on apps, app-tools, runtime or full
   --restart-workspace          Rebuild the live GUI session after deployment and verify it
   --repair-desktop             Run the in-place desktop repair after deployment
   --device USER@HOST           Override mobile@192.168.1.6
@@ -39,6 +41,10 @@ Usage: bash misc/device_pipeline.sh [options]
 Set MACWS_SUDO_PASSWORD for non-interactive deployment. If it is unset, the
 script asks sudo once through an interactive SSH session without storing it.
 Source sync is an overlay and deliberately never deletes device-only files.
+DMG support uses APP_ARCHIVE_READER (a complete local build directory), then
+tmp/macws-archive-reader, otherwise the installed reader or system 7z.
+To build offline instead, set MACWS_7ZIP_SOURCE to the pinned local tarball.
+The pipeline never downloads 7-Zip. ZIP and PKG do not require this reader.
 EOF
 }
 
@@ -52,6 +58,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --no-sync) DO_SYNC=0 ;;
+        --require-dmg) REQUIRE_DMG=1 ;;
         --restart-workspace) RESTART_WORKSPACE=1 ;;
         --repair-desktop) REPAIR_DESKTOP=1 ;;
         --device)
@@ -531,16 +538,39 @@ REMOTE
 }
 
 sync_app_reader() {
-    local reader="$PROJECT_DIR/tmp/macws-archive-reader"
+    local reader="${APP_ARCHIVE_READER:-$PROJECT_DIR/tmp/macws-archive-reader}"
+    local check="$SCRIPT_DIR/macws_archive_reader.py" expected actual flags=
     APP_READER_PATH=
-    if [ -f "$reader/bin/macpad-7zz" ]; then
-        APP_READER_PATH="$REMOTE_PROJECT/.app-reader"
-        rsync -rlpc -e "$RSYNC_SHELL" "$reader/" "$DEVICE:$APP_READER_PATH/"
+    if [ -n "${MACWS_7ZIP_SOURCE:-}" ]; then
+        if [ -n "${APP_ARCHIVE_READER:-}" ] || [ ! -f "$MACWS_7ZIP_SOURCE" ]; then
+            echo 'Specify either a complete APP_ARCHIVE_READER or an existing MACWS_7ZIP_SOURCE tarball.' >&2
+            return 1
+        fi
+        bash "$SCRIPT_DIR/build_app_archive_reader.sh" --source "$MACWS_7ZIP_SOURCE"
+    fi
+    if [ -z "${APP_ARCHIVE_READER:-}" ] && [ ! -e "$reader" ]; then
+        if [ "$REQUIRE_DMG" = 1 ]; then flags=--required; fi
+        if [ "$COMPONENT" = full ]; then flags="$flags --full"; fi
+        # Do not reuse a stale .app-reader from an earlier source overlay.
+        APP_READER_PATH=$(device_ssh "/var/jb/usr/bin/python3 -IB '$REMOTE_PROJECT/misc/macws_archive_reader.py' probe $flags")
+        case "$APP_READER_PATH" in
+            ""|/var/jb/usr/macOS) return 0 ;;
+            *) echo 'Unexpected remote archive reader path' >&2; return 1 ;;
+        esac
+    fi
+    reader=$(cd "$reader" && pwd -P)
+    expected=$(python3 -IB "$check" manifest "$reader")
+    APP_READER_PATH="$REMOTE_PROJECT/.app-reader"
+    python3 -IB "$check" files | rsync -rpc --files-from=- -e "$RSYNC_SHELL" \
+        "$reader/" "$DEVICE:$APP_READER_PATH/"
+    actual=$(device_ssh "/var/jb/usr/bin/python3 -IB '$REMOTE_PROJECT/misc/macws_archive_reader.py' manifest '$APP_READER_PATH'")
+    if [ "$actual" != "$expected" ]; then
+        echo 'DMG reader payload differs after transfer' >&2
+        return 1
     fi
 }
 
 deploy_app_installer() {
-    sync_app_reader
     if [ -n "$APP_READER_PATH" ]; then
         # An overlay never removes files. Only deploy what was supplied locally.
         run_privileged_device_script <<REMOTE
@@ -558,7 +588,7 @@ cmp -s bin/macpad-7zz "\$dest/bin/macpad-7zz"
 hash=\$(ldid -arch arm64 -h "\$dest/bin/macpad-7zz" | grep CDHash= | cut -c8-)
 [ -n "\$hash" ]
 sudo /var/jb/usr/bin/jbctl trustcache add "\$hash" >/dev/null
-"\$dest/bin/macpad-7zz" i | grep -F 'APFS'
+/var/jb/usr/bin/python3 -IB '$REMOTE_PROJECT/misc/macws_archive_reader.py' probe --required
 REMOTE
     fi
     run_privileged_device_script <<REMOTE
@@ -571,9 +601,6 @@ for f in macws_apps/{__init__,archive,bundle,components,diagnostics,inspection,i
     cmp -s "\$f" "\$dest/\$f"
 done
 /var/jb/usr/bin/python3 -I -B "\$dest/macws_install_app.py" --help >/dev/null
-if ! [ -x "\$dest/macpad-7zz" ]; then
-    echo 'DMG support depends on the system reader. Run misc/build_app_archive_reader.sh locally for APFS.'
-fi
 REMOTE
 }
 
@@ -676,7 +703,6 @@ REMOTE
 }
 
 build_full() {
-    sync_app_reader
     echo "==> Incremental full package build/install (changed synced files have fresh mtimes)"
     run_privileged_device_script <<REMOTE
 set -euo pipefail
@@ -691,6 +717,9 @@ if find .theos ! -user "\$(id -u)" -print -quit 2>/dev/null | grep -q .; then
 fi
 APP_ARCHIVE_READER='$APP_READER_PATH' THEOS='$THEOS_PATH' bash misc/build_on_ios.sh --resume
 REMOTE
+    if [ -n "$APP_READER_PATH" ] || [ "$REQUIRE_DMG" = 1 ]; then
+        device_ssh "/var/jb/usr/bin/python3 -IB '$REMOTE_PROJECT/misc/macws_archive_reader.py' probe --required"
+    fi
 }
 
 verify_runtime_artifacts() {
@@ -750,11 +779,23 @@ REMOTE
         cat /var/mnt/rootfs/private/tmp/macws_final_composite.state"
 }
 
+case "$COMPONENT" in
+    apps|app-tools|runtime|full) ;;
+    *) if [ "$REQUIRE_DMG" = 1 ]; then
+        echo '--require-dmg requires apps, app-tools, runtime or full' >&2
+        exit 2
+    fi ;;
+esac
+
 if [ "$DO_SYNC" -eq 1 ]; then
     sync_source
 else
     verify_source_sync
 fi
+
+case "$COMPONENT" in
+    apps|app-tools|runtime|full) sync_app_reader ;;
+esac
 
 case "$COMPONENT" in
     sync|verify) ;;

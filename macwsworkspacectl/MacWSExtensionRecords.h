@@ -3,6 +3,24 @@
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#include <stdlib.h>
+
+// A file provider and LaunchServices may use different Unicode spellings
+// for one user bundle. Reject aliases even when both URL paths look alike.
+static BOOL MacWSUserBundleMatchesURL(NSString *path, NSURL *url) {
+    if (!url.isFileURL || url.isFileReferenceURL || url.host.length || url.user ||
+        url.password || url.port || url.query || url.fragment ||
+        !MacWSSameUserSpelling(path, url.path)) return NO;
+    struct stat expected, record;
+    char physical[PATH_MAX];
+    const char *name = path.UTF8String, *reported = url.path.UTF8String;
+    return name && reported &&
+        !fstatat(AT_FDCWD, name, &expected, AT_SYMLINK_NOFOLLOW_ANY) &&
+        !fstatat(AT_FDCWD, reported, &record, AT_SYMLINK_NOFOLLOW_ANY) &&
+        S_ISDIR(expected.st_mode) && S_ISDIR(record.st_mode) &&
+        expected.st_dev == record.st_dev && expected.st_ino == record.st_ino &&
+        realpath(name, physical) && MacWSSameUserSpelling(path, @(physical));
+}
 
 // Registration and verification operate on one existing bundle. No bundle
 // code is loaded and no system catalog is reseeded to repair a user app.
@@ -106,7 +124,8 @@ static int CheckExtensionRecords(NSArray<NSDictionary *> *candidates,
                 BOOL valid =
                     [identifier isEqualToString:expectedIdentifier] &&
                     platform == 1 &&
-                    [recordURL.path isEqualToString:url.path];
+                    (!strcmp(kind, "user") ? MacWSUserBundleMatchesURL(url.path, recordURL)
+                                           : [recordURL.path isEqualToString:url.path]);
                 if (!valid) {
                     failedExpected = expectedIdentifier;
                     failedIdentifier = identifier;

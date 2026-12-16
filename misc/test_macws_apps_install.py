@@ -56,6 +56,54 @@ class Guest(unittest.TestCase):
 
 
 class ImportBoundaries(Guest):
+    def test_zip_preserves_in_bundle_sidecars_as_data_only(self):
+        resource = "Folder/Example.app/Contents/Resources/说明.txt"
+        companion = resource.replace("说明", "._说明")
+        metadata = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X" + bytes(128)
+        sidecar = zipfile.ZipInfo(companion)
+        sidecar.create_system = 0
+        sidecar.external_attr = 0x20
+        with zipfile.ZipFile(self.zip, "w") as z:
+            z.writestr(sidecar, metadata)
+            z.writestr(resource, b"original")
+            z.writestr("__MACOSX/" + companion, b"unrelated")
+            z.writestr("Folder/._Example.app", b"wrapper")
+            z.writestr("Folder/Example.app/Icon\r", b"")
+            z.writestr("Folder/Example.app/._Icon\r", metadata)
+            z.writestr("Other.app/Contents/._notice", b"other")
+            z.writestr("Other.app/Contents/notice", b"text")
+        with self.assertRaises(archive.ZipChoices) as choices:
+            archive.extract(self.zip, self.apps, selected=None)
+        self.assertEqual(choices.exception.paths, ["Folder/Example.app", "Other.app"])
+        missing = archive.extract(self.zip, self.apps, selected="Folder/Example.app")
+        self.assertNotIn(companion, missing)
+        saved = self.apps / companion
+        self.assertEqual(saved.read_bytes(), metadata)
+        self.assertEqual(stat.S_IMODE(saved.stat().st_mode), 0o644)
+        self.assertEqual((self.apps / resource).read_bytes(), b"original")
+        self.assertFalse((self.apps / "__MACOSX").exists())
+        self.assertFalse((self.apps / "Folder/._Example.app").exists())
+        self.assertTrue((self.apps / "Folder/Example.app/Icon\r").is_file())
+        self.assertFalse((self.apps / "Folder/Example.app/._Icon\r").exists())
+        self.assertFalse((self.apps / "Other.app").exists())
+
+    def test_zip_sidecars_share_boundaries_and_never_become_executable(self):
+        for mode in (stat.S_IFREG | 0o755, stat.S_IFREG | 0o4644, stat.S_IFLNK | 0o644,
+                     stat.S_IFDIR | 0o755, stat.S_IFIFO | 0o644):
+            with self.subTest(mode=mode):
+                entry = zipfile.ZipInfo("App.app/Contents/._demo")
+                entry.create_system = 3
+                entry.external_attr = mode << 16
+                with zipfile.ZipFile(self.zip, "w") as z:
+                    z.writestr(entry, b"demo")
+                self.reject(self.zip, "普通文件")
+        for name in ("App.app/../._x", "App.app/._X", "App.app/._x/y"):
+            with self.subTest(name=name):
+                with zipfile.ZipFile(self.zip, "w") as z:
+                    z.writestr("App.app/._x", b"a")
+                    z.writestr(name, b"b")
+                self.reject(self.zip, "路径")
+
     def test_paths_and_name_collisions(self):
         for path in ("", ".", "..", "/App", "App/../outside", "App//file", "App/./file",
                      "App\\file", "App\x00file", "App\nfile", "é" * 128, "a/" * 65 + "b"):

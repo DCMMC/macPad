@@ -40,6 +40,19 @@ def _zip_image(path: str) -> bool:
             and not path.split("/")[-1].startswith("._") and not bundle_root(path))
 
 
+def _zip_sidecar(name: str) -> bool:
+    # A vendor can store real files named ._foo inside the bundle, including
+    # AppleDouble metadata. Keep these as ordinary data, never apply xattrs.
+    # Finder's separate __MACOSX tree and siblings of an app stay excluded.
+    parent, _, leaf = name.rpartition("/")
+    if leaf == "._Icon\r" and parent.lower().endswith(".app"):
+        # Keep Finder's companion metadata out of the filesystem. Only
+        # the empty Icon marker has a control-character exception.
+        return False
+    return (leaf.startswith("._") and not name.startswith("__MACOSX/")
+            and bool(bundle_root(parent)))
+
+
 def _write(tree, name, kind, stream, size, mode, symlink=None):
     if not _wanted(name):
         copy_exact(stream, size)
@@ -130,6 +143,7 @@ def _zip_member_name(item):
         if (item.flag_bits & 0x800 or original.endswith("/") != name.endswith("/")
                 or original.startswith("./") != name.startswith("./")
                 or len(left) != len(right) or _wanted(old) != _wanted(new)
+                or _zip_sidecar(old) != _zip_sidecar(new)
                 or _zip_image(old) != _zip_image(new)
                 or not all(_same_zip_component(a, b) for a, b in zip(left, right))):
             raise ValueError("ZIP Unicode 路径与原始文件名冲突")
@@ -192,7 +206,8 @@ def _unpack_zip(archive, tree, reader, selected):
     images, members = [], []
     for item in items:
         name = _zip_member_name(item)
-        if not _wanted(name):
+        sidecar = _zip_sidecar(name)
+        if not _wanted(name) and not sidecar:
             if _zip_image(name):
                 images.append((item, name))
             continue
@@ -204,6 +219,10 @@ def _unpack_zip(archive, tree, reader, selected):
         # Require unambiguous attributes for the one control-character
         # exception, including archives declaring a non-Unix creator.
         raw_mode = item.external_attr >> 16
+        if sidecar and (kind != "-" or item.external_attr & 0x10
+                        or stat.S_IFMT(raw_mode) not in (0, stat.S_IFREG)
+                        or raw_mode & 0o7111):
+            raise ValueError("ZIP 应用内的 ._ 附属文件必须是不可执行的普通文件")
         parts_of(name, icon_file=(kind == "-" and item.file_size == 0
                                   and not item.external_attr & 0x10
                                   and stat.S_IFMT(raw_mode) in (0, stat.S_IFREG)
@@ -214,12 +233,16 @@ def _unpack_zip(archive, tree, reader, selected):
         if root and name != root and not name.startswith(root + "/"):
             continue
         with archive.open(item) as f:
-            _write(tree, name, kind, f, item.file_size, mode)
+            if _zip_sidecar(name):
+                tree.file(name, f, item.file_size, mode)
+            else:
+                _write(tree, name, kind, f, item.file_size, mode)
             if f.read(1):
                 raise ValueError("ZIP 文件大小与目录不匹配")
         # A DOS entry can carry only DOS attributes. Do not infer missing
         # permissions from a staged 0644 mode, which may be intentional.
-        if item.create_system == 0 and not item.external_attr >> 16 and not item.is_dir():
+        if (item.create_system == 0 and not item.external_attr >> 16 and not item.is_dir()
+                and not _zip_sidecar(name)):
             missing_modes.add(name)
     # Preserve direct apps (including their own .dmg resources) and flat
     # installers regardless of ZIP order. Never open an unrelated disk image.

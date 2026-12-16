@@ -219,6 +219,46 @@ int main(int argc, const char **argv) { @autoreleasepool {
         os.mkfifo(result)
         check()
 
+    def test_provider_and_file_url_must_identify_the_same_import(self):
+        self.plist.write_bytes(plistlib.dumps({"CFBundleExecutable": self.launcher.name}))
+        inbox = "/Users/Shared/MacWS Imports/"
+        batch = "6117A448-B351-4750-B080-2C4BA3487215"
+        parent = self.root / inbox[1:] / batch
+        parent.mkdir(parents=True)
+        result = self.root / "handler.plist"
+
+        def check(requested, reported, accepted=False):
+            result.write_bytes(plistlib.dumps({"application_path": self.app,
+                                               "document_path": reported},
+                                              fmt=plistlib.FMT_BINARY))
+            reply = subprocess.run([self.probe, self.root, result, requested],
+                                   capture_output=True, text=True, timeout=3)
+            self.assertEqual(reply.returncode, 0 if accepted else 1, (requested, reported))
+
+        for name in ("Café.txt", "한글.txt"):
+            original = inbox + batch + "/" + name
+            other = unicodedata.normalize("NFD", original)
+            check(original, other)  # No file exists.
+            item = parent / name
+            item.touch()
+            if not (self.root / other[1:]).exists():
+                (self.root / other[1:]).touch()
+                check(original, other)
+                continue
+            check(original, other, True)
+            check(other, original, True)
+            check(original, other.upper())
+            check(original, other + "\0")
+            check(original, [other])
+            check(original, other.replace(batch, batch + "/../" + batch))
+            check(original, other.replace(batch, batch[:-1] + "6"))
+            item.unlink()
+            item.symlink_to(self.launcher)
+            check(original, other)
+            item.unlink()
+            item.mkdir()
+            check(original, other)
+
     def test_ventura_document_handler_requires_exact_cryptex_copy(self):
         self.plist.write_bytes(plistlib.dumps({"CFBundleExecutable": self.launcher.name}))
         safari = "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"

@@ -10,7 +10,8 @@
 typedef struct {
     const char *rootFS;
     NSString *(*defaultHandler)(NSString *document, NSString **message);
-    BOOL (*launch)(const char *application, NSString **executable, NSString **message);
+    BOOL (*launch)(const char *application, BOOL userImport,
+                   NSString **executable, NSString **message);
     pid_t (*owner)(NSString *executable);
     BOOL (*waitForEndpoint)(pid_t pid, NSTimeInterval timeout);
     BOOL (*send)(pid_t pid, MacWSInputRecord *record, int *error);

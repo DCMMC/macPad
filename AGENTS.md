@@ -328,6 +328,26 @@ Application-specific memory:
 
 **Workspace signing history and Control Center imports**
 
+- [M1 import and session evidence](docs/evidence/macpad-import-ownership-20261216.md)
+  on December 16. The daemon answered its health check. Its log included
+  the prepared editor's two plugin hosts and no original download path.
+  Restoring all 69 in-bundle ZIP sidecars brought the vendor comparison to
+  152/152 matching file digests. The independent AMFI rejection persisted.
+  Preserve these files as non-executable data only. Keep SharedSupport/bin
+  within the same inspection budgets. A reader format listing alone cannot
+  establish a DMG launch. The APFS trial used a copy of Ventura Preview.
+- Accept alternate Unicode spellings of an imported leaf only after
+  verifying the exact regular file under the guest root. A new generic
+  system handler for one canonical mobile-owned import uses UID 501.
+  Preserve live sessions and fixed launch profiles. The root copy fallback
+  hands off only its own verified, open descriptor. An old root-owned save
+  is outside that change. Verify saved bytes and the other editor's view.
+- The opt-in AppKit controls on M1 distinguished a successful loopback,
+  named application service lookup error 3, HTML import Cocoa 4099 and
+  explicit WebKit service denials. Keep those outcomes separate. A desktop
+  Mac passed all four. Safari in the mobile session remained blank with
+  offline content, example.com and apple.com.
+
 - The workspace historically used `postinst.sh` for deployment,
   `sign_installed.sh` for installed software and `autosignd` for on-demand
   signing. The Guide records [Office and Valheim installation](https://github.com/DCMMC/MacWSBootingGuide/blob/cb2db2f34f57d2e87d319a64a3182f58e4cae433/docs/evidence/app-smoke-20260810/README.md)

@@ -1,5 +1,6 @@
 """Native streaming-copy checks and Open-In integration contracts."""
 import hashlib
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -10,6 +11,66 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class FileImportTests(unittest.TestCase):
+    def test_daemon_provider_copy_hands_off_only_its_verified_private_descriptor(self):
+        daemon = (ROOT / "macwshostd/main.m").read_text()
+        copy = daemon[daemon.index("static BOOL CopyProviderFileForHost("):
+                      daemon.index("static void ServeProviderFileRequest(")]
+        fixture = r'''
+#import <Foundation/Foundation.h>
+#include <assert.h>
+#include <fcntl.h>
+#include "macws_file_copy.h"
+static const char *kProviderImportRoot;
+static const char *expectedPath;
+static int transfers;
+static BOOL fail;
+static int transfer(int fd, uid_t uid, gid_t gid) {
+    struct stat path, file;
+    assert(!lstat(expectedPath, &path) && !fstat(fd, &file));
+    assert(file.st_dev == path.st_dev && file.st_ino == path.st_ino);
+    assert(S_ISREG(file.st_mode) && (file.st_mode & 0777) == 0600);
+    assert(file.st_size == 5 && uid == 501 && gid == 501);
+    char data[5];
+    assert(pread(fd, data, 5, 0) == 5 && !memcmp(data, "ready", 5));
+    ++transfers;
+    if (fail) { errno = EPERM; return -1; }
+    return 0;
+}
+#define fchown transfer
+#define MacWSProviderSourcePathAllowed(path) YES
+#define MacWSProviderDestinationPathAllowed(path) YES
+''' + copy + r'''
+int main(int argc, char **argv) { @autoreleasepool {
+    kProviderImportRoot = argv[1];
+    expectedPath = argv[3];
+    uint64_t bytes = 0;
+    NSString *source = @(argv[2]), *destination = @(argv[3]);
+    fail = YES;
+    assert(!CopyProviderFileForHost(source, destination, &bytes, NULL));
+    assert(!bytes && transfers == 1 && access(expectedPath, F_OK) < 0 && errno == ENOENT);
+    fail = NO;
+    assert(CopyProviderFileForHost(source, destination, &bytes, NULL));
+    assert(bytes == 5 && transfers == 2);
+    assert(!CopyProviderFileForHost(source, destination, &bytes, NULL));
+    assert(transfers == 2);
+    return 0;
+} }
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            probe, source, folder = base / "stage", base / "source", base / "imports"
+            batch = folder / "batch"
+            batch.mkdir(parents=True)
+            source.write_bytes(b"ready")
+            before = source.stat()
+            subprocess.run(["clang", "-x", "objective-c", "-", "-fobjc-arc",
+                            "-Wno-deprecated-declarations", "-framework", "Foundation",
+                            "-I", ROOT / "include", "-o", probe], input=fixture,
+                           text=True, check=True)
+            subprocess.run([probe, folder, source, batch / "result"], timeout=6, check=True)
+            self.assertTrue(os.path.samestat(source.stat(), before))
+            self.assertEqual((batch / "result").read_bytes(), b"ready")
+
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()

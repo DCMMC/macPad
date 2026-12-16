@@ -2,6 +2,8 @@
 #import "../MacWSHostLog.h"
 #import "../../include/macws_app_bundle.h"
 
+#import "../../include/macws_import_path.h"
+
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -152,6 +154,32 @@ int MacWSLockUserApplication(const char *rootFS, NSString *executable,
     return library;
 }
 
+// The provider may supply NFC while the Ventura file URL returns NFD.
+// Only the leaf of an imported document may change spelling. Compare the
+// original UTF-8 bytes on disk, without another Foundation normalization.
+static BOOL SameHandlerDocument(const char *rootFS, NSString *document, id value) {
+    if (![value isKindOfClass:NSString.class]) return NO;
+    NSString *reported = value;
+    if ([document isEqual:reported]) return YES;
+    if (!MacWSIsImportedDocument(document) || !MacWSIsImportedDocument(reported) ||
+        ![document.decomposedStringWithCanonicalMapping
+            isEqual:reported.decomposedStringWithCanonicalMapping]) return NO;
+    if (![document.stringByDeletingLastPathComponent
+            isEqual:reported.stringByDeletingLastPathComponent]) return NO;
+
+    int root = open(rootFS, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (root < 0) return NO;
+    struct stat first, second;
+    const char *a = document.UTF8String, *b = reported.UTF8String;
+    BOOL same = a && b &&
+        !fstatat(root, a + 1, &first, AT_SYMLINK_NOFOLLOW_ANY) &&
+        !fstatat(root, b + 1, &second, AT_SYMLINK_NOFOLLOW_ANY) &&
+        S_ISREG(first.st_mode) && S_ISREG(second.st_mode) &&
+        first.st_dev == second.st_dev && first.st_ino == second.st_ino;
+    close(root);
+    return same;
+}
+
 NSString *MacWSReadDocumentHandler(const char *rootFS, NSString *file,
                                     NSString *document) {
     int fd = open(file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -168,7 +196,7 @@ NSString *MacWSReadDocumentHandler(const char *rootFS, NSString *file,
     id result = [NSPropertyListSerialization propertyListWithData:data
         options:NSPropertyListImmutable format:NULL error:NULL];
     if (![result isKindOfClass:NSDictionary.class] ||
-        ![result[@"document_path"] isEqual:document]) return nil;
+        !SameHandlerDocument(rootFS, document, result[@"document_path"])) return nil;
     NSString *app = result[@"application_path"];
     if (![app isKindOfClass:NSString.class] || !app.isAbsolutePath ||
         ![app.pathExtension.lowercaseString isEqual:@"app"] ||

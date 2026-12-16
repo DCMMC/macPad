@@ -213,6 +213,14 @@ def inspect_components(contents, main, check, *, stable=False, plugins=False):
             entries(fd, "Versions", version, path)
             locations(fd, path, aliases=True)
 
+    def drain_tool_dirs():
+        # Reopen from Contents without retaining any DirEntry.
+        while tool_dirs:
+            path, expected, depth = tool_dirs.popleft()
+            entries(contents, "/".join(path[1:]),
+                    lambda fd, item, prefix: tool_or_bundle(fd, item, prefix, depth),
+                    expected=expected)
+
     try:
         locations(contents)
         entries(contents, "Frameworks", framework)
@@ -229,13 +237,16 @@ def inspect_components(contents, main, check, *, stable=False, plugins=False):
                     record("plugin", name, check(parent, name, loader, loose=False, plugin=True))
             if len(optional_plugins) > attempts:
                 raise _LimitReached
-        # A breadth-first tail keeps existing helpers and plug-ins first in
-        # all budgets. Reopen from Contents without retaining any DirEntry.
-        while tool_dirs:
-            path, expected, depth = tool_dirs.popleft()
-            entries(contents, "/".join(path[1:]),
-                    lambda fd, item, prefix: tool_or_bundle(fd, item, prefix, depth),
-                    expected=expected)
+        # Preserve the selection of nested tools from earlier importers,
+        # including their ZIP mode provenance, before charging new roots.
+        drain_tool_dirs()
+        if plugins:
+            # Some apps ship command-line tools in SharedSupport/bin.
+            # Do not search the surrounding data directory or register
+            # nested bundles there as services.
+            entries(contents, "SharedSupport/bin",
+                    lambda fd, item, prefix: tool_or_bundle(fd, item, prefix, 1))
+            drain_tool_dirs()
     except InterruptedError:
         raise
     except OSError:

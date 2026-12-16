@@ -52,6 +52,41 @@ class ProbeEvidence(unittest.TestCase):
 
 @unittest.skipUnless(NATIVE, "Apple silicon developer tools and an ordinary user required")
 class NativeProbe(unittest.TestCase):
+    def test_lookup_classifier_discloses_only_a_bounded_numeric_error(self):
+        sources = Path(probe.__file__).resolve().parents[1] / "macwsworkspacectl"
+        driver = r"""
+#import "MacWSServiceCheck.h"
+int main(void) { @autoreleasepool {
+    (void)MacWSCheckProbeLoopback;
+    (void)MacWSCheckProbeService;
+    NSString *marker = @"failed at lookup with error ";
+    NSString *sample = @"The connection to service named example was invalidated: "
+                        "failed at lookup with error 159 - private reason /private/secret";
+    for (id debug in @[sample, [marker stringByAppendingString:@"3."],
+            @"private reason", @42, @{}, @"otherfailed at lookup with error 123",
+            [marker stringByAppendingString:@"123456 - private reason"],
+            [marker stringByAppendingString:@"12abc"], [marker stringByAppendingString:@"-2"],
+            [sample stringByAppendingString:sample],
+            [sample stringByPaddingToLength:2100 withString:@"x" startingAtIndex:0]]) {
+        NSDictionary *info = @{NSDebugDescriptionErrorKey:debug};
+        for (NSString *domain in @[NSCocoaErrorDomain, NSOSStatusErrorDomain]) {
+            for (NSNumber *code in @[@4099, @4097]) {
+                NSError *error = [NSError errorWithDomain:domain code:code.integerValue userInfo:info];
+                NSString *result = MacWSProbeLookupError(error);
+                if (result) puts(result.UTF8String);
+            }
+        }
+    }
+} }
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "classify"
+            subprocess.run(["xcrun", "clang", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
+                            "-framework", "AppKit", "-I", sources, "-x", "objective-c", "-",
+                            "-o", binary], input=driver, text=True, check=True, timeout=60)
+            result = subprocess.run([binary], check=True, text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.stdout.splitlines(), ["159", "3"] + ["unknown"] * 9)
+
     def test_direct_service_control_requires_the_exact_fixture_and_worker(self):
         if os.stat("/dev/console").st_uid != os.getuid():
             self.skipTest("requires a logged-in Aqua session")
@@ -86,6 +121,26 @@ class NativeProbe(unittest.TestCase):
             self.assertRegex(reply, rf"\Aservice-check pid=([1-9]\d*) uid={os.getuid()} phase=request\n"
                                     r"service-check pid=\1 phase=reply worker=[1-9]\d* code=0 cocoa=0\n\Z")
             self.assertNotIn("WorkspaceProbe", reply)
+            run(ctl, 64, "appkit")
+            run(client, 64, "appkit", "other.service")
+            self.assertRegex(run(client, 0, "appkit"),
+                             rf"\Aservice-app pid=([1-9]\d*) uid={os.getuid()} identity=matched launched=1 attached=0\n"
+                             rf"service-check pid=\1 uid={os.getuid()} phase=request\n"
+                             r"service-check pid=\1 phase=reply worker=[1-9]\d* code=0 cocoa=0\n\Z")
+            for binary, identity in ((ctl, "standalone"), (client, "matched")):
+                local = subprocess.check_output([binary, "verify-probe-loopback", "appkit"],
+                                                text=True, timeout=12)
+                self.assertRegex(local, rf"\Aloopback-app pid=([1-9]\d*) uid={os.getuid()} "
+                                 rf"identity={identity} launched=1 attached=0\n"
+                                 rf"loopback-check pid=\1 uid={os.getuid()} phase=request\n"
+                                 r"loopback-check pid=\1 phase=reply self=\1 code=0 cocoa=0\n\Z")
+                html = subprocess.check_output([binary, "verify-html-import", "appkit"],
+                                               text=True, timeout=15)
+                self.assertRegex(html, rf"\Ahtml-app pid=([1-9]\d*) uid={os.getuid()} "
+                                 rf"identity={identity} launched=1 attached=0\n"
+                                 r"content-check pid=\1 source=html step=appkit\n"
+                                 r"content-check pid=\1 source=html step=import\n"
+                                 r"content-check pid=\1 source=html step=matched\n\Z")
             content = app / "Contents/XPCServices/ProbeEcho.xpc/Contents"
             plist = content / "Info.plist"
             original = plist.read_bytes()
@@ -102,6 +157,7 @@ class NativeProbe(unittest.TestCase):
             image.rename(content / "MacOS/alias")
             image.symlink_to("alias")
             run(client, 65)
+            run(client, 65, "appkit")
             content.rename(content.with_name("Renamed"))
             run(client, 66)
 

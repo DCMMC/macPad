@@ -79,6 +79,7 @@ def rules(pid):
         "probe-service-reply": rf"service-check pid={pid} phase=reply worker=(?P<worker>[1-9][0-9]{{0,9}})"
                                r" code=0 cocoa=0",
         "probe-service-invalid": rf"service-check pid={pid} phase=error worker=0 code=4099 cocoa=1",
+        "probe-service-lookup": rf"service-lookup pid={pid} error=(?P<number>[1-9][0-9]{{0,4}}|unknown)",
         "probe-loopback-invalid": rf"loopback-check pid={pid} phase=error self=0 code=4099 cocoa=1",
         "html-import-invalid": rf"html-import pid={pid} cocoa=1 code=4099 depth=[0-2] "
                                r"service=(?:unknown|com\.apple\.[a-zA-Z0-9_.-]{1,118})",
@@ -91,6 +92,10 @@ def rules(pid):
                                    r"credentials-refused|redirect-refused|too-large|unexpected-response|timeout) "
                                    r"status=(?:0|[1-5][0-9]{2}) bytes=[0-9]{1,5} timeout=[01] code=-?[0-9]{1,10}",
     }
+    for name in ("service", "loopback", "html"):
+        expressions[f"probe-{name}-app"] = (
+            rf"{name}-app pid={pid} uid=[1-9][0-9]{{0,9}} "
+            r"identity=(?P<identity>matched|standalone|unverified|mismatch) launched=1 attached=0")
     for source in ("local", "https"):
         prefix = rf"web-check pid={pid} source={source} phase="
         expressions[f"webkit-{source}-rendered"] = prefix + "content-rendered timeout=0 code=0"
@@ -230,6 +235,12 @@ def summarize(pid, data, truncated=False, *, services=None):
                 if label == "web-app":
                     mode = "window" if match["attached"] == "1" else "appkit"
                     label = f"web-app-{match['identity']}-{mode}"
+                elif label.endswith("-app"):
+                    label = f"{label}-{match['identity']}"
+                elif label == "probe-service-lookup":
+                    # Keep the number as evidence only. This record has
+                    # no framework name and cannot identify a policy denial.
+                    label = f"{label}-{match['number']}"
                 if label.endswith("-progress"):
                     label = label + "-" + match["last"]
                 counts[label] += 1

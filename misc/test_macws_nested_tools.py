@@ -47,6 +47,38 @@ class NestedTools(fixtures.Guest):
     def pages(self):
         return install._component_pages(self.app, self.main.name, self.app.name, set())[0]
 
+    def test_shared_support_bin_is_a_tool_root_not_an_application_library(self):
+        helper = self.tool("SharedSupport/bin/Worker", image(load("@loader_path/Lib.dylib")))
+        self.tool("SharedSupport/bin/subdir/Tool")
+        self.tool("SharedSupport/bin/Unavailable.xpc/Contents/MacOS/Unavailable")
+        self.tool("SharedSupport/Resources/Script")
+        self.tool("SharedSupport/bin/README", b"data")
+        helper.with_name("Alias").symlink_to("Worker")
+        report = self.inspect()
+        self.assertEqual((report["count"], report["attention"]), (2, 1))
+        self.assertEqual(report["samples"][0]["name"], "Worker")
+        helper.with_name("Lib.dylib").touch()
+        self.assertEqual(self.inspect()["attention"], 0)
+        with patch.object(install, "verify_stream", return_value=True):
+            self.assertEqual(self.pages()["matched"], 2)
+        with patch.object(components, "_MAX_COMPONENTS", 1):
+            self.assertTrue(self.pages()["truncated"])
+        os.rename(helper.parent, helper.parent.with_name("Saved"))
+        helper.parent.symlink_to("Saved")
+        self.assertEqual(self.inspect()["count"], 0)
+
+    def test_large_support_bin_cannot_displace_existing_nested_helpers(self):
+        original = self.tool("Helpers/bin/Worker")
+        for index in range(8):
+            self.tool(f"SharedSupport/bin/Tool{index}")
+        with patch.object(components, "_MAX_ENTRIES", 8), \
+                patch.object(install, "verify_stream", return_value=True) as check:
+            report = self.pages()
+            self.assertTrue(report["truncated"])
+            self.assertEqual(report["matched"], 1)
+            check.assert_called_once()
+            self.assertTrue(os.path.samestat(check.call_args.args[1], original.stat()))
+
     def test_nested_loader_identity_and_advisory_results(self):
         helper = self.tool("MacOS/bin/codec/Decoder", image(load("@loader_path/Private.dylib")))
         self.main.with_name("Private.dylib").touch()

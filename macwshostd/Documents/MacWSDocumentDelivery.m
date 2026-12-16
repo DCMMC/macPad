@@ -2,6 +2,7 @@
 #import "../MacWSHostLog.h"
 #import "../Applications/MacWSProcessGeneration.h"
 #import "../../include/macws_app_bundle.h"
+#import "../../include/macws_import_path.h"
 #include "../../include/macws_control_protocol.h"
 
 #include <errno.h>
@@ -16,7 +17,7 @@
 #include <unistd.h>
 
 static NSArray<NSString *> *ValidatedDocumentPaths(
-        xpc_object_t request, const char *rootFS, NSString **message) {
+        xpc_object_t request, const char *rootFS, BOOL *userImport, NSString **message) {
     xpc_object_t values = xpc_dictionary_get_value(
         request, MACWS_CONTROL_KEY_DOCUMENT_PATHS);
     if (!values || xpc_get_type(values) != XPC_TYPE_ARRAY) {
@@ -59,6 +60,13 @@ static NSArray<NSString *> *ValidatedDocumentPaths(
             if (message) *message = @"文稿不在受控 macOS 根目录内，或不是普通文件";
             return nil;
         }
+        // A single Open In copy can be opened in its owner's login.
+        // The caller cannot select a UID. Ignore aliases and path rewrites.
+        if (count == 1 && status.st_uid == 501 && [rootPath isEqual:@(requested)] &&
+            MacWSIsImportedDocument(rootPath) &&
+            [[@(resolved + rootLength) decomposedStringWithCanonicalMapping]
+                isEqual:rootPath.decomposedStringWithCanonicalMapping])
+            *userImport = YES;
         [paths addObject:rootPath];
     }
     return paths;
@@ -252,7 +260,9 @@ static BOOL SameDocumentEndpoint(const MacWSDocumentServices *services, NSString
 BOOL MacWSDeliverDocuments(xpc_object_t request, const MacWSDocumentServices *services,
                            pid_t *targetPIDOut, NSString **message) {
     if (targetPIDOut) *targetPIDOut = 0;
-    NSArray<NSString *> *paths = ValidatedDocumentPaths(request, services->rootFS, message);
+    BOOL userImport = NO;
+    NSArray<NSString *> *paths = ValidatedDocumentPaths(request, services->rootFS,
+                                                       &userImport, message);
     if (!paths) return NO;
     const char *applicationPath = xpc_dictionary_get_string(
         request, MACWS_CONTROL_KEY_APP_PATH);
@@ -262,8 +272,7 @@ BOOL MacWSDeliverDocuments(xpc_object_t request, const MacWSDocumentServices *se
     if (!applicationPath || !*applicationPath) {
         // Open-In submits one imported document per transaction. Finder's
         // existing explicit-app, multi-document transaction is unchanged.
-        if (paths.count != 1 ||
-            ![paths.firstObject hasPrefix:@"/Users/Shared/MacWS Imports/"]) {
+        if (paths.count != 1 || !MacWSIsImportedDocument(paths.firstObject)) {
             if (message) *message = @"自动打开方式仅接受一个已导入的文稿";
             return NO;
         }
@@ -273,7 +282,7 @@ BOOL MacWSDeliverDocuments(xpc_object_t request, const MacWSDocumentServices *se
         applicationPath = resolvedApplication.fileSystemRepresentation;
     }
     NSString *rootPath = nil;
-    if (!services->launch(applicationPath, &rootPath, message)) return NO;
+    if (!services->launch(applicationPath, userImport, &rootPath, message)) return NO;
     pid_t targetPID = services->owner(rootPath);
     DocumentEndpoint owner;
     if (!services->waitForEndpoint(targetPID, 2.0) ||
@@ -337,8 +346,13 @@ BOOL MacWSDeliverDocuments(xpc_object_t request, const MacWSDocumentServices *se
             break;
         case DocumentReplyDeclined:
             outcome = @"appkit-declined";
-            if (message) *message = paths.count == 1 ? @"目标应用拒绝了本次打开请求"
-                : @"目标应用未接受全部文稿，部分文稿可能已打开";
+            if (message) {
+                *message = paths.count == 1 ? @"目标应用拒绝了本次打开请求"
+                    : @"目标应用未接受全部文稿，部分文稿可能已打开";
+                if (owner.process.uid == 501 && !userImport)
+                    *message = [*message stringByAppendingString:
+                        @"。应用以普通用户运行，请检查文稿的读取权限。"];
+            }
             break;
         case DocumentReplyInvalid:
             outcome = @"ack-invalid";
@@ -360,5 +374,8 @@ BOOL MacWSDeliverDocuments(xpc_object_t request, const MacWSDocumentServices *se
     if (targetPIDOut) *targetPIDOut = targetPID;
     if (message) *message = [NSString stringWithFormat:
         @"已由目标应用接收 %lu 个文稿", (unsigned long)paths.count];
+    if (message && userImport && owner.process.uid == 0)
+        *message = [*message stringByAppendingString:
+            @"。当前应用以管理员身份运行，保存后其他应用可能无法读取。"];
     return YES;
 }
