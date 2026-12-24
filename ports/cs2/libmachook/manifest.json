@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "base_commit": "f5f226730ce861003d93fe3c032b687b849e335e",
-  "patch_sha256": "15153b416761fd6a21b4859d374d6056ce39dd8f898bce0559cc7293152f4989",
+  "patch_sha256": "4cd62a827810c0e3116aee96c66fa7db42f8dec95488c2416dad508288e43400",
   "files": {
     "libmachook/AppInputBridge.m": {
       "before_sha256": "bf8dcc5cfeef3a6f3184f83b3cf329748408b860f3baa1e98f6516b132a63d8a",
@@ -9,7 +9,7 @@
     },
     "libmachook/mac_hooks.m": {
       "before_sha256": "7d5c99be8475141dd4590d0e6b148551bb84bcf328ff52f75088c249153aa237",
-      "after_sha256": "48aed6ef5b5f854369847895ddae278be76804d67a4e69810a0e27ecb9ca97c5"
+      "after_sha256": "3b87c8516adbd449032b14171e69c8b239cf57a670a4a2d31650fbf43554131f"
     },
     "include/macws_game_buttons.h": {
       "before_sha256": null,
@@ -28,7 +28,7 @@
       "after_sha256": "69bde68faf9d73d12206cb49b056220a53acf458ad09778aba712a95b961cea5"
     }
   },
-  "prior_game_hook_sha256": "484ba9822a0d3f5a1d8453215704ef951b36ab1410f14f584274bb524f931af4",
-  "game_input_hook_sha256": "2b78780f0e4694792a3e9a82824b9651b63e55af292a21622013c0d25bb11e44",
+  "prior_game_hook_sha256": "2b78780f0e4694792a3e9a82824b9651b63e55af292a21622013c0d25bb11e44",
+  "game_input_hook_sha256": "2977e9727a50f26c6dbfd6ebf8b04e010a1b9aa34d23b7749fe487314587de5a",
   "base_repository": "https://github.com/DCMMC/MacWSBootingGuide.git"
 }

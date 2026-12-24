@@ -1,5 +1,5 @@
 // Local macOS executable only. The Python replay substitutes the actual
-// prepared submit parser here and supplies synthetic command/list bytes.
+// prepared submit parser here and supplies compute and render fixtures.
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -135,6 +135,34 @@ int main(void) {
     CHECK(cmd[command_size] == 0xa5 && list[list_size] == 0x5a);
     CHECK(fwrite(cmd, 1, compact_size, stdout) == compact_size);
     CHECK(fwrite(list, 1, list_size, stdout) == list_size);
+
+    // Reuse the same high-address owner. A type-9 prefix wraps a two-entry
+    // render command. A count mismatch must leave both logical ends intact.
+    unsigned char wrapped[0x868], nested[0x148];
+    CHECK(fread(wrapped, 1, sizeof(wrapped), stdin) == sizeof(wrapped));
+    CHECK(fread(nested, 1, sizeof(nested), stdin) == sizeof(nested));
+    wrapped[0x10 + 0x824] = 1;
+    memcpy(cmd, wrapped, sizeof(wrapped));
+    memcpy(list, nested, sizeof(nested));
+    cmd[sizeof(wrapped)] = 0xa5;
+    list[sizeof(nested)] = 0x5a;
+    state[6] = (uintptr_t)cmd + sizeof(wrapped);
+    state[0x328 / 8] = (uintptr_t)list + sizeof(nested);
+    CHECK(!inspect(sizeof(args), 1).fixed);
+    CHECK(!memcmp(cmd, wrapped, sizeof(wrapped)) && !memcmp(list, nested, sizeof(nested)));
+    CHECK(state[6] == (uintptr_t)cmd + sizeof(wrapped));
+    CHECK(state[0x328 / 8] == (uintptr_t)list + sizeof(nested));
+
+    cmd[0x10 + 0x824] = 2;
+    CHECK(inspect(sizeof(args), 1).fixed == 1);
+    CHECK(state[6] == (uintptr_t)cmd + 0x838);
+    CHECK(state[0x328 / 8] == (uintptr_t)list + 0x130);
+    CHECK(cmd[sizeof(wrapped)] == 0xa5 && list[sizeof(nested)] == 0x5a);
+    CHECK(macws_submit_bytes_are_zero(cmd + 0x838, 0x30));
+    CHECK(macws_submit_bytes_are_zero(list + 0x130, 0x18));
+    CHECK(!inspect(sizeof(args), 1).fixed);
+    CHECK(fwrite(cmd, 1, 0x838, stdout) == 0x838);
+    CHECK(fwrite(list, 1, 0x130, stdout) == 0x130);
     CHECK(mach_vm_deallocate(mach_task_self(), base, length) == KERN_SUCCESS);
     return 0;
 }

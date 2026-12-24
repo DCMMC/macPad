@@ -274,3 +274,28 @@ pid=45981 fps=48043.2 callback_hz=86.210 underrun_delta=0 lastaudible_delta=2883
 libc++abi: terminating due to uncaught exception of type std::__1::system_error: mutex lock failed: Invalid argument
 ocerz: bridge: the guest called abort
 ~~~
+
+### Subsequent desktop trials
+
+Runtime-confirmed via gameprocess_log.txt, steam-runtime.log and bounded
+hardware ring measurements on [desktop PID 73026](windowserver-pf550-games-20261225.md).
+PID 74098 reached the localized New East Asia menu. The audio queue
+retired without a short read before the same quit failure. The subsequent
+two runs enabled narrow bridge tracing and reached normal shutdown.
+No cause is assigned to the audio bridge, the mod or the desktop from
+this ordering. The uninstrumented base game returned to an empty playset.
+
+~~~text
+macPad HOI4 launcher pid=74100 window=42 languages=9 installed=4 skipped=0
+macPad HOI4 play version=1.12.14 language=l_simp_chinese workshop=1
+#### MACWS-AUDIO queue started pid=74098 source=44100 output=48000 frames=512
+pid=74098 fps=47998.9 callback_hz=86.131 underrun_delta=0 lastaudible_delta=288115037
+#### MACWS-AUDIO queue retired pid=74098 pulls=7538 short=0 errors=0
+libc++abi: terminating due to uncaught exception of type std::__1::system_error: mutex lock failed: Invalid argument
+[2026-12-24 12:40:29] AppID 394360 no longer tracking PID 74098, exit code 134
+[2026-12-24 12:46:57] AppID 394360 no longer tracking PID 74883, exit code 0
+[2026-12-24 12:49:13] AppID 394360 no longer tracking PID 75498, exit code 0
+pid=76006 fps=48004.4 callback_hz=86.141 underrun_delta=0 lastaudible_delta=768250135
+#### MACWS-AUDIO queue retired pid=76006 pulls=10710 short=0 errors=0
+[2026-12-24 12:53:08] AppID 394360 no longer tracking PID 76006, exit code 0
+~~~

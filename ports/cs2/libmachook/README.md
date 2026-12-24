@@ -36,7 +36,12 @@ shared input files and sealed source hashes too.
 the patch inventory. With the pinned commit in local Git history it also
 reconstructs and verifies each changed file. On macOS it compiles the
 prepared parser and exercises real high-address mappings in an isolated
-process, with synthetic commands and two callbacks referring to one owner.
+process, with synthetic compute commands and two callbacks referring to
+one owner. It then reuses that owner for a wrapped render command. Both
+the desktop and this optional profile must retain the second 0x18-byte
+entry, finish at 0x838 and set the logical list length to 0x130. A mismatch
+between the entry count and trailer size leaves both spans unchanged.
+See the [device observations](../../../docs/evidence/windowserver-pf550-games-20261225.md).
 The optional diagnostic `/tmp/macws_iogpu_error_diag` records bounded
 mapping examples and at most one raw error snapshot per process. Keep
 those files private. Production translation runs with this diagnostic off.

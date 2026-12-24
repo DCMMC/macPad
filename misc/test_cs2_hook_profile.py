@@ -45,7 +45,9 @@ def fixtures():
         struct.pack_into("<I", expected, off, value)
     for i in range(2):
         struct.pack_into("<II", segments, 0x18 + i * 0xa0, i * 0x1e0, (i + 1) * 0x1e0)
-    return before, expected * 2 + segments
+    wrapped = runpy.run_path(str(ROOT / "misc/test_agx_zero_depth.py"))
+    command, nested, direct, direct_list = wrapped["wrapped_fixture"]()
+    return before + command + nested, expected * 2 + segments + direct + direct_list
 
 
 class CS2HookProfile(unittest.TestCase):

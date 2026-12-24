@@ -225,3 +225,66 @@ The available unified logs from 01:20 to 01:54:56 on 25 December contained
 no matching GPU restart for that trial. The archive warned of incomplete
 metadata. WindowServer did report fresh resets later during Steam launches
 of another game, with CS2 closed. Keep the shared desktop diagnosis open.
+
+## Planting C4 in offline practice
+
+The user reported a correlation with planting C4. The older device-loss
+excerpts do not identify the match event. This test used a real plant in
+competitive practice on Dust II after changing maps from Overpass and
+Train deathmatch. Only local practice settings and the game's own console
+were used to choose sides, remove bots and add a T bot. No public server
+was joined. The test did not modify game content or save files.
+
+Runtime-confirmed via MacWSHostd.log, MacWSHost.log and launch.log
+(SHA-256 `5bd7de53f1d7a679f6ff0cec162e2f585bb3804bf320678474bca7897596a7d7`).
+Game PID 64029 used the 0434B836 hook and EB7D232F driver above with
+[WindowServer PID 60421](windowserver-pf550-games-20261225.md). No game
+callback error, duplicate presentation warning or device loss appeared
+among 119,092 clean callback records. Both the game and the desktop
+diagnostics were on. The game exited from its menu after 38 min 53 s.
+
+~~~text
+1798142005.733 cs2-launch-profile pid=64029 size=1280x800 audio=macpad job=UIKitApplication:com.macwsguide.cs2-offline
+1798142068.151 direct-drawable-heartbeat pid=64029 layer=181 drawable=1366x1024 canvas=2732x2048 identity=retained-live-fullscreen-canvas
+CSteam3Client::Shutdown
+1798144338.617 app-session exit id=cs2 pid=64029 witness=supervisor:path-or-process-absent
+~~~
+
+| Device time | Visible evidence in the exact window | Result |
+|---|---|---|
+| 03:56 | Overpass T side, motion and primary button. Ammo changed from 35 to 34. Train then loaded on CT side. | Both returned to menu. |
+| 04:09–04:10 | Held E at B, C4 on the ground, $800 to $1100, red timer, flash, round win, next spawn. | Completed. |
+| 04:15:22–04:16:41 | Released E during keypad input at B, resumed with E. Keypad frames at 04:15:55 and 04:15:57, $4600 to $4900, timer and explosion. | Completed. |
+| 04:23:21–04:24:09 | At A, held the finger route, released during keypad input, then held the indirect pointer route. $8400 to $8700, red timer, round win. | Completed. |
+| 04:25–04:29 | CT view, clock switched to planted indicator while covered, round transition. Planted indicator also visible in later rounds. | Continued. |
+
+These are Host input records and captured pixels. The held button tests
+used version 10 kind 28 with a full button mask and explicit release.
+An earlier ordinary touch down and up did not give visual evidence of
+a sustained hold and is excluded. The times are screenshot samples,
+not exact server event timestamps. The first run could not reproduce
+a crash simply by planting or observing a plant. It cannot establish
+which event preceded either earlier device loss.
+
+## Two-entry render commands in the pinned game profile
+
+The game hook builds from a separate source snapshot. The same leading
+wrapper code existed in that snapshot. The [local submit replay](../../ports/cs2/libmachook/submit-replay.c)
+now feeds the desktop's two-entry fixture through the complete prepared
+game parser. It verifies both logical ends, guard bytes, a second pass and
+the count-mismatch case. The replay uses a test allocation in its own
+macOS process. Runtime-confirmed via the December 25 local comparison
+of the former profile and the revised one. The output columns are
+source directory, exit code, stderr, byte count and exact output match.
+
+~~~text
+hook-final 1 line 2756 failed !inspect(sizeof(args), 1).fixed 1296 False
+pinned 0  3704 True
+~~~
+
+The updated signed arm64 game hook has UUID
+E1D11A46-2B0C-3EB9-A89A-FA58765169DF and SHA-256
+`2977e9727a50f26c6dbfd6ebf8b04e010a1b9aa34d23b7749fe487314587de5a`.
+The 17-path driver is unchanged. The measured PF550 allocator profile
+applies to the desktop build. A command length alone cannot prove that
+the optional game library encountered the same wrapper during a plant.

@@ -840,6 +840,14 @@ present has taken ownership. A successful offline run does not close
 the earlier online GPU fault. Separate game callbacks, Host presentation
 and WindowServer restart accounting.
 
+The [WindowServer trials](docs/evidence/windowserver-pf550-games-20261225.md)
+reproduced GPU restarts during Steam launches with CS2 closed. Preserve
+both trailer entries in the exact type-9 plus subtype-1 command. A
+0x820-byte control with one entry cannot size a two-entry submission.
+On the measured M2 build, keep eligible private PF550 render targets on
+the device's own allocator. Do not change explicit IOSurface imports or
+extend this profile to a different device without fresh layout controls.
+
 ### Optional CS2 rendering update (2026-12-14)
 
 The user confirmed rapid clicks work. Keep the installed input route intact.

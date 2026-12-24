@@ -254,35 +254,85 @@ diff --git a/libmachook/mac_hooks.m b/libmachook/mac_hooks.m
 -    return p >= 0x100000000ULL && p < user_limit &&
 -        bytes <= 0x10000 && p + bytes >= p && p + bytes <= user_limit;
 +    return macws_agx_submit_span(raw, bytes, 0x10000, VM_PROT_READ);
-@@ -20018,2 +20046,4 @@
+@@ -19744 +19772,7 @@
+-    if (!wrapper_ok || !subtype1_ok)
++    // The 0x858 form ends with a 0x10 header and two 0x18 entries.
++    // The count survives normalization at +0x804. The 0x820-byte iOS
++    // control cannot be used as the extent of this record.
++    // Check the exact shape before touching either buffer.
++    if (!wrapper_ok || !subtype1_ok ||
++        *(uint32_t *)(record + 0x24) != 2 * 0x18 ||
++        *(uint32_t *)(record + 0x824) != 2)
+@@ -19748,4 +19782 @@
+-    // First move the complete storage tail so no bytes are lost while the two
+-    // windows overlap; the wrapper-specific 0x18-byte suffix is removed only
+-    // by the independently validated flattening step below.  Work from the
+-    // higher original offset downward.
++    // Preserve the complete trailer while working from high to low offsets.
+@@ -19765,17 +19796,6 @@
+-    // The exact iOS-native PF550 control captured with the project LLDB on
+-    // 2026-07-29 is a direct subtype-1 KCMD of 0x820 bytes and a direct
+-    // 0x130-byte segment list
+-    // (SHA-256 b0e11e0d0177749a... / ffb991a1c94f9b4e...).  The failing
+-    // WindowServer submit has the same normalized record end (0x7f8), but
+-    // carries a 0x10 type-9 leading wrapper, a 0x18 larger record trailer,
+-    // and the matching 0x18 segment-list wrapper.  Runtime-confirmed A/B on
+-    // the actual arm64 WindowServer: retaining the wrappers produced 68
+-    // ProtectionViolation observations in the first bounded sample;
+-    // flattening exactly these three framing differences produced zero, then
+-    // delivered 4,200/4,200 clean PF80 VNC-copy completions, a full Retina
+-    // Terminal frame, and 16/16 visibly acknowledged keyboard events.  This
+-    // is protocol translation to the observed iOS-native layout, not an error
+-    // or completion bypass.
+-    memmove(commands, record, 0x820);
+-    memset(commands + 0x820, 0, total - 0x820);
+-    *(uint32_t *)(commands + 0x04) = 0x820;
++    // The 2026-07-29 PF550 control (b0e11e0d0177749a / ffb991a1c94f9b4e)
++    // establishes direct framing. Drop only the prefixes. On WindowServer
++    // the earlier 0x820 copy left count=2 but discarded entry two at +0x820.
++    total -= 0x10;
++    memmove(commands, record, total);
++    memset(commands + total, 0, 0x10);
+@@ -19786 +19806 @@
+-    *(uint32_t *)(segment_list + 0x1c) = 0x820;
++    *(uint32_t *)(segment_list + 0x1c) = (uint32_t)total;
+@@ -19788 +19807,0 @@
+-    total = 0x820;
+@@ -19803,2 +19822,3 @@
+-                "flatten=iOS-direct final=0x%zx\n",
+-                sequence, observed, total);
++                "flatten=iOS-direct final=0x%zx entries=%u last_gid=%#x\n",
++                sequence, observed, total, *(uint32_t *)(commands + 0x804),
++                *(uint32_t *)(commands + 0x828));
+@@ -20018,2 +20038,4 @@
 -    if (group_count > 64 ||
 -        (size_t)group_count > (SIZE_MAX - 0x20) / 0x40)
 +    // CS2 submit 13020 had two 65-group entries with 385 and 386
 +    // resources. Bound the walk by the enclosing list bytes and validate
 +    // every group's resource count before translating any command.
 +    if ((size_t)group_count > (available - 0x20) / 0x40)
-@@ -20022,2 +20051,0 @@
+@@ -20022,2 +20043,0 @@
 -    if (length > available)
 -        return NO;
-@@ -20638 +20666,2 @@
+@@ -20638 +20658,2 @@
 -            commands, total, macws_agx_opcode_zero_compat_enabled());
 +            commands, total, macws_agx_opcode_zero_compat_enabled(),
 +            macws_cs2_command_profile_enabled());
-@@ -20922,2 +20951,4 @@
+@@ -20922,2 +20943,4 @@
 -    for (uint32_t reverse = count; reverse > 0; reverse--) {
 -        uint32_t i = reverse - 1;
 +    size_t copied_through = 0;
 +    size_t removed = 0;
 +    uint32_t signal_index = 0;
 +    for (uint32_t i = 0; i < count; i++) {
-@@ -20961,0 +20993,3 @@
+@@ -20961,0 +20985,3 @@
 +        // Diagnostic A/B from CS2 submit 863. All independent subtype-1
 +        // layout anchors still apply before either zero window is removed.
 +        BOOL cs2_kcmd_diagnostic = macws_cs2_command_profile_enabled();
-@@ -20964 +20998 @@
+@@ -20964 +20990 @@
 -            macws_stray_agx_compat_enabled();
 +            (macws_stray_agx_compat_enabled() || cs2_kcmd_diagnostic);
-@@ -21012 +21046,6 @@
+@@ -21012 +21038,6 @@
 -            *(uint32_t *)(record + 0x304) == 0x100 &&
 +            (*(uint32_t *)(record + 0x304) == 0x100 ||
 +             (cs2_kcmd_diagnostic &&
@@ -290,23 +340,23 @@ diff --git a/libmachook/mac_hooks.m b/libmachook/mac_hooks.m
 +              (*(uint32_t *)(record + 0x308) == 0 ||
 +               *(uint32_t *)(record + 0x308) == 1 ||
 +               *(uint32_t *)(record + 0x308) == 2))) &&
-@@ -21390 +21429,2 @@
+@@ -21390 +21421,2 @@
 -                record, span, macws_agx_opcode_zero_compat_enabled());
 +                record, span, macws_agx_opcode_zero_compat_enabled(),
 +                macws_cs2_command_profile_enabled());
-@@ -21395 +21435,3 @@
+@@ -21395 +21427,3 @@
 -            !subtype3_resource_compat)
 +            !subtype3_resource_compat) {
 +            *(uint32_t *)(range + 0x00) = start - (uint32_t)removed;
 +            *(uint32_t *)(range + 0x04) = end - (uint32_t)removed;
-@@ -21396,0 +21439 @@
+@@ -21396,0 +21431 @@
 +        }
-@@ -21398,0 +21442,4 @@
+@@ -21398,0 +21434,4 @@
 +        if (removed && start > copied_through) {
 +            memmove(commands + copied_through - removed,
 +                    commands + copied_through, start - copied_through);
 +        }
-@@ -21400,9 +21447,2 @@
+@@ -21400,9 +21439,2 @@
 -            // Delete both macOS-only zero windows from the complete remaining
 -            // storage tail.  Later segments have already been normalized and
 -            // are intentionally shifted together with that tail.
@@ -318,18 +368,18 @@ diff --git a/libmachook/mac_hooks.m b/libmachook/mac_hooks.m
 -            total -= 0x10;
 +            memmove(record + 0x4c0, record + 0x4d0, span - 0x4d0);
 +            memmove(record + 0x1c0, record + 0x1d0, span - 0x1e0);
-@@ -21413,3 +21453 @@
+@@ -21413,3 +21445 @@
 -            memmove(record + 0x288, record + 0x298,
 -                    total - ((size_t)start + 0x298));
 -            total -= 0x10;
 +            memmove(record + 0x288, record + 0x298, span - 0x298);
-@@ -21434,2 +21472 @@
+@@ -21434,2 +21464 @@
 -                    total - ((size_t)start + delete_offset + 0x10));
 -            total -= 0x10;
 +                    span - delete_offset - 0x10);
-@@ -21449 +21485,0 @@
+@@ -21449 +21477,0 @@
 -        memset(commands + total, 0, shrink);
-@@ -21451,30 +21487,16 @@
+@@ -21451,30 +21479,16 @@
 -
 -        // This segment's end and every later segment's start/end are offsets
 -        // into the same compacted KCMD storage.
@@ -376,10 +426,10 @@ diff --git a/libmachook/mac_hooks.m b/libmachook/mac_hooks.m
 +        removed += shrink;
 +        copied_through = end;
 +        *(uint32_t *)(range + 0x04) = end - (uint32_t)removed;
-@@ -21488 +21510 @@
+@@ -21488 +21502 @@
 -                start, end, end - shrink, shrink, total,
 +                start, end, end - (uint32_t)removed, shrink, total - removed,
-@@ -21489,0 +21512,18 @@
+@@ -21489,0 +21504,18 @@
 +    }
 +    if (removed) {
 +        if (copied_through < total) {
@@ -398,7 +448,7 @@ diff --git a/libmachook/mac_hooks.m b/libmachook/mac_hooks.m
 +            *(uint32_t *)(wrapper + 0x00) -= (uint32_t)removed;
 +            *(uint32_t *)(wrapper + 0x04) -= (uint32_t)removed;
 +        }
-@@ -21570,8 +21610,4 @@
+@@ -21570,8 +21602,4 @@
 -    // IOGPUMetalDevice::cmdBufArgsSize returns 0x38 on this exact image, and
 -    // runtime selector-0x1e captures show inStructCnt=56/112/224 for batches
 -    // of 1/2/4 command buffers.  The previous parser inspected only offsets
@@ -411,7 +461,7 @@ diff --git a/libmachook/mac_hooks.m b/libmachook/mac_hooks.m
 +    // and AGXMetal13_3+0x3798c4 (56-byte override). IOGPU+0x15ca0
 +    // stores count and stride in scalars 2 and 3, then multiplies them
 +    // for selector 0x1e. Leave an unknown or incomplete batch untouched.
-@@ -21579,6 +21615,5 @@
+@@ -21579,6 +21607,5 @@
 -    size_t submit_entry_count = inStructCnt / command_buffer_args_size;
 -    if (submit_entry_count == 0 ||
 -        inStructCnt % command_buffer_args_size != 0) {
@@ -423,24 +473,24 @@ diff --git a/libmachook/mac_hooks.m b/libmachook/mac_hooks.m
 +        inStructCnt != in[2] * command_buffer_args_size)
 +        return result;
 +    const size_t submit_entry_count = (size_t)in[2];
-@@ -21586,0 +21622,3 @@
+@@ -21586,0 +21614,3 @@
 +    const BOOL trace_spans = diagnostics && macws_iogpu_error_diag_enabled();
 +    unsigned inspected = 0;
 +    unsigned rejected = 0;
-@@ -21605,0 +21644 @@
+@@ -21605,0 +21636 @@
 +            if (descriptor) rejected |= 1;
-@@ -21624 +21663,2 @@
+@@ -21624 +21655,2 @@
 -        if (!macws_plausible_agx_pointer(self_raw, 0x258))
 +        if (!macws_plausible_agx_pointer(self_raw, 0x258)) {
 +            rejected |= 2;
-@@ -21625,0 +21666 @@
+@@ -21625,0 +21658 @@
 +        }
-@@ -21629 +21670,3 @@
+@@ -21629 +21662,3 @@
 -        if (!macws_plausible_agx_pointer(state_raw, 0x348)) {
 +        if (!macws_agx_submit_span(state_raw, 0x348, 0x10000,
 +                                   VM_PROT_READ | VM_PROT_WRITE)) {
 +            rejected |= 4;
-@@ -21674,5 +21717,3 @@
+@@ -21674,5 +21709,3 @@
 -        if (macws_plausible_agx_pointer(segment_start_raw, 1) &&
 -            segment_current >= segment_start &&
 -            segment_current <= segment_limit &&
@@ -449,7 +499,7 @@ diff --git a/libmachook/mac_hooks.m b/libmachook/mac_hooks.m
 +        if (segment_current > segment_start && segment_current <= segment_limit &&
 +            macws_agx_submit_span(segment_start_raw, segment_current - segment_start,
 +                MACWS_AGX_SEGMENT_INSPECT_MAX, VM_PROT_READ | VM_PROT_WRITE)) {
-@@ -21679,0 +21721,9 @@
+@@ -21679,0 +21713,9 @@
 +        } else if (segment_current != segment_start) {
 +            rejected |= 8;
 +            if (trace_spans) dprintf(STDERR_FILENO,
@@ -459,7 +509,7 @@ diff --git a/libmachook/mac_hooks.m b/libmachook/mac_hooks.m
 +                (unsigned long long)segment_start,
 +                (unsigned long long)segment_current,
 +                (unsigned long long)segment_limit);
-@@ -21709,3 +21759,18 @@
+@@ -21709,3 +21751,18 @@
 -        if (!macws_plausible_agx_pointer(start_raw, 1) ||
 -            current <= start ||
 -            current - start > MACWS_AGX_KCMD_INSPECT_MAX || end < current) {
@@ -481,9 +531,12 @@ diff --git a/libmachook/mac_hooks.m b/libmachook/mac_hooks.m
 +                descriptor_index, (unsigned long long)self,
 +                (unsigned long long)start, (unsigned long long)current,
 +                (unsigned long long)end);
-@@ -21719,0 +21785 @@
+@@ -21719,0 +21777 @@
 +        inspected++;
-@@ -22153,0 +22220,18 @@
+@@ -21767 +21825 @@
+-                // leading-wrapper translator produced the native 0x820 KCMD
++                // leading-wrapper translator shortened the KCMD
+@@ -22153,0 +22212,18 @@
 +            if (trace_spans && (descriptor + 0x28 > MACWS_AGX_LEGACY_VM_LIMIT ||
 +                self + 0x258 > MACWS_AGX_LEGACY_VM_LIMIT ||
 +                state + 0x348 > MACWS_AGX_LEGACY_VM_LIMIT ||
@@ -502,7 +555,7 @@ diff --git a/libmachook/mac_hooks.m b/libmachook/mac_hooks.m
 +                    (unsigned long long)fast_ring_token.serial,
 +                    result.fixed - fixed_before_descriptor);
 +            }
-@@ -22160,0 +22245,10 @@
+@@ -22160,0 +22237,10 @@
 +    }
 +    if (trace_spans && inspected < submit_entry_count) {
 +        static _Atomic unsigned missing_count;

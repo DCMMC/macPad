@@ -19430,14 +19430,17 @@ static unsigned macws_translate_agx_wrapped_single_subtype1(
         memcmp(record + 0x4e8,
             "\xff\xff\xff\xff\xff\xff\xff\xff"
             "\xff\xff\xff\xff", 12) == 0;
-    if (!wrapper_ok || !subtype1_ok)
+    // The 0x858 form ends with a 0x10 header and two 0x18 entries.
+    // The count survives normalization at +0x804. The 0x820-byte iOS
+    // control cannot be used as the extent of this record.
+    // Check the exact shape before touching either buffer.
+    if (!wrapper_ok || !subtype1_ok ||
+        *(uint32_t *)(record + 0x24) != 2 * 0x18 ||
+        *(uint32_t *)(record + 0x824) != 2)
         return 0;
 
     // Delete the same two macOS-only windows proven for the unwrapped form.
-    // First move the complete storage tail so no bytes are lost while the two
-    // windows overlap; the wrapper-specific 0x18-byte suffix is removed only
-    // by the independently validated flattening step below.  Work from the
-    // higher original offset downward.
+    // Preserve the complete trailer while working from high to low offsets.
     memmove(record + 0x4c0, record + 0x4d0,
             total - (0x10 + 0x4d0));
     total -= 0x10;
@@ -19451,30 +19454,18 @@ static unsigned macws_translate_agx_wrapped_single_subtype1(
     *(uint32_t *)(record + 0x2c) = 0x7c8;
     macws_subtype1_semantic_field_diagnostic(sequence, 0, record);
 
-    // The exact iOS-native PF550 control captured with the project LLDB on
-    // 2026-07-29 is a direct subtype-1 KCMD of 0x820 bytes and a direct
-    // 0x130-byte segment list
-    // (SHA-256 b0e11e0d0177749a... / ffb991a1c94f9b4e...).  The failing
-    // WindowServer submit has the same normalized record end (0x7f8), but
-    // carries a 0x10 type-9 leading wrapper, a 0x18 larger record trailer,
-    // and the matching 0x18 segment-list wrapper.  Runtime-confirmed A/B on
-    // the actual arm64 WindowServer: retaining the wrappers produced 68
-    // ProtectionViolation observations in the first bounded sample;
-    // flattening exactly these three framing differences produced zero, then
-    // delivered 4,200/4,200 clean PF80 VNC-copy completions, a full Retina
-    // Terminal frame, and 16/16 visibly acknowledged keyboard events.  This
-    // is protocol translation to the observed iOS-native layout, not an error
-    // or completion bypass.
-    memmove(commands, record, 0x820);
-    memset(commands + 0x820, 0, total - 0x820);
-    *(uint32_t *)(commands + 0x04) = 0x820;
+    // The 2026-07-29 PF550 control (b0e11e0d0177749a / ffb991a1c94f9b4e)
+    // establishes direct framing. Drop only the prefixes. On WindowServer
+    // the earlier 0x820 copy left count=2 but discarded entry two at +0x820.
+    total -= 0x10;
+    memmove(commands, record, total);
+    memset(commands + total, 0, 0x10);
 
     memmove(segment_list, segment_list + 0x18, 0x130);
     memset(segment_list + 0x130, 0, 0x18);
     *(uint32_t *)(segment_list + 0x18) = 0;
-    *(uint32_t *)(segment_list + 0x1c) = 0x820;
+    *(uint32_t *)(segment_list + 0x1c) = (uint32_t)total;
     *segment_length_io = 0x130;
-    total = 0x820;
     *total_io = total;
 
     // CA_VSYNC_OFF can submit this command continuously while a consumer is
@@ -19489,8 +19480,9 @@ static unsigned macws_translate_agx_wrapped_single_subtype1(
                 "#### AGX_SUBMIT_DIAG #%u TEMP-KCMD-WRAPPED-FIX match=%u "
                 "type9=0x10 subtype1@0x10 span=0x858->0x838 "
                 "range=0x10..0x868->0x848 storage=0x868->0x848 "
-                "flatten=iOS-direct final=0x%zx\n",
-                sequence, observed, total);
+                "flatten=iOS-direct final=0x%zx entries=%u last_gid=%#x\n",
+                sequence, observed, total, *(uint32_t *)(commands + 0x804),
+                *(uint32_t *)(commands + 0x828));
         }
     }
     return 1;
@@ -21491,7 +21483,7 @@ macws_inspect_agx_submit(const uint64_t *in, uint32_t inCnt,
                 current_raw = new_current_raw;
                 // Runtime-confirmed by the first clean-log VS Code-triggered
                 // WindowServer 0x100 flight record (PID 17741, submit 1): the
-                // leading-wrapper translator produced the native 0x820 KCMD
+                // leading-wrapper translator shortened the KCMD
                 // and moved the direct list bytes to a 0x130 layout, but the
                 // finalized logical list end at state+0x328 still made the
                 // submitted span 0x148.  The captured list consequently had

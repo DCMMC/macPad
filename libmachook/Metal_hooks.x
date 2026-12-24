@@ -31,6 +31,7 @@
 #import <mach-o/loader.h>
 #import <mach/task_info.h>
 #import <mach/vm_map.h>
+#import <sys/sysctl.h>
 #import <ptrauth.h>
 #import "interpose.h"
 #import "utils.h"
@@ -13294,6 +13295,33 @@ static void macws_log_plain_texture_surface_layout(
         surface ? IOSurfaceGetAllocSize(surface) : 0);
 }
 
+static BOOL macws_macho_has_uuid(const struct mach_header *, const uint8_t[16]);
+
+// The iPad14,5 controls for a single-level PF550 render target returned
+// matching private layouts on the native device and this Ventura image.
+// The IOSurface initializer instead describes a compressed external plane.
+// Leave actual IOSurface imports and memoryless attachments on their own paths.
+static BOOL macws_native_pf550_device(Class cls) {
+    if (!cls || cls != objc_getClass("AGXG13GFamilyDevice")) return NO;
+    static dispatch_once_t once;
+    static BOOL accepted;
+    dispatch_once(&once, ^{
+        static const uint8_t uuid[16] = {
+            0x72,0x7c,0x25,0x0e,0x55,0x4d,0x39,0x21,
+            0xa5,0xb3,0x48,0xda,0xe6,0x19,0x5b,0x79};
+        Dl_info image = {0};
+        char machine[64] = {0}, build[32] = {0};
+        size_t mn = sizeof(machine), bn = sizeof(build);
+        accepted = dladdr((const void *)cls, &image) &&
+            macws_macho_has_uuid(image.dli_fbase, uuid) &&
+            sysctlbyname("hw.machine", machine, &mn, NULL, 0) == 0 &&
+            mn && mn < sizeof(machine) && !strcmp(machine, "iPad14,5") &&
+            sysctlbyname("kern.osversion", build, &bn, NULL, 0) == 0 &&
+            bn && bn < sizeof(build) && !strcmp(build, "20A8372");
+    });
+    return accepted;
+}
+
 - (id<MTLTexture>)hooked_newTextureWithDescriptor:(MTLTextureDescriptor *)desc {
     desc = macws_native_agx_texture_descriptor(desc, "plain");
     if (getenv("MACWS_TEX_TRACE") != NULL) {
@@ -13590,6 +13618,28 @@ static void macws_log_plain_texture_surface_layout(
                     "(w=%lu h=%lu) — returning nil\n",
                     (unsigned long)width, (unsigned long)height);
             return nil;
+        }
+        if (pf == 550) {
+            BOOL native = macws_native_pf550_device(object_getClass(self)) &&
+                storageMode == MTLStorageModePrivate &&
+                desc.usage == (MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead) &&
+                desc.depth == 1 && desc.arrayLength == 1 &&
+                desc.sampleCount == 1 && mipmapLevelCount == 1;
+            if (macws_runtime_diagnostics_enabled()) {
+                static _Atomic unsigned samples;
+                unsigned n = atomic_fetch_add(&samples, 1) + 1;
+                if (n <= 64 || !(n & (n - 1)))
+                    fprintf(stderr, "#### MTL_TEX PF550-PLAIN #%u %lux%lu storage=%lu "
+                            "usage=%#lx device=%s native=%d\n", n,
+                            (unsigned long)width, (unsigned long)height,
+                            (unsigned long)storageMode, (unsigned long)desc.usage,
+                            object_getClassName(self), native);
+            }
+            if (native) {
+                id<MTLTexture> tex = [self hooked_newTextureWithDescriptor:desc];
+                if (!tex) macws_log_mtldesc(desc, NULL, 0, "plain.PF550-NATIVE.NIL");
+                return tex;
+            }
         }
         // Map MTLPixelFormat → IOSurface layout.  Unknown ordinary formats
         // retain the historical BGRA8 fallback, but private pf550 must use its

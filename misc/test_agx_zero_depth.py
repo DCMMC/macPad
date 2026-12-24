@@ -46,6 +46,28 @@ def fixture():
     return bytearray(commands), bytearray(segments)
 
 
+def wrapped_fixture(depth=0):
+    """Pair the captured two-entry record with the measured type-9 wrapper."""
+    commands, segments = fixture()
+    record = commands[:0x858]
+    struct.pack_into("<I", record, 0x4d0, depth)
+    direct_list = segments[:0x130]
+    struct.pack_into("<II", direct_list, 8, 1, 0x80000130)
+    struct.pack_into("<II", direct_list, 0x18, 0x10, 0x868)
+    prefix = bytearray(0x10)
+    struct.pack_into("<III", prefix, 0, 9, 0x10, 1)
+    list_prefix = bytearray(0x18)
+    struct.pack_into("<IIII", list_prefix, 8, 1, 0x40000001, 0, 0x10)
+    wrapped = prefix + record
+    nested = list_prefix + direct_list
+    expected = record[:0x1c0] + record[0x1d0:0x4c0] + record[0x4d0:]
+    for offset, value in ((4, 0x838), (0x28, 0x7f8), (0x2c, 0x7c8)):
+        struct.pack_into("<I", expected, offset, value)
+    expected_list = bytearray(direct_list)
+    struct.pack_into("<II", expected_list, 0x18, 0, len(expected))
+    return wrapped, nested, expected, expected_list
+
+
 class ZeroDepthABI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -179,21 +201,27 @@ bool direct_eligible(unsigned char *commands, size_t total,
                 self.assertEqual(zero_result[2], one_result[2])
 
     def test_wrapped_zero_and_one_preserve_semantic_bytes(self):
-        commands, segments = fixture()
         for depth in (0, 0x3f800000):
-            record = commands[:0x858]
-            struct.pack_into("<I", record, 0x4d0, depth)
-            direct_list = segments[:0x130]
-            struct.pack_into("<II", direct_list, 8, 1, 0x80000130)
-            struct.pack_into("<II", direct_list, 0x18, 0x10, 0x868)
-            prefix = bytearray(0x10)
-            struct.pack_into("<III", prefix, 0, 9, 0x10, 1)
-            list_prefix = bytearray(0x18)
-            struct.pack_into("<IIII", list_prefix, 8, 1, 0x40000001, 0, 0x10)
-            fixed, output, out_list = self.translate(prefix + record, list_prefix + direct_list, 1)
-            self.assertEqual((fixed, len(output), len(out_list)), (1, 0x820, 0x130))
-            self.assertEqual(struct.unpack_from("<I", output, 0x4b0)[0], depth)
-            self.assertEqual(struct.unpack_from("<II", out_list, 0x18), (0, 0x820))
+            wrapped, nested, expected, expected_list = wrapped_fixture(depth)
+            record, direct_list = wrapped[0x10:], nested[0x18:]
+            fixed, output, out_list = self.translate(wrapped, nested, 1)
+            self.assertEqual((fixed, len(output), len(out_list)), (1, 0x838, 0x130))
+            self.assertEqual(output, expected)
+            self.assertEqual(out_list, expected_list)
+            self.assertEqual(struct.unpack_from("<I", output, 0x804)[0], 2)
+            self.assertEqual(output[0x820:], record[0x840:])
+            self.assertEqual(self.translate(output, out_list, 1), (0, output, out_list))
+            self.assertEqual(self.translate(output, out_list), (0, output, out_list))
+
+            for field, value in ((0x24, 0), (0x24, 0x18), (0x24, 0x48),
+                                 (0x824, 0), (0x824, 1), (0x824, 3), (0x824, 0xffffffff)):
+                mutated = bytearray(wrapped)
+                struct.pack_into("<I", mutated, 0x10 + field, value)
+                with self.subTest(field=field, value=value, depth=depth):
+                    self.assertEqual(self.translate(mutated, nested, 1), (0, mutated, nested))
+                    self.assertEqual(self.translate(mutated, nested), (0, mutated, nested))
+            for bad, bad_list in ((wrapped[:-1], nested), (wrapped, nested[:-1])):
+                self.assertEqual(self.translate(bad, bad_list, 1), (0, bad, bad_list))
 
             record = record[:0x840]
             struct.pack_into("<I", record, 4, 0x840)
