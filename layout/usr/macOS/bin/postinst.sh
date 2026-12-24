@@ -1195,6 +1195,11 @@ for bridge in macwsdisplayd macwsinteropd macwsworkspacectl macws-neofetch; do
 		add_all_trustcache "/var/mnt/rootfs/usr/local/bin/$bridge"
 	fi
 done
+# Existing optional installations hold a private copy of the guest wrapper.
+/var/jb/usr/bin/python3 /var/jb/usr/macOS/bin/macws_refresh_intel_entry.py || {
+	echo 'ERROR: could not update the existing Intel game launcher.' >&2
+	exit 1
+}
 # Keep the CoreLocation client at a real bundle path.  CoreLocationAgent's
 # copy_client_info routine skips designated-requirement extraction when both
 # bundle identifier and bundle path are absent; the old /usr/local/bin daemon

@@ -17,6 +17,7 @@ libmachook_FILES = jit.m objc_hooks.c mac_hooks.m AppInputBridge.m AudioRenderBr
   exec_hooks.c
 libmachook_FILES += Compatibility/MacWSOfficeMultiplyFilter.m
 libmachook_FILES += Compatibility/MacWSSendfile.c
+libmachook_FILES += Compatibility/MacWSDynamicLookup.c
 libmachook_FILES += Compatibility/MacWSServiceConnection.m
 libmachook_FILES += Compatibility/MacWSWorkspaceReopen.m
 libmachook_FILES += Compatibility/MacWSElectronPageAllocator.c

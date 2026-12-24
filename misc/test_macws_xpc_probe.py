@@ -98,7 +98,8 @@ int main(void) { @autoreleasepool {
                             "-Werror", "-Wno-deprecated-declarations", "-framework", "AppKit",
                             "-framework", "ApplicationServices", "-framework", "QuickLookThumbnailing",
                             "-framework", "CoreImage", "-framework", "Metal", "-framework", "CoreGraphics",
-                            sources / "main.m", sources / "MacWSWebContent.m", "-o", ctl],
+                            sources / "main.m", sources / "MacWSWebContent.m",
+                            sources / "MacWSHOI4Launcher.m", "-o", ctl],
                            check=True, timeout=60)
 
             def run(image, expected, *args):

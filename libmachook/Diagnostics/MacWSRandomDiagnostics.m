@@ -66,9 +66,7 @@ static int MacWSDiagnosticGetEntropy(void *bytes, size_t count) {
     return result;
 }
 
-static void *MacWSDiagnosticDlsym(void *handle, const char *symbol) {
-    void *result = dlsym(handle, symbol);
-    int savedError = errno;
+void *MacWSDiagnosticRandomSymbol(const char *symbol, void *result, void *caller) {
     if (MacWSRandomDiagnosticsEnabled() && symbol &&
         strcmp(symbol, "getentropy") == 0) {
         gMacWSRealGetEntropy = (MacWSGetEntropyFunction)result;
@@ -76,11 +74,10 @@ static void *MacWSDiagnosticDlsym(void *handle, const char *symbol) {
                 "[MacWSRandomDiagnostics] api=dlsym pid=%d program=%s "
                 "symbol=getentropy resolved=%p return=%p\n",
                 getpid(), getprogname() ?: "(unknown)", result,
-                __builtin_return_address(0));
+                caller);
         fflush(stderr);
         if (result) result = (void *)&MacWSDiagnosticGetEntropy;
     }
-    errno = savedError;
     return result;
 }
 
@@ -196,4 +193,3 @@ DYLD_INTERPOSE(MacWSDiagnosticRead, read)
 DYLD_INTERPOSE(MacWSDiagnosticFopen, fopen)
 DYLD_INTERPOSE(MacWSDiagnosticAccess, access)
 DYLD_INTERPOSE(MacWSDiagnosticStat, stat)
-DYLD_INTERPOSE(MacWSDiagnosticDlsym, dlsym)

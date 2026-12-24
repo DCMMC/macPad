@@ -1,0 +1,176 @@
+# Hearts of Iron IV in the Steam library, 24 December 2026
+
+The test device was iPad14,5 on iPadOS 16.0 (20A8372) with the mounted
+Ventura 13.4 (22F66) workspace and Dopamine. Steam's installed game was
+Avalanche v1.12.14.50e7 (5555), build 12405907. Its x86_64 game executable
+had UUID F08BBCC0-0BDA-3EF4-925B-A5EB216BC4FB and SHA-256
+`cc4d5334d3c9784f2c4db3d2e1fe92bb16708af85a62e5aa71edf6249151564c`.
+The separate x86_64 dowser had UUID 1CAA2333-B83A-37F3-AE2E-1664B969C903
+and SHA-256 `f31610c3a482b4440ec95d252397aeb5feb3cd75914cc4e91325b5f614956a37`.
+The game, its downloaded content and Steam installation were left in place.
+
+## Play options and language
+
+Runtime-confirmed via gameprocess_log.txt and steam-runtime.log. Steam's
+first option started dowser. Passing a language argument reached that
+process, which failed before it could present a launcher.
+
+~~~text
+[2026-12-24 05:04:50] AppID 394360 adding PID 44907 as a tracked process "'/Users/root/Library/Application Support/Steam/steamapps/common/Hearts of Iron IV/dowser' --  -language=l_simp_chinese"
+[2026-12-24 05:04:53] AppID 394360 no longer tracking PID 44907, exit code 16777210
+ocerz: fatal: no host base accepts the 0x301e00000-byte shadow block
+ocerz: fatal: cannot map segments of /Users/root/Library/Application Support/Steam/steamapps/common/Hearts of Iron IV/dowser
+~~~
+
+**Retired experiment.** A separate small executable with a low guest
+image base was tried under the translator. The iPad restarted, interrupting
+an offline CS2 session. Runtime-confirmed via
+`panic-full-2026-12-24-212847.000.ips` (SHA-256 prefix `cab708b5dd8abb94`).
+
+~~~text
+Panicked task 0xfffffe14e0d0b4e8: 1852 pages, 2 threads: pid 47314: ocerz-umbrella
+~~~
+
+There is a second panic report at 21:29:24 (prefix `9ae79178b508d0c6`).
+Keep this test retired. No change to the address layout, translator, OS or
+jailbreak is part of this solution. SSH, the workspace and Steam recovered.
+
+The first Steam option now runs a **macPad** AppKit window as UID 501.
+The regular entry keeps the shell PID for Steam, waits for the window to
+close and execs the original game on Play. Cancel returns without starting
+it. The second option and the Control Center shortcut go directly to the
+game. This covers the local language and playset controls. It does not
+install or run Paradox Launcher, manage accounts, or subscribe on a user's
+behalf. Steam handles subscription, downloads and updates.
+
+The installed settings-layout.json lists nine choices. The language record
+is under System in the user's pdx_settings.txt. The previous file was empty.
+After setting its value to `l_simp_chinese`, the game wrote
+`language="l_simp_chinese"` in settings.txt. The first control, PID 7325
+window 46, showed Chinese loading text, 单人游戏, 游戏选项 and 离开游戏.
+The resulting pdx_settings.txt SHA-256 was
+`eb9feb78f433775f7c95d6b1aa734ac5c46ad95f4ce32ff69d1e40309cc2e174`.
+
+## Workshop acceptance
+
+The original profile had no mod directory or dlc_load.json. Steam's
+appworkshop_394360.acf listed four installed items. Two declared 1.12.*
+and two declared 1.20.*. The launcher reads installed items only, checks
+their local descriptor and ID, and shows version mismatches. A matching
+version label alone cannot establish compatibility or dependency coverage.
+Existing local entries, DLC exclusions and unrelated profile fields survive
+the update. The mod source directory comes from Steam's known content root.
+
+Runtime-confirmed via the actual Steam play chooser, macPad window 254,
+steam-runtime.log and gameprocess_log.txt. Selecting the font and changing
+language, then cancelling, left the language file hash unchanged and created
+no playset. Selecting just item 2977242861 (52字体) on a second launch
+added a local descriptor and enabled it. Reopening the launcher showed
+the retained checkbox. Clearing it returned the game to an empty playset.
+
+~~~text
+macPad HOI4 launcher pid=12927 window=254 languages=9 installed=4 skipped=0
+[2026-12-24 06:19:09] AppID 394360 no longer tracking PID 12925, exit code 0
+macPad HOI4 launcher pid=13139 window=261 languages=9 installed=4 skipped=0
+macPad HOI4 play version=1.12.14 language=l_simp_chinese workshop=1
+[S_API] SteamAPI_Init(): Loaded '/Users/root/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib' OK.
+#### MACWS-AUDIO queue retired pid=13137 pulls=6172 short=0 errors=0
+[2026-12-24 06:21:05] AppID 394360 no longer tracking PID 13137, exit code 0
+macPad HOI4 launcher pid=13525 window=289 languages=9 installed=4 skipped=0
+macPad HOI4 play version=1.12.14 language=l_simp_chinese workshop=0
+#### MACWS-AUDIO queue retired pid=13523 pulls=6557 short=0 errors=0
+[2026-12-24 06:23:19] AppID 394360 no longer tracking PID 13523, exit code 0
+~~~
+
+PID 13137 window 267 showed the 52PCGame 汉化组 mark and changed Chinese
+title. The mod supplied Arial_20.fnt with lineHeight 23 and base 20, absent
+from the depot. Runtime-confirmed via the mod's header and the game's
+logs/error.log. There were 80 bitmapfont.cpp warnings with this mod and
+zero on the next run without it. These are real font metric warnings.
+
+~~~text
+common lineHeight=23 base=20 scaleW=1024 scaleH=4096 pages=1
+[06:19:49][bitmapfont.cpp:561]: lineHeight (23) in 'gfx/fonts/Arial_20.fnt' does not match previous fontfiles in font 'loadscreen_tip'
+[06:19:49][bitmapfont.cpp:576]: base (20) in 'gfx/fonts/Arial_20.fnt' does not match previous fontfiles in font 'loadscreen_tip'
+~~~
+
+The private Host capture with this mod had SHA-256
+`9133dd00bcd3dd03726f79d16a7145ffbeae79125afb8b8f5f9f3810896046e8`.
+Both unmodified Chinese main menus, PID 12142 window 232 and PID 13523
+window 295, had the same SHA-256
+`ee97cce01abb78376d5a8ea73db36bc2dbb63f89daa108db0d5578c99eeb0569`.
+No new subscriptions, save load, multiplayer or other mod combination was
+tested. The checks above used the first panel build. The subsequent build
+tightens checks on conflicting files and uses literal JSON slashes.
+
+## AudioQueue output
+
+Runtime-confirmed via a01.log (SHA-256 prefix `b35af8bbfac04202`),
+the shared PCM header and macws-audio-output.log. The translated game
+created and started an AudioQueue. The trace contained 13,469 enqueues.
+The AudioUnit-only producer path did not deliver those samples. The ring
+owner remained a Steam helper and the write counter stayed unchanged.
+
+~~~text
+ocerz: TRACE _AudioQueueNewOutput(0x11fae90b0, 0x301b2c1a0, 0x11fae6f00) -> 0 from 0x301b2bae8
+ocerz: TRACE _AudioQueueStart(0x1c9d000, 0, 0) -> 0 from 0x301b2bdc9
+audio write=15881372160 lastaudible=11646362715 callbacks=29130329 owner=1ce800000001 underruns=270669
+macwsaudiooutd: output idle
+~~~
+
+Rejected trials, runtime-confirmed via a02.log, a04.log, a05.log, a06.log,
+a07.log and a08.log. The post-effects tap attached after accommodating
+the maximum block size, but saw no signal despite nonzero source bytes.
+A direct 48 kHz offline render gave 43,979.3 output frames/s and 103
+underruns in ten seconds. That trial later stopped during getaddrinfo.
+The larger diagnostic allocation revealed a return of 2172 bytes for a
+2048-byte request. No causal link to the getaddrinfo fault was established.
+At 44.1 kHz the 441-frame requests had 1074 short reads in 5000 pulls.
+The two guest buffers are 1024 frames each. With native 512-frame pulls
+all 5000 were full. Rounding the output of every block independently
+still yielded 47,975.3 frames/s over 42 seconds.
+
+~~~text
+#### MACWS-AUDIO playback queue pid=9269 status=0 source=44100/2 tap=44100/2 bits=32 flags=0x29 maximum=4096 attached=0
+## TestAQ send=2000 size=4096 nonzero=3976 calls=1000 tapsWithSignal=0
+ocerz: BRIDGE-FAULT[10572] SIGSEGV inside a bridged call, not in guest code
+ocerz:   call=/usr/lib/libSystem.B.dylib:_getaddrinfo sig='i(pppp)' host_fn=0x10942dcc4 depth=1
+## OFFLINE error i=13 status=0 timestamp=6144 bytes=2172 cap=16384 dest=2048
+## OFFLINE counts i=5000 errors=0 short=1074
+## OFFLINE counts i=5000 errors=0 short=0
+~~~
+
+The retained path matches the translated runtime, exact game and packed
+stereo 44.1 kHz output contract. It drives AudioQueueOfflineRender at the
+source rate, carries the 147/160 phase between blocks, and shares the
+AudioUnit producer's arbitration, pacing and native audio daemon. Native
+queue creation, callback delivery, start, errors and disposal remain in
+AudioToolbox. The bridge never writes input queues.
+
+Runtime-confirmed via a09.log (SHA-256 prefix `b5bcb733bba17077`) with
+translator tracing off, the shared ring header and macws-audio-output.log.
+The first pair of snapshots covered 240 seconds of live output. The last
+measurement is the separate Steam Workshop run. The underrun deltas cover
+active playback only. The daemon also runs briefly while draining on exit.
+No audio recording was retained. The physical speaker has not been judged
+by a listener.
+
+~~~text
+#### MACWS-AUDIO queue started pid=12142 source=44100 output=48000 frames=512
+macwsaudiooutd: output start status=0 preroll=4800
+macwsaudiooutd: runtime-confirmed hardware callback count=9 read-frame=15895797180
+start (0.009695833, 15896312167, 63923398835, 29159368, 271983)
+finish (240.015107458, 15907832236, 69683451063, 29180040, 271983)
+pid=12142 fps=47999.2 callback_hz=86.131 underrun_delta=0 lastaudible_delta=5760052228
+peakL=11248 peakR=10320 nonzero=191942/192000
+#### MACWS-AUDIO queue retired pid=12142 pulls=22612 short=0 errors=0
+pid=13137 fps=47996.3 callback_hz=86.126 underrun_delta=0 lastaudible_delta=672153268
+~~~
+
+The two installed thin images were verified against their pre-install
+entitlements and staged on fresh inodes. The signed arm64 SHA-256 was
+`a4c64365cf0480d37623635bbfb19c47352ebf44c9f22c9f4948032a1a9290d5`
+and arm64e was
+`5403a35a6172774a15573fa9223fb6b172ebf029a2365625fc60c17bde570ce4`.
+The two package and guest wrapper copies both had SHA-256
+`219edf88eb9fca3ca700339aaea661eb0c68eead43a67d9fe9ba80781072632e`.

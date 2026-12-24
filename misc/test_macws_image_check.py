@@ -68,7 +68,8 @@ class ImageCheck(unittest.TestCase):
                        check=True, timeout=60)
         subprocess.run([*clang, "-Wno-deprecated-declarations", "-framework", "AppKit",
                         "-framework", "ApplicationServices", "-framework", "QuickLookThumbnailing",
-                        CTL / "main.m", CTL / "MacWSWebContent.m", "-o", cls.ctl],
+                        CTL / "main.m", CTL / "MacWSWebContent.m", CTL / "MacWSHOI4Launcher.m",
+                        "-o", cls.ctl],
                        check=True, timeout=60)
         subprocess.run([*clang, "-x", "objective-c", "-", "-o", cls.replay],
                        input=REPLAY, text=True, check=True, timeout=60)

@@ -39,6 +39,7 @@ typedef struct MacWSAudioRenderContext {
     _Atomic(bool) softwareCadenceRunning;
     bool softwareCadenceThreadCreated;
     pthread_t softwareCadenceThread;
+    OSStatus (*pullPCM)(void *, const AudioTimeStamp *, UInt32);
     struct MacWSAudioRenderContext *next;
     int16_t scratch[4096 * MACWS_AUDIO_CHANNELS];
 } MacWSAudioRenderContext;
@@ -208,6 +209,12 @@ static MacWSAudioRingHeader *MacWSMapAudioRing(void) {
     if (descriptor < 0) return NULL;
     const size_t bytes = (size_t)MacWSAudioRingBytes(
         MACWS_AUDIO_RING_CAPACITY_FRAMES);
+    struct stat st;
+    if (fstat(descriptor, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < (off_t)bytes) {
+        close(descriptor);
+        return NULL;
+    }
     void *mapping = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
                          MAP_SHARED, descriptor, 0);
     close(descriptor);
@@ -259,42 +266,10 @@ static float MacWSReadAudioSample(const AudioBufferList *buffers,
     return 0.0f;
 }
 
-static void MacWSPublishAudio(MacWSAudioRenderContext *context,
-                              const AudioBufferList *buffers,
-                              UInt32 sourceFrames) {
-    if (!context || !buffers || sourceFrames == 0 ||
-        context->format.mFormatID != kAudioFormatLinearPCM)
-        return;
-    if (!context->ring) context->ring = MacWSMapAudioRing();
+static void MacWSCommitAudio(MacWSAudioRenderContext *context,
+                             UInt32 outputFrames, uint16_t peak) {
     MacWSAudioRingHeader *header = context->ring;
-    if (!header) return;
-
-    double sourceRate = context->format.mSampleRate;
-    if (sourceRate < 1.0) sourceRate = MACWS_AUDIO_SAMPLE_RATE;
-    UInt32 outputFrames = (UInt32)(
-        sourceFrames * (double)MACWS_AUDIO_SAMPLE_RATE / sourceRate + 0.5);
-    if (outputFrames > 4096) outputFrames = 4096;
-    uint16_t peak = 0;
-    for (UInt32 outputFrame = 0; outputFrame < outputFrames; outputFrame++) {
-        UInt32 sourceFrame = (UInt32)(
-            outputFrame * sourceRate / (double)MACWS_AUDIO_SAMPLE_RATE);
-        if (sourceFrame >= sourceFrames) sourceFrame = sourceFrames - 1;
-        for (UInt32 channel = 0; channel < MACWS_AUDIO_CHANNELS; channel++) {
-            UInt32 sourceChannel = context->format.mChannelsPerFrame > 1
-                ? channel : 0;
-            float value = MacWSReadAudioSample(
-                buffers, &context->format, sourceFrame, sourceChannel);
-            if (value > 1.0f) value = 1.0f;
-            if (value < -1.0f) value = -1.0f;
-            int16_t converted = (int16_t)(value * 32767.0f);
-            context->scratch[outputFrame * MACWS_AUDIO_CHANNELS + channel] =
-                converted;
-            uint16_t magnitude = converted == INT16_MIN ? 32768 :
-                (uint16_t)(converted < 0 ? -converted : converted);
-            if (magnitude > peak) peak = magnitude;
-        }
-    }
-
+    if (!header || !outputFrames || outputFrames > 4096) return;
     uint64_t now = mach_continuous_time();
     if (!MacWSAudioContextOwnsRing(context, peak, now)) return;
 
@@ -331,6 +306,45 @@ static void MacWSPublishAudio(MacWSAudioRenderContext *context,
     __atomic_store_n(
         &header->reserved[MACWS_AUDIO_RESERVED_WRITER_LOCK], 0,
         __ATOMIC_RELEASE);
+}
+
+static void MacWSPublishAudio(MacWSAudioRenderContext *context,
+                              const AudioBufferList *buffers,
+                              UInt32 sourceFrames) {
+    if (!context || !buffers || sourceFrames == 0 ||
+        context->format.mFormatID != kAudioFormatLinearPCM)
+        return;
+    if (!context->ring) context->ring = MacWSMapAudioRing();
+    MacWSAudioRingHeader *header = context->ring;
+    if (!header) return;
+
+    double sourceRate = context->format.mSampleRate;
+    if (sourceRate < 1.0) sourceRate = MACWS_AUDIO_SAMPLE_RATE;
+    UInt32 outputFrames = (UInt32)(
+        sourceFrames * (double)MACWS_AUDIO_SAMPLE_RATE / sourceRate + 0.5);
+    if (outputFrames > 4096) outputFrames = 4096;
+    uint16_t peak = 0;
+    for (UInt32 outputFrame = 0; outputFrame < outputFrames; outputFrame++) {
+        UInt32 sourceFrame = (UInt32)(
+            outputFrame * sourceRate / (double)MACWS_AUDIO_SAMPLE_RATE);
+        if (sourceFrame >= sourceFrames) sourceFrame = sourceFrames - 1;
+        for (UInt32 channel = 0; channel < MACWS_AUDIO_CHANNELS; channel++) {
+            UInt32 sourceChannel = context->format.mChannelsPerFrame > 1
+                ? channel : 0;
+            float value = MacWSReadAudioSample(
+                buffers, &context->format, sourceFrame, sourceChannel);
+            if (value > 1.0f) value = 1.0f;
+            if (value < -1.0f) value = -1.0f;
+            int16_t converted = (int16_t)(value * 32767.0f);
+            context->scratch[outputFrame * MACWS_AUDIO_CHANNELS + channel] =
+                converted;
+            uint16_t magnitude = converted == INT16_MIN ? 32768 :
+                (uint16_t)(converted < 0 ? -converted : converted);
+            if (magnitude > peak) peak = magnitude;
+        }
+    }
+
+    MacWSCommitAudio(context, outputFrames, peak);
 }
 
 static OSStatus MacWSAudioRenderCallback(
@@ -395,9 +409,9 @@ static void *MacWSSoftwareAudioCadenceMain(void *reference) {
     MacWSAudioRenderContext *context = reference;
     pthread_setname_np("macws.audio.cadence");
     const UInt32 frames = 512;
-    AudioBufferList *buffers = MacWSCreateSoftwareAudioBuffers(
-        &context->format, frames);
-    if (!buffers) {
+    AudioBufferList *buffers = context->pullPCM ? NULL :
+        MacWSCreateSoftwareAudioBuffers(&context->format, frames);
+    if (!buffers && !context->pullPCM) {
         atomic_store_explicit(&context->softwareCadenceRunning, false,
                               memory_order_release);
         return NULL;
@@ -421,7 +435,7 @@ static void *MacWSSoftwareAudioCadenceMain(void *reference) {
     unsigned failures = 0;
     while (atomic_load_explicit(&context->softwareCadenceRunning,
                                 memory_order_acquire)) {
-        for (UInt32 index = 0; index < buffers->mNumberBuffers; index++) {
+        for (UInt32 index = 0; buffers && index < buffers->mNumberBuffers; index++) {
             memset(buffers->mBuffers[index].mData, 0,
                    buffers->mBuffers[index].mDataByteSize);
         }
@@ -432,13 +446,15 @@ static void *MacWSSoftwareAudioCadenceMain(void *reference) {
                       kAudioTimeStampHostTimeValid,
         };
         AudioUnitRenderActionFlags flags = 0;
-        OSStatus status = context->original
-            ? context->original(context->originalContext, &flags, &timestamp,
-                                0, frames, buffers)
-            : kAudio_ParamError;
-        if (status == noErr) {
-            MacWSPublishAudio(context, buffers, frames);
-        } else if (failures++ < 3) {
+        OSStatus status = kAudio_ParamError;
+        if (context->pullPCM) {
+            status = context->pullPCM(context->originalContext, &timestamp, frames);
+        } else if (context->original) {
+            status = context->original(context->originalContext, &flags, &timestamp,
+                                       0, frames, buffers);
+            if (status == noErr) MacWSPublishAudio(context, buffers, frames);
+        }
+        if (status != noErr && failures++ < 3) {
             fprintf(stderr,
                     "#### MACWS-AUDIO software callback status=%d unit=%p\n",
                     (int)status, context->unit);
@@ -631,6 +647,10 @@ DYLD_INTERPOSE(MacWSAudioOutputUnitStart, AudioOutputUnitStart)
 DYLD_INTERPOSE(MacWSAudioOutputUnitStop, AudioOutputUnitStop)
 DYLD_INTERPOSE(MacWSAudioComponentInstanceDispose,
                AudioComponentInstanceDispose)
+
+// The translated client binds AudioToolbox exports dynamically. Its own
+// output queue has a render clock, independent of the AudioUnit driver above.
+#include "AudioQueueBridge.h"
 
 __attribute__((constructor)) static void MacWSInitializeAudioRenderBridge(void) {
     // Audio output is a production capability, including applications

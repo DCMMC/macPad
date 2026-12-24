@@ -14,10 +14,40 @@ case "$target" in
     /*) ;;
     *) exit 64 ;;
 esac
-if [ ! -f "$target" ] || [ ! -r "$target" ] || [ ! -x "$target" ] ||
-   [ -u "$target" ] || [ -g "$target" ]; then
-    echo 'macPad Intel cannot open this executable' >&2
-    exit 66
+check_target() {
+    if [ ! -f "$target" ] || [ ! -r "$target" ] || [ ! -x "$target" ] ||
+       [ -u "$target" ] || [ -g "$target" ]; then
+        echo 'macPad Intel cannot open this executable' >&2
+        exit 66
+    fi
+}
+check_target
+# Steam's first play option starts the separate x86_64 dowser. Use a
+# short-lived native window here, before setting up the translated process.
+# Steam continues tracking this shell and the exec of the actual game.
+hoi4="/Users/root/Library/Application Support/Steam/steamapps/common/Hearts of Iron IV"
+if [ "$target" = "$hoi4/dowser" ]; then
+    case "$mode" in native|gl) ;; *) exit 64 ;; esac
+    cd -- "$hoi4"
+    unset CFProcessPath
+    export HOME=/Users/mobile
+    /usr/local/bin/macwsworkspacectl hoi4-launcher || {
+        result=$?
+        if [ "$result" = 2 ]; then exit 0; fi
+        exit "$result"
+    }
+    target="$hoi4/hoi4.app/Contents/MacOS/hoi4"
+    [ ! -L "$target" ] || exit 66
+    check_target
+    mode=gl
+    if [ "${1:-}" = -- ]; then shift; fi
+    # The chosen language is now stored in the game's System settings.
+    for arg in "$@"; do
+        shift
+        case "$arg" in -language=l_*|--language=l_*) continue ;; esac
+        set -- "$@" "$arg"
+    done
+    set -- -gdpr-compliant "$@"
 fi
 export OCERZ_APIDB="$runtime/apis"
 export OCERZ_GUEST_ROOT="$runtime/guest"
@@ -40,7 +70,7 @@ esac
 # Clausewitz locates map and localisation data relative to the depot root.
 # Preserve Steam's working directory, IDs and argument vector for other games.
 case "$target" in
-    "/Users/root/Library/Application Support/Steam/steamapps/common/Hearts of Iron IV/hoi4.app/Contents/MacOS/hoi4")
+    "$hoi4/hoi4.app/Contents/MacOS/hoi4")
         cd -- "${target%/hoi4.app/Contents/MacOS/hoi4}"
         export SteamAppId="${SteamAppId:-394360}" SteamGameId="${SteamGameId:-394360}" ;;
 esac

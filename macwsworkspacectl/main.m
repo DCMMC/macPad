@@ -20,6 +20,7 @@
 #import "MacWSContentChecks.h"
 #import "MacWSNetworkCheck.h"
 #import "MacWSWebContent.h"
+#import "MacWSHOI4Launcher.h"
 #import "MacWSImageCheck.h"
 #import "MacWSApplicationCheck.h"
 #import "MacWSApplicationLifecycle.h"
@@ -1269,6 +1270,8 @@ static int ResolveDocumentApplication(const char *path, const char *output) {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        if (argc == 2 && !strcmp(argv[1], "hoi4-launcher"))
+            return MacWSHOI4Launcher();
         if (argc == 2 &&
             strcmp(argv[1], "configure-airplay-power") == 0) {
             return ConfigureAirPlayPowerDefaults();
@@ -1417,7 +1420,7 @@ int main(int argc, const char *argv[]) {
             return WriteFileThumbnail(argv[2], argv[3]);
         }
         fprintf(stderr,
-                "usage: macwsworkspacectl set-wallpaper [path] | "
+                "usage: macwsworkspacectl hoi4-launcher | set-wallpaper [path] | "
                 "show-launchpad | list-spaces | set-current-space ID | "
                 "ensure-navigation-spaces | create-space | "
                 "repair-launchservices-catalog | "
