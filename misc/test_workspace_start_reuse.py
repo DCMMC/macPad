@@ -141,6 +141,8 @@ int main(void) { @autoreleasepool {
 #include <unistd.h>
 #include <signal.h>
 #import "Applications/MacWSApplicationSessions.h"
+#include "../include/macws_intel_launch.h"
+#include "../include/macws_control_protocol.h"
 static MacWSApplicationSessions *gApplicationSessions;
 void HostLog(NSString *format, ...) { (void)format; }
 static NSString *path;
@@ -160,6 +162,7 @@ static const struct { const char *identifier, *rootPath; } kAllowedApps[] = {
         program += r"""
 int main(void) { @autoreleasepool {
     assert(!strcmp(ShortcutForGuestExecutable(@(kVSCodeExecutable)), "vscode"));
+    assert(!strcmp(ShortcutForGuestExecutable(@MACWS_HOI4_EXECUTABLE), "hoi4"));
     assert(!strcmp(ShortcutForGuestExecutable(@(kVSCodeBundleExecutable)), "vscode"));
     assert(!strcmp(ShortcutForGuestExecutable(@(kSteamOuterExecutable)), "steam"));
     assert(!strcmp(ShortcutForGuestExecutable(@(kSteamLiveExecutable)), "steam"));

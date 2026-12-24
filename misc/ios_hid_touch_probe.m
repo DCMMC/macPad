@@ -136,11 +136,36 @@ static void ObserveEvent(void *target, void *refcon, HIDRef service, HIDRef even
 }
 static NSDictionary *TouchMatching(void) {
     return @{@"PrimaryUsagePage": @13, @"PrimaryUsage": @4,
-        @"Transport": @"SPI", @"Built-In": @YES};
+        @"Built-In": @YES, @"DisplayIntegrated": @YES};
 }
 static int Metadata(void) {
     HIDRef client = api.createClient(kCFAllocatorDefault, 1, NULL);
     if (!client) return 69;
+    // Enumerate before applying the older SPI/Built-In filter. A new device
+    // may publish its digitizer under a different transport, and zero matches
+    // would otherwise hide the service identity needed to calibrate input.
+    CFArrayRef unfiltered = api.services(client);
+    CFIndex unfilteredCount = unfiltered ? CFArrayGetCount(unfiltered) : 0;
+    printf("metadata unfiltered-services=%ld injected=0\n", unfilteredCount);
+    for (CFIndex i = 0; i < unfilteredCount; i++) {
+        HIDRef service = CFArrayGetValueAtIndex(unfiltered, i);
+        CFTypeRef pageValue = api.property(service, CFSTR("PrimaryUsagePage"));
+        int page = 0;
+        if (pageValue && CFGetTypeID(pageValue) == CFNumberGetTypeID())
+            CFNumberGetValue(pageValue, kCFNumberIntType, &page);
+        if (pageValue) CFRelease(pageValue);
+        if (page != 13) continue;
+        NSMutableDictionary *record = [NSMutableDictionary dictionary];
+        record[@"registry_id"] = [NSString stringWithFormat:@"0x%llx", RegistryID(service)];
+        for (NSString *key in @[@"PrimaryUsagePage", @"PrimaryUsage", @"Transport",
+            @"Built-In", @"DisplayIntegrated", @"GraphicsOrientation", @"IOClass"]) {
+            CFTypeRef value = api.property(service, (__bridge CFStringRef)key);
+            if (value) record[key] = CFBridgingRelease(value);
+        }
+        NSData *json = [NSJSONSerialization dataWithJSONObject:record options:0 error:NULL];
+        if (json) printf("unfiltered-service=%.*s\n", (int)json.length, (const char *)json.bytes);
+    }
+    if (unfiltered) CFRelease(unfiltered);
     api.matching(client, (__bridge CFDictionaryRef)TouchMatching());
     CFArrayRef services = api.services(client);
     CFIndex count = services ? CFArrayGetCount(services) : 0;

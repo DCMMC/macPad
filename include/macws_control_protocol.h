@@ -24,6 +24,8 @@
 #define MACWS_CONTROL_KEY_APP_PATH "app_path"
 #define MACWS_CONTROL_KEY_WORKSPACE_PANEL "workspace_panel"
 #define MACWS_CONTROL_KEY_CS2_AVAILABLE "cs2_available"
+#define MACWS_CONTROL_KEY_HOI4_AVAILABLE "hoi4_available"
+#define MACWS_CONTROL_APP_HOI4 "hoi4"
 #define MACWS_CONTROL_KEY_CS2_ONLINE_AVAILABLE "cs2_online_available"
 #define MACWS_CONTROL_APP_CS2 "cs2"
 #define MACWS_CONTROL_APP_CS2_ONLINE "cs2-online"

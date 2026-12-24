@@ -90,6 +90,7 @@ typedef NS_ENUM(NSUInteger, MacWSHostPresentationResolution) {
 // A passive AppKit catalog refresh must not replace an explicitly activated
 // fullscreen producer while its exact canvas and completed drawable are live.
 - (BOOL)hasCompletedFullscreenDrawableForPID:(int32_t)ownerPID;
+- (BOOL)hasIncomingFullscreenDrawableForWindow:(MacWSStreamWindow *)window;
 - (void)refreshPresentationPolicy;
 - (void)resetViewportZoom;
 - (void)geometryDidChange;

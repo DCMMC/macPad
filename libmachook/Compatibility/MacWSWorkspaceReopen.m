@@ -1,5 +1,7 @@
 #import "MacWSWorkspaceReopen.h"
 #import "../../include/macws_application_identity.h"
+#import "../../include/macws_intel_open.h"
+#import <objc/message.h>
 #include "../../include/macws_host_protocol.h"
 #include "../../include/macws_stream_protocol.h"
 #include <dlfcn.h>
@@ -54,6 +56,41 @@ static BOOL MacWSMissingReopenEndpoint(NSError *error) {
         error = error.userInfo[NSUnderlyingErrorKey];
     return [error isKindOfClass:[NSError class]] && [error.domain isEqual:NSOSStatusErrorDomain] &&
         error.code == -600 && !error.userInfo[NSUnderlyingErrorKey] && !error.userInfo[*key];
+}
+
+// Ventura's normal open reached this precise, pre-execution transport
+// failure on the M2. Never replay an ambiguous, refused or timed-out open.
+static BOOL MacWSUnsupportedLaunchAttribute(NSError *error) {
+    NSString *const *key = (NSString *const *)dlsym(RTLD_DEFAULT, "NSMultipleUnderlyingErrorsKey");
+    if (!key || !*key || ![error.domain isEqual:NSCocoaErrorDomain] ||
+        error.code != NSFileReadUnknownError || error.userInfo[*key]) return NO;
+    NSError *request = error.userInfo[NSUnderlyingErrorKey];
+    if (![request isKindOfClass:NSError.class] ||
+        ![request.domain isEqual:@"RBSRequestErrorDomain"] || request.code != 5 ||
+        request.userInfo[*key]) return NO;
+    NSError *attribute = request.userInfo[NSUnderlyingErrorKey];
+    return [attribute isKindOfClass:NSError.class] &&
+        [attribute.domain isEqual:@"RBSAssertionErrorDomain"] && attribute.code == 2 &&
+        !attribute.userInfo[NSUnderlyingErrorKey] && !attribute.userInfo[*key] &&
+        [attribute.localizedFailureReason isEqual:@"Could not find attribute name in domain plist"];
+}
+
+BOOL MacWSOpenFinderIntelBundle(NSURL *url) {
+    return MacWSOpenIntelUserBundle(url) != 0;
+}
+
+static id OpenIntelApplication(NSURL *url) {
+    pid_t pid = MacWSOpenIntelUserBundle(url);
+    if (pid <= 1) return nil;
+    MacWSApplicationTarget target = {};
+    if (MacWSReadApplicationTarget(url, &target)) return nil;
+    MacWSProcessGeneration owner = MacWSReadProcessGeneration(pid);
+    Class cls = objc_lookUpClass("NSRunningApplication");
+    SEL sel = sel_registerName("runningApplicationWithProcessIdentifier:");
+    if (owner.uid != 501 || ![cls respondsToSelector:sel]) return nil;
+    id result = ((id (*)(id, SEL, pid_t))objc_msgSend)(cls, sel, pid);
+    return MacWSApplicationMatches(&target, pid, result) &&
+        MacWSRunningOwner(&target, owner) ? result : nil;
 }
 
 static uint64_t ReadPresentation(MacWSProcessGeneration owner, BOOL requireFocus) {
@@ -154,7 +191,9 @@ static void WorkspaceOpen(id workspace, SEL op, NSURL *url, id config, MacWSOpen
             if (delivered) return;
             delivered = YES;
         }
-        if (app || !MacWSMissingReopenEndpoint(error)) {
+        BOOL intel = !app && getuid() == 501 && [url.path hasPrefix:@MACWS_USER_APP_ROOT] &&
+            MacWSUnsupportedLaunchAttribute(error);
+        if (app || (!intel && !MacWSMissingReopenEndpoint(error))) {
             reply(app, error);
             return;
         }
@@ -162,7 +201,8 @@ static void WorkspaceOpen(id workspace, SEL op, NSURL *url, id config, MacWSOpen
             @autoreleasepool {
                 __block id result = nil;
                 MacWSWithLocalApplication(url.path, ^int(NSURL *checked) {
-                    result = ReopenExisting(workspace, checked, started);
+                    result = intel ? OpenIntelApplication(checked)
+                                   : ReopenExisting(workspace, checked, started);
                     return result ? 0 : 1;
                 });
                 reply(result, result ? nil : error);

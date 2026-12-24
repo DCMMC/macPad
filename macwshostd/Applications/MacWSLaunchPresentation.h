@@ -42,7 +42,13 @@ static inline MacWSLaunchPresentation MacWSInspectLaunchPresentation(
         MacWSWindowMetricsEntry entry = {0};
         memcpy(&entry, entries + (size_t)i * header.entrySize, header.entrySize);
         bool panel = (entry.flags & MacWSWindowMetricsWorkspacePanel) != 0;
-        if (!panel && !(entry.flags & MacWSStreamWindowVisible)) continue;
+        // The AppKit fullscreen transition publishes Focused|FullscreenCanvas
+        // without Visible (HOI4 window 198, 0xd40). displayd verifies the
+        // matching on-screen CGWindow independently. Do not reopen or retire
+        // this owner as windowless on a second launch.
+        const uint32_t canvas = MacWSStreamWindowFocused | MacWSStreamWindowFullscreenCanvas;
+        bool focusedCanvas = (entry.flags & canvas) == canvas;
+        if (!panel && !focusedCanvas && !(entry.flags & MacWSStreamWindowVisible)) continue;
         // A zero ID can never be presented, but a visible entry is
         // insufficient evidence for automated windowless recovery.
         result.preserveOwner = true;
@@ -51,7 +57,8 @@ static inline MacWSLaunchPresentation MacWSInspectLaunchPresentation(
             continue;
         if (panel) {
             result.workspacePanel = true;
-        } else if ((entry.flags & requiredFlags) == requiredFlags) {
+        } else if ((entry.flags & requiredFlags) == requiredFlags ||
+                   (requiredFlags == MacWSStreamWindowVisible && focusedCanvas)) {
             result.scene = true;
             break;
         }

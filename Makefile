@@ -82,6 +82,8 @@ after-stage::
 		$(THEOS_STAGING_DIR)/usr/macOS/bin/
 	@install -m 0755 misc/run_steam_live.sh \
 		$(THEOS_STAGING_DIR)/usr/macOS/bin/run_steam_live.sh
+	@install -m 0644 misc/install_intel_runtime.py \
+		$(THEOS_STAGING_DIR)/usr/macOS/bin/install_intel_runtime.py
 	@fat="$(THEOS_STAGING_DIR)/usr/macOS/lib/libmachook.dylib"; \
 		arm64="$(THEOS_STAGING_DIR)/usr/macOS/lib/libmachook_arm64.dylib"; \
 		arm64e="$${fat}.arm64e-new"; \

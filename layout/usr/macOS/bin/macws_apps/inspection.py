@@ -54,14 +54,15 @@ def _plist(parent, name):
         return data
 
 
-def _imports(binary, size, *, plugin=False):
+def _imports(binary, size, *, plugin=False, allow_intel=False):
     # The installer's inspect() can restore execute permission on a staged ZIP.
     # Reuse only its read-only slice parser here. Never read full executables.
     slices = {}
-    for index, (start, length) in enumerate(bundle.native_slices(binary, size)):
+    for index, (start, length) in enumerate(bundle.main_slices(binary, size, allow_intel)):
         if index >= 4:
             raise ValueError("too many native slices")
-        result = bundle._inspect_slice(binary, start, length, allow_catalyst=True, plugin=plugin)
+        result = bundle._inspect_slice(binary, start, length, allow_catalyst=True,
+                                       plugin=plugin, allow_intel=allow_intel)
         if result:
             subtype, details = result
             slices[subtype] = details
@@ -93,10 +94,10 @@ def _open_image(contents, *, child_name=None):
             yield stream, st, info, executable
 
 
-def _scan_bundle(app, guest, *, check_imports):
+def _scan_bundle(app, guest, *, check_imports, allow_intel=False):
     with _directory(app, "Contents") as contents:
         with _open_image(contents) as (stream, st, info, _):
-            result = _scan_image(stream, st, guest, info, app)
+            result = _scan_image(stream, st, guest, info, app, allow_intel=allow_intel)
         if "diagnostics" in result:
             children = result["components"] = _components(contents, guest, st, app if check_imports else None)
             if result["preflight"] == "unknown" and (children["attention"] or children["truncated"]):
@@ -104,14 +105,15 @@ def _scan_bundle(app, guest, *, check_imports):
         return result
 
 
-def _scan_image(stream, st, guest, info, app, *, loader=None, budget=None, plugin=False):
+def _scan_image(stream, st, guest, info, app, *, loader=None, budget=None, plugin=False,
+                allow_intel=False):
     if stream.read(2) == b"#!":
         return dict(preflight="unsupported", reason="script-launcher")
-    images = _imports(stream, st.st_size, plugin=plugin)
+    images = _imports(stream, st.st_size, plugin=plugin, allow_intel=allow_intel)
     if not images:
         return dict(preflight="unsupported", reason="no-arm64-image")
     subtype = 0 if 0 in images else next(iter(images))
-    architecture = "arm64e" if subtype == 2 else "arm64"
+    architecture = bundle.architecture(subtype)
     platform, deployment, imports = images[subtype]
     by_arch = info.get("LSMinimumSystemVersionByArchitecture", {})
     if not isinstance(by_arch, dict):
@@ -145,6 +147,8 @@ def _scan_image(stream, st, guest, info, app, *, loader=None, budget=None, plugi
         return child
     report = imports.report(app)
     report["linked"] = linked
+    if subtype == bundle.INTEL:
+        report["runtime"] = bundle.INTEL_RUNTIME
     if platform == "Mac Catalyst" and report["runtime"] in ("Native", "Unknown"):
         report["runtime"] = platform
     version = info.get("CFBundleShortVersionString", "")
@@ -215,7 +219,8 @@ def inspect_row(root, guest, path, *, matrix=False):
     try:
         with _directory(root, *path[1:].split("/")) as app:
             user_app = path.startswith(("/Users/mobile/Applications/", "/Applications/"))
-            result = _scan_bundle(app, guest, check_imports=user_app)
+            result = _scan_bundle(app, guest, check_imports=user_app,
+                                  allow_intel=bundle.intel_available(root))
     except InterruptedError:
         raise
     except _ERRORS as error:

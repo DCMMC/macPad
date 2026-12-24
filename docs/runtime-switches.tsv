@@ -268,6 +268,7 @@ env	MACWS_PROBE_SUBMIT	off	standalone OSLaunchdJob probe	Submits the bounded pri
 env	MACWS_PREVIEW_CI_DIAGNOSTICS	off	Preview diagnostic	Logs the exact ImageKit CIImage extent, source-image cache decision and render duration without changing the render result.
 env	MACWS_RESTORE_OUTBUMP	off	A/B control	Restores historical selector output-count mutation.
 env	MACWS_RUNTIME_DIAGNOSTICS	off	diagnostic master	Enables high-overhead flight recorders.
+env	MACWS_HOI4_SUBMIT_MAP	off	diagnostic	Trace AGX descriptors and storage bounds for an explicitly selected process.
 env	MACWS_HOST_DIAGNOSTICS	off	Host diagnostic	Explicit affirmative process-start switch for Host geometry/clipboard traces only; does not enable AGX flight recorders.
 env	MACWS_WINDOWING_DIAGNOSTICS	off	SpringBoard windowing diagnostic	Explicit affirmative process-start switch for resize traces and method inventories; functional observer/transaction witnesses remain enabled.
 env	MACWS_SUBMIT_FAST_RING	off	diagnostic	Fixed-memory AGX submit and resource-lifecycle recorder for the selected process. Pair with MACWS_COMMAND_ERROR_DIAGNOSTICS=1 to capture its first matched Metal error.
@@ -395,6 +396,7 @@ flag	/tmp/macws_stop_after_clear	off	diagnostic	Stops capture after clear pass.
 flag	/tmp/macws_stray_render_trace	off	Stray diagnostic	Installs bounded encoder/pipeline witnesses and logs only the first present plus each 120-present cadence sample; misc/stray_first_run_pipeline.py owns creation and cleanup.
 flag	/tmp/macws_stray_rt_capture_now	transient	Stray diagnostic	Requests one bounded GPU-blit capture of dynamically discovered intermediate render targets and buffers after a verified scene; the pipeline removes it after acknowledgement or cleanup.
 flag	/tmp/macws_submit_diag	off	diagnostic	Submit translation trace and raw dumps.
+flag	/tmp/macws_fast_submit_page_fault_only	off	diagnostic	Freeze an enabled fast submit recorder only on the first page fault.
 flag	/tmp/macws_submit_fast_ring	off	diagnostic	Fixed-memory submit flight recorder.
 flag	/tmp/macws_submit_forward_progress_bridge	off	Stray A/B diagnostic	Enables the exact no-output AGX submit forward-progress bridge during the bounded performance harness; never enabled by production startup.
 flag	/tmp/macws_submit_ring	off	diagnostic	Heap/mutex submit flight recorder.

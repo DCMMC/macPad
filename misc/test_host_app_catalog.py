@@ -212,16 +212,17 @@ int main(int argc, const char **argv) { @autoreleasepool {
         self.assertEqual([row[0] for row in shortcuts],
                          ["glassdemo", "terminal", "activity-monitor", "finder", "vscode",
                           "system-settings", "maps", "weather", "sublime", "steam",
-                          "cs2", "cs2-online", "amadine", "word", "excel", "powerpoint"])
+                          "hoi4", "cs2", "cs2-online", "amadine", "word", "excel", "powerpoint"])
         for name, key, confirm, hide, url, en, zh, symbol in shortcuts:
             self.assertTrue(en and zh and symbol)
             self.assertEqual(key, name.replace("-", "_") + "_available")
             self.assertEqual(confirm, name == "cs2-online")
-            self.assertEqual(hide, name in ("cs2", "cs2-online"))
+            self.assertEqual(hide, name in ("hoi4", "cs2", "cs2-online"))
             self.assertEqual(url, not confirm)
         self.assertTrue(self.catalog("asphalt")["url"])
         for query, expected in [("cs2-online", ""), ("Counter-Strike 2 (Online Preview)", ""),
                                 ("Counter Strike 2", "cs2"), (" PPT ", "powerpoint"),
+                                ("钢铁雄心4", "hoi4"), ("钢4", "hoi4"), ("HOI4", "hoi4"),
                                 ("VS code", "vscode"), ("终端", "terminal"), ("天气", "weather"),
                                 ("Other Terminal", ""), ("/Applications/Steam Tools.app", "")]:
             with self.subTest(query=query):

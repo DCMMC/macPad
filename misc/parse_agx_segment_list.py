@@ -199,7 +199,7 @@ def flatten_fragmented_lists_for_decode(
             continue
         terminal = bool(encoded & 0x80000000)
         chunk_length = encoded & 0x7FFFFFFF
-        if count < 1 or count > 1024 or chunk_length < 0x30:
+        if count < 1 or count > 2048 or chunk_length < 0x30:
             return None
         if list_cursor + chunk_length > len(segments):
             return None
@@ -398,7 +398,7 @@ def main() -> None:
             f"encoded length {encoded_length:#x} is neither direct "
             f"{expected_direct_length:#x} nor a 0x18-byte trailing-wrapper offset"
         )
-    if segment_count == 0 or segment_count > 1024:
+    if segment_count == 0 or segment_count > 2048:
         raise ValueError(f"implausible segment count {segment_count}")
 
     print(

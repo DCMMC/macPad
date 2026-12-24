@@ -77,6 +77,8 @@ CONSTRUCTOR_STUBS = r'''
 static _Atomic uint32_t g_macws_new_library_data_count=0;
 static const size_t kMacWSANGLEDefaultMacOSBytes=12;
 static const size_t kMacWSSteamANGLEDefaultMacOSBytes=12345;
+static const size_t kMacWSSteamSDLMacOSBytes=sizeof("SteamSDL")-1;
+static uint64_t kMacWSSteamSDLMacOSHash;
 static uint64_t kMacWSANGLEDefaultMacOSHash;
 static const uint64_t kMacWSSteamANGLEDefaultMacOSHash=0;
 typedef struct { size_t source_length; uint64_t source_hash; } MacWSStrayMetalLibrary;
@@ -86,6 +88,7 @@ static BOOL macws_is_stray_metal_library_length(size_t length) { (void)length; r
 static BOOL macws_is_stray_process(void) { return NO; }
 static dispatch_data_t macws_angle_default_macabi_library(void) { return replacementData; }
 static dispatch_data_t macws_steam_angle_default_macabi_library(void) { return NULL; }
+static dispatch_data_t macws_steam_sdl_macabi_library(void) { return replacementData; }
 static dispatch_data_t macws_stray_macabi_library(size_t index) { (void)index; return NULL; }
 static dispatch_data_t macws_dynamic_stray_macabi_library(size_t length,uint64_t hash) { (void)length;(void)hash;return NULL; }
 static BOOL macws_validate_retargetable_metal_library(const void *bytes,size_t length,BOOL source,uint64_t hash) { (void)bytes;(void)length;(void)source;(void)hash;return NO; }
@@ -165,7 +168,16 @@ int main(int argc,char **argv) {
         assert(macws_new_library_data_compat(nil,NULL,dataA,&error)==constructorResult);
         assert(seenData==dataB&&error==constructorError);
         assert(hashes==before&&macws_metal2metal_route_for_library(constructorResult)==nil);
+        // The Steam SDL route requires an exact match and a loaded replacement.
+        dispatch_data_t sdl=blob("SteamSDL"),otherSDL=blob("SteamSDX");
+        kMacWSSteamSDLMacOSHash=macws_source_fnv1a64("SteamSDL",kMacWSSteamSDLMacOSBytes);
+        assert(macws_new_library_data_compat(nil,NULL,sdl,&error)==constructorResult);
+        assert(seenData==dataB&&macws_metal2metal_route_for_library(constructorResult)==nil);
+        assert(macws_new_library_data_compat(nil,NULL,otherSDL,&error)==constructorResult);
+        assert(seenData==otherSDL);
         replacementData=NULL;
+        assert(macws_new_library_data_compat(nil,NULL,sdl,&error)==constructorResult);
+        assert(seenData==sdl);
         // Failure returns exactly the original nil and NSError without work.
         constructorResult=nil;before=hashes;
         assert(macws_new_library_data_compat(nil,NULL,dataA,&error)==nil);

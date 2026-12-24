@@ -82,6 +82,28 @@ PROFILES = (
             0x06081408, 0x060816D0, 0x06081994,
         },
     },
+    {
+        "name": "Steam CEF 126 arm64 2026-10-28 / iPadOS VA",
+        "uuid": "4c4c446c-5555-3144-a1a2-ef24b8117e37",
+        "input_sha256s": {
+            "6b0117f367173ece6d248a4fee64cea6bc3b87baad7d7cdf15f4b4d642da6e6d",
+        },
+        "patched_text_sha256": (
+            "711eff8f032143cf93c2a3f0ba9cbcc151699408196cbd50bce0312841d62171"
+        ),
+        # RE-confirmed via llvm-objdump of the exact 2026-10-28 arm64 slice:
+        # six 16-GiB arguments in the PartitionAddressSpace pool setup.
+        "pool_size_sites": {
+            0x03B4E10C, 0x03B4E110, 0x03B4E114,
+            0x03B4E148, 0x03B4E17C, 0x03B4E190,
+        },
+        # The vector mask and five scalar masks remain in the same control
+        # flow as the 2026-09-25 image, shifted by +0x46c and +0x460.
+        "pool_base_mask_materializations": {
+            0x03B5A91C, 0x0608105C, 0x06081248,
+            0x06081868, 0x06081B30, 0x06081DF4,
+        },
+    },
 )
 
 

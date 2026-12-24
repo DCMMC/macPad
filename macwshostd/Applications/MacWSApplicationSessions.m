@@ -1,5 +1,6 @@
 #import "MacWSApplicationSessions.h"
 #import "MacWSProcessIdentity.h"
+#import "MacWSIntelIdentity.h"
 #import "../MacWSHostLog.h"
 #import "../../include/macws_app_bundle.h"
 
@@ -100,7 +101,7 @@ BOOL MacWSIsLibraryExecutable(NSString *path) {
     for (MacWSApplicationSession *session in _instances.reverseObjectEnumerator) {
         if (![session.rootPath isEqualToString:path]) continue;
         if ((![path hasPrefix:@MACWS_USER_APP_ROOT] || session.generation.uid == 501) &&
-            [RootExecutablePathForPID(session.pid) isEqualToString:path] &&
+            [MacWSApplicationPathForPID(session.pid) isEqualToString:path] &&
             session.matchesLiveProcess) return session.pid;
         if (!fallback) return 0;
     }
@@ -125,7 +126,7 @@ BOOL MacWSIsLibraryExecutable(NSString *path) {
         BOOL user = [path hasPrefix:@MACWS_USER_APP_ROOT];
         if (![session.identifier isEqualToString:@"custom-path"] ||
             !MacWSIsLibraryExecutable(path) || (user && session.generation.uid != 501)) continue;
-        if (![RootExecutablePathForPID(pid) isEqualToString:path] ||
+        if (![MacWSApplicationPathForPID(pid) isEqualToString:path] ||
             !session.matchesLiveProcess) continue;
         int result = kill(pid, SIGTERM);
         int error = result ? errno : 0;
@@ -140,7 +141,7 @@ BOOL MacWSIsLibraryExecutable(NSString *path) {
     while (pending.count) {
         for (NSNumber *key in pending.allKeys) {
             pid_t pid = key.intValue;
-            NSString *current = RootExecutablePathForPID(pid);
+            NSString *current = MacWSApplicationPathForPID(pid);
             MacWSProcessGeneration observed = MacWSReadProcessGeneration(pid);
             if ((current && ![current isEqualToString:pending[key].rootPath]) ||
                 (observed.pid && !MacWSSameProcess(pending[key].generation, observed)) ||

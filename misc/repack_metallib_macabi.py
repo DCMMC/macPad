@@ -725,6 +725,11 @@ def retarget_air(
     source.write_bytes(module)
     subprocess.run([llvm_dis, source, "-o", assembly], check=True)
     text = assembly.read_text(encoding="utf-8")
+    # AIR before an explicit source_filename inherits llvm-dis's input path.
+    # Avoid recording a temporary build directory in a deployed library.
+    # Preserve any filename that was actually supplied by the compiler.
+    text = text.replace(f'source_filename = "{source}"\n',
+                        f'source_filename = "{source.name}"\n', 1)
     analysis = analyze_air_assembly(text, name)
     text, count = AIR_TARGET_LINE.subn(
         f'target triple = "{target_triple}"', text

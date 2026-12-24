@@ -18742,12 +18742,17 @@ void macws_dump_recent_agx_submit_serial(const char *reason,
 // valid 0x35850-byte list as absent compacted 836 KCMD records without their
 // ranges and changed the parser result from 0x103 to 0x0a.  Admit the exact
 // observed 0x40000 allocation class so the list-driven translator keeps both
-// stores synchronized.  The explicit-only flight recorder remains bounded at
-// 48 * (0x80000 + 0x40000) = 36 MiB.  These are evidence-backed workload
-// ceilings, not protocol claims.
+// stores synchronized. HOI4's first gameplay-load 0x103 was
+// runtime-confirmed at selector-0x1e submit 7097: command storage
+// 0xc2cd00000..0xc2cd941e8 inside the allocated 0xc2ce00000 limit, and a
+// 0x3e930-byte segment list. The old 0x80000 KCMD inspection cap skipped
+// this 0x941e8-byte submission before structured translation. Admit the
+// observed 1-MiB allocation class. The explicit-only recorder then reserves
+// at most 48 * (0x100000 + 0x40000) = 60 MiB. These are evidence-backed
+// workload ceilings, not protocol claims.
 // The pages are written only when /tmp/macws_submit_fast_ring explicitly
 // enables this diagnostic recorder; production preflight removes that flag.
-#define MACWS_AGX_KCMD_INSPECT_MAX 0x80000u
+#define MACWS_AGX_KCMD_INSPECT_MAX 0x100000u
 #define MACWS_AGX_SEGMENT_INSPECT_MAX 0x40000u
 #define MACWS_FAST_SUBMIT_RING_COUNT 48u
 #define MACWS_FAST_SUBMIT_COMMAND_CAP MACWS_AGX_KCMD_INSPECT_MAX
@@ -18931,6 +18936,12 @@ void macws_dump_fast_agx_submit_serial(const char *reason,
                                        const void *command_buffer,
                                        uint64_t requested_serial) {
     if (!macws_fast_submit_is_enabled()) return;
+    // Diagnostic capture policy only. WindowServer can report an unrelated
+    // 0x100 callback at startup; freezing the one-shot ring there discards
+    // the later page-fault command that the kernel GPUEvent identifies.
+    // Keep recording until that first page fault when explicitly requested.
+    if (access("/tmp/macws_fast_submit_page_fault_only", F_OK) == 0 &&
+        (!reason || !strstr(reason, "page-fault"))) return;
     unsigned dump = atomic_fetch_add_explicit(
         &g_macws_fast_submit_dump_count, 1, memory_order_acq_rel) + 1;
     if (dump != 1) return;
@@ -19104,9 +19115,29 @@ static int macws_plausible_agx_pointer(uint64_t raw, size_t bytes) {
     // submission.  Keep a bounded process-user range and retain the overflow
     // and per-object size checks; downstream descriptor/self/storage anchors
     // still have to validate before any byte is inspected or translated.
-    const uint64_t user_limit = 0x800000000ULL;
-    return p >= 0x100000000ULL && p < user_limit &&
-        bytes <= 0x10000 && p + bytes >= p && p + bytes <= user_limit;
+    const uint64_t legacy_limit = 0x800000000ULL;
+    if (p < 0x100000000ULL || bytes > 0x10000 ||
+        p > UINT64_MAX - bytes) return 0;
+    if (p < legacy_limit && p + bytes <= legacy_limit) return 1;
+    // Runtime-confirmed via HOI4's selector-0x1e submit 106: both descriptor
+    // slots moved to mapped 0xb0050e070/0xb0050dd50, while this old 32-GiB
+    // limit rejected them and the unmodified command completed with 0x103.
+    // A numerical upper bound is not an allocation invariant. For new high
+    // zones, require a readable VM mapping covering the whole object before
+    // the existing descriptor/self/storage and KCMD structure checks run.
+    mach_vm_address_t region = (mach_vm_address_t)p;
+    mach_vm_size_t region_size = 0;
+    vm_region_basic_info_data_64_t info = {0};
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    kern_return_t kr = mach_vm_region(mach_task_self(), &region,
+        &region_size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info,
+        &count, &object);
+    if (object != MACH_PORT_NULL)
+        mach_port_deallocate(mach_task_self(), object);
+    return kr == KERN_SUCCESS && (info.protection & VM_PROT_READ) &&
+        p >= region && p - region <= region_size &&
+        bytes <= region_size - (p - region);
 }
 
 static void macws_submit_hex(const char *what, unsigned sequence,
@@ -19664,7 +19695,14 @@ static unsigned macws_translate_agx_trailing_wrapped_subtype1(
 // 512-entry workspace therefore returned fixed=0 before translation.  Use the
 // next power of two; the two uint32_t offset arrays consume 8 KiB total and
 // every existing framing/range/record anchor remains mandatory.
-#define MACWS_AGX_SEGMENT_LIST_MAX_RECORDS 1024u
+// HOI4 gameplay-load submit 6231 carried a valid 1143-entry direct list:
+// KCMD 0x941e8 (SHA-256 b4422c389479d217c381a891bdb8ed24d8826a0f1b4548a713214277cfa8f49a),
+// list 0x3e930 (SHA-256 27ae6d533ba4b0a7683d185df8958a31fa54654637fff3d3e014d89b5037e7ed).
+// The bounded parser verified every variable-size entry and the complete
+// KCMD chain. The old 1024-entry workspace skipped translation (fixed=0),
+// and this exact buffer completed with error 0x103. Use the next power of
+// two; the two offset arrays now consume 16 KiB.
+#define MACWS_AGX_SEGMENT_LIST_MAX_RECORDS 2048u
 
 static BOOL macws_agx_fragment_entry_length(
     const unsigned char *entry, size_t available,
@@ -21209,6 +21247,7 @@ macws_inspect_agx_submit(const uint64_t *in, uint32_t inCnt,
     }
     if (!inStruct || inStructCnt < 0x20)
         return result;
+    const int hoi4_submit_map = getenv("MACWS_HOI4_SUBMIT_MAP") != NULL;
 
     // Keep the expensive byte dumps bounded, but never let that diagnostic
     // limit disable an explicitly requested ABI translation.  The previous
@@ -21264,6 +21303,10 @@ macws_inspect_agx_submit(const uint64_t *in, uint32_t inCnt,
             descriptor_raw[descriptor_slot]);
         if (!macws_plausible_agx_pointer(descriptor_raw[descriptor_slot],
                                           0x28)) {
+            if (hoi4_submit_map)
+                dprintf(STDERR_FILENO, "#### HOI4-SUBMIT-MAP sequence=%u slot=%u descriptor=%#llx invalid\n",
+                        result.sequence, descriptor_index,
+                        (unsigned long long)descriptor_raw[descriptor_slot]);
             if (verbose) fprintf(stderr,
                     "#### AGX_SUBMIT_DIAG #%u descriptor[%u]=%#llx invalid\n",
                     result.sequence, descriptor_index,
@@ -21275,6 +21318,11 @@ macws_inspect_agx_submit(const uint64_t *in, uint32_t inCnt,
             (const unsigned char *)(uintptr_t)descriptor;
         uint64_t self_raw = *(const uint64_t *)(descriptor_bytes + 0x20);
         uint64_t self = macws_strip_user_pointer(self_raw);
+        if (hoi4_submit_map)
+            dprintf(STDERR_FILENO, "#### HOI4-SUBMIT-MAP sequence=%u slot=%u descriptor=%#llx self=%#llx valid=%d\n",
+                    result.sequence, descriptor_index,
+                    (unsigned long long)descriptor, (unsigned long long)self,
+                    macws_plausible_agx_pointer(self_raw, 0x258));
         if (verbose) fprintf(stderr,
                 "#### AGX_SUBMIT_DIAG #%u descriptor[%u]=%#llx raw=%#llx "
                 "self=%#llx rawSelf=%#llx\n",
@@ -21287,6 +21335,11 @@ macws_inspect_agx_submit(const uint64_t *in, uint32_t inCnt,
 
         uint64_t state_raw = *(const uint64_t *)(uintptr_t)(self + 0x250);
         uint64_t state = macws_strip_user_pointer(state_raw);
+        if (hoi4_submit_map)
+            dprintf(STDERR_FILENO, "#### HOI4-SUBMIT-MAP sequence=%u slot=%u self=%#llx state=%#llx valid=%d\n",
+                    result.sequence, descriptor_index,
+                    (unsigned long long)self, (unsigned long long)state,
+                    macws_plausible_agx_pointer(state_raw, 0x348));
         if (!macws_plausible_agx_pointer(state_raw, 0x348)) {
             if (verbose) fprintf(stderr,
                     "#### AGX_SUBMIT_DIAG #%u descriptor[%u] state=%#llx invalid\n",
@@ -21361,6 +21414,19 @@ macws_inspect_agx_submit(const uint64_t *in, uint32_t inCnt,
         uint64_t start = macws_strip_user_pointer(start_raw);
         uint64_t current = macws_strip_user_pointer(current_raw);
         uint64_t end = macws_strip_user_pointer(end_raw);
+        if (hoi4_submit_map)
+            dprintf(STDERR_FILENO, "#### HOI4-SUBMIT-STORAGE sequence=%u slot=%u self=%#llx command=%#llx..%#llx limit=%#llx bytes=%#llx segment=%#llx..%#llx bytes=%zu count=%u\n",
+                    result.sequence, descriptor_index,
+                    (unsigned long long)self,
+                    (unsigned long long)start, (unsigned long long)current,
+                    (unsigned long long)end,
+                    (unsigned long long)(current >= start ? current - start : 0),
+                    (unsigned long long)segment_start,
+                    (unsigned long long)segment_current, segment_length,
+                    segment_length >= 0x10 &&
+                    macws_plausible_agx_pointer(segment_start_raw, 0x10)
+                        ? *(const uint32_t *)(uintptr_t)(segment_start + 8)
+                        : 0);
         if (verbose) fprintf(stderr,
                 "#### AGX_SUBMIT_DIAG #%u descriptor[%u] state=%#llx "
                 "start=%#llx current=%#llx end=%#llx\n",
@@ -22870,6 +22936,10 @@ IOReturn IOConnectCallMethod_new(io_connect_t client, uint32_t selector, const u
     struct macws_submit_diag_result submit_diag = {0};
     int translated_agx_submit = !skip && IOConnectIsIOGPU(client) &&
         selector == 0x1a;
+    if (selector == 0x1a && getenv("MACWS_HOI4_SUBMIT_MAP"))
+        dprintf(STDERR_FILENO, "#### HOI4-SUBMIT-CALL client=%u recognized=%d skip=%d original=%#x selector=%#x scalars=%u structs=%zu entries=%zu\n",
+                client, IOConnectIsIOGPU(client), skip, orig, selector,
+                inCnt, inStructCnt, inStructCnt / 0x38);
     int submit_diag_active = translated_agx_submit &&
         macws_submit_diag_enabled();
     // The byte-validated command compactor is the legacy-0x70 ABI adapter.

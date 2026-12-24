@@ -26,6 +26,10 @@
 #include <sys/time.h>
 #include "interpose.h"
 #include "macws_macho_arch.h"
+#include "macws_intel_launch.h"
+#include "macws_user_app_path.h"
+#include "Compatibility/MacWSIntelExec.h"
+#include <errno.h>
 
 // The macOS 13 SDK shipped with this Theos setup omits libproc.h, while the
 // libSystem symbol is present on the target. Keep the public ABI declaration
@@ -338,6 +342,98 @@ static void env_selected_free(selected_env_t *selected) {
     selected->items = NULL;
 }
 
+// A shell may have forked. Keep plist parsing and XPC in a fresh workspace
+// client. Only an ordinary, single-bundle open in the user library qualifies.
+// Preserve native opens, options, documents and multi-target requests.
+static bool try_open_user_bundle(bool spawn, pid_t *pid, const char *command,
+        const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attributes,
+        char *const argv[], char *const envp[], int *result) {
+    static const char helper[] = "/usr/local/bin/macwsworkspacectl";
+    if (strcmp(command, "/usr/bin/open") || !argv[1] || argv[2] ||
+        argv[1][0] == '-' || !strcmp(getprogname() ?: "", "macwsworkspacectl") ||
+        access(helper, X_OK) || !macws_intel_runtime_available("", false)) return false;
+    char bundle[PATH_MAX];
+    if (!realpath(argv[1], bundle) ||
+        strncmp(bundle, MACWS_USER_APP_ROOT, sizeof(MACWS_USER_APP_ROOT) - 1)) return false;
+    const char *name = bundle + sizeof(MACWS_USER_APP_ROOT) - 1;
+    size_t n = strlen(name);
+    if (n <= 4 || name[0] == '.' || strchr(name, '/') ||
+        strcasecmp(name + n - 4, ".app")) return false;
+    selected_env_t env = env_select_insert(envp, helper);
+    if (!env.items) return false;
+    char *args[] = {(char *)helper, "open-user-bundle", bundle, NULL};
+    int error;
+    if (spawn) {
+        error = posix_spawn(pid, helper, actions, attributes, args, env.items);
+    } else {
+        execve(helper, args, env.items);
+        error = errno;
+    }
+    env_selected_free(&env);
+    *result = spawn ? error : -1;
+    if (!spawn) errno = error;
+    return true;
+}
+
+// Pass a verified executable name as one argument. No command evaluation,
+// signing request for the foreign image, or modification of the caller's
+// environment. A successful exec replaces this process, preserving its PID.
+static bool try_intel_launch(bool spawn, pid_t *pid, const char *path,
+        const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attributes,
+        char *const argv[], char *const envp[], int *result) {
+    if (!path || !*path || !argv || !argv[0] || getuid() != 501 || geteuid() != 501)
+        return false;
+    struct stat st;
+    if (stat(path, &st) || !S_ISREG(st.st_mode)) return false;
+    char absolute[PATH_MAX];
+    if (!realpath(path, absolute)) return false;
+    if (try_open_user_bundle(spawn, pid, absolute, actions, attributes,
+                             argv, envp, result)) return true;
+    MacWSIntelMode mode = macws_intel_image(absolute);
+    if (mode == MacWSIntelNone) return false;
+    int error = EBADARCH;
+    if (mode != MacWSIntelNewerSystem &&
+        macws_intel_runtime_available("", mode == MacWSIntelOpenGL)) {
+        size_t argc = 1;
+        while (argv[argc]) ++argc;
+        char **args = calloc(argc + 5, sizeof(char *));
+        selected_env_t env = env_select_insert(envp, "/bin/bash");
+        error = ENOMEM;
+        if (args && env.items) {
+            args[0] = "/bin/bash";
+            args[1] = "-p";
+            args[2] = MACWS_INTEL_ENTRY;
+            args[3] = mode == MacWSIntelOpenGL ? "gl" : "native";
+            args[4] = absolute;
+            memcpy(args + 5, argv + 1, argc * sizeof(char *));
+            if (spawn) {
+                error = posix_spawn(pid, args[0], actions, attributes, args, env.items);
+            } else {
+                execve(args[0], args, env.items);
+                error = errno;
+            }
+        }
+        env_selected_free(&env);
+        free(args);
+    }
+    *result = spawn ? error : -1;
+    if (!spawn) errno = error;
+    return true;
+}
+
+int MacWSSpawnWorkspaceExecutable(pid_t *pid, const char *file,
+        const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attributes,
+        char *const argv[], char *const envp[], bool searchPath) {
+    char *resolved = searchPath ? resolve(file) : NULL;
+    int result;
+    bool translated = try_intel_launch(true, pid, resolved ?: file, actions,
+                                        attributes, argv, envp, &result);
+    free(resolved);
+    if (translated) return result;
+    return searchPath ? posix_spawnp(pid, file, actions, attributes, argv, envp)
+                      : posix_spawn(pid, file, actions, attributes, argv, envp);
+}
+
 static pthread_mutex_t g_exec_env_lock = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct {
@@ -622,6 +718,9 @@ static int my_posix_spawn(pid_t *pid, const char *path,
                           const posix_spawn_file_actions_t *fa,
                           const posix_spawnattr_t *attr,
                           char *const argv[], char *const envp[]) {
+    int intelResult;
+    if (try_intel_launch(true, pid, path, fa, attr, argv, envp, &intelResult))
+        return intelResult;
     ensure_signed(path);
     selected_env_t selected = env_select_insert(envp, path);
     bool overlay_diag = steam_overlay_spawn_diagnostics_enabled(path);
@@ -660,8 +759,13 @@ static int my_posix_spawnp(pid_t *pid, const char *file,
                            const posix_spawn_file_actions_t *fa,
                            const posix_spawnattr_t *attr,
                            char *const argv[], char *const envp[]) {
-    ensure_signed(file);
     char *resolved = resolve(file);
+    int intelResult;
+    if (try_intel_launch(true, pid, resolved, fa, attr, argv, envp, &intelResult)) {
+        free(resolved);
+        return intelResult;
+    }
+    ensure_signed(file);
     selected_env_t selected = env_select_insert(envp, resolved ? resolved : file);
     bool overlay_diag = steam_overlay_spawn_diagnostics_enabled(
         resolved ? resolved : file);
@@ -705,6 +809,9 @@ static pid_t my_waitpid(pid_t pid, int *status, int options) {
 }
 
 static int my_execve(const char *path, char *const argv[], char *const envp[]) {
+    int intelResult;
+    if (try_intel_launch(false, NULL, path, NULL, NULL, argv, envp, &intelResult))
+        return intelResult;
     char token[13];
     if (vscode_shell_env_printer_request(path, argv, envp, token))
         vscode_shell_env_print(envp, token);
@@ -737,6 +844,9 @@ static int my_execve(const char *path, char *const argv[], char *const envp[]) {
 }
 
 static int my_execv(const char *path, char *const argv[]) {
+    int intelResult;
+    if (try_intel_launch(false, NULL, path, NULL, NULL, argv, NULL, &intelResult))
+        return intelResult;
     char token[13];
     if (vscode_shell_env_printer_request(path, argv, NULL, token))
         vscode_shell_env_print(NULL, token);
@@ -761,6 +871,13 @@ static int my_execv(const char *path, char *const argv[]) {
 
 static int my_execvp(const char *file, char *const argv[]) {
     char *resolved = resolve(file);
+    int intelResult;
+    if (try_intel_launch(false, NULL, resolved, NULL, NULL, argv, NULL, &intelResult)) {
+        int savedError = errno;
+        free(resolved);
+        errno = savedError;
+        return intelResult;
+    }
     char token[13];
     if (vscode_shell_env_printer_request(
             resolved ? resolved : file, argv, NULL, token))

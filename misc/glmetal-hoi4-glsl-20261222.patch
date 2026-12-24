@@ -1,0 +1,36 @@
+diff --git a/src/shader_compiler.cpp b/src/shader_compiler.cpp
+index a36e748..b74db95 100644
+--- a/src/shader_compiler.cpp
++++ b/src/shader_compiler.cpp
+@@ -1167,7 +1167,13 @@ std::string rename_vulkan_keywords(const std::string &text, bool before_130)
+         "determinant", "inverse", "uaddCarry", "usubBorrow", "umulExtended", "imulExtended", "bitfieldExtract",
+         "bitfieldInsert", "bitfieldReverse", "bitCount", "findLSB", "findMSB", "interpolateAtCentroid",
+         "interpolateAtSample", "interpolateAtOffset", "EmitStreamVertex", "EndStreamPrimitive", "EmitVertex",
+-        "EndPrimitive", "barrier"};
++        "EndPrimitive", "barrier", "sample"};
++    // GLSL 1.20 permits an application-defined round(float).  GLSL 4.50
++    // supplies round as a built-in, and glslang rejects the old definition as
++    // an overload with incompatible precision.  Rename its calls as well as
++    // its declaration when the shader actually defines that function.
++    static const std::regex scalar_round_definition(R"(\bfloat\s+round\s*\(\s*float\b)");
++    bool own_round = before_130 && std::regex_search(text, scalar_round_definition);
+     if (!before_130 && text.find("sampler") == std::string::npos && text.find("texture") == std::string::npos &&
+         text.find("subpassInput") == std::string::npos)
+         return text;
+@@ -1183,7 +1189,15 @@ std::string rename_vulkan_keywords(const std::string &text, bool before_130)
+             size_t prev = out.find_last_not_of(" \t\n");
+             bool member = prev != std::string::npos && out[prev] == '.';
+             bool reserved = words.count(word) || (before_130 && newer_builtins.count(word));
+-            out += reserved && !call && !member ? kw_prefix + word : word;
++            size_t line = text.rfind('\n', start);
++            line = line == std::string::npos ? 0 : line + 1;
++            while (line < start && (text[line] == ' ' || text[line] == '\t')) ++line;
++            // A macro body such as "#define texCUBE textureCube" names the
++            // legacy built-in, not a variable named after a Vulkan type.
++            bool define_line = text.compare(line, 7, "#define") == 0 &&
++                               (line + 7 == text.size() || std::isspace(static_cast<unsigned char>(text[line + 7])));
++            out += reserved && (!call || (own_round && word == "round")) && !member && !define_line
++                       ? kw_prefix + word : word;
+             continue;
+         }
+         out += text[i++];

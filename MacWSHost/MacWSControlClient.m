@@ -138,10 +138,11 @@ static NSDictionary<NSString *, id> *MacWSDictionaryFromReply(xpc_object_t reply
             }
             else if ([value isKindOfClass:NSNumber.class]) {
                 // Most historical numeric arguments are protocol booleans.
-                // A process identity must retain its complete value so hostd
-                // can prove that the exact closing application exited before
-                // it repairs Dock's stale running-application cache.
-                if ([key isEqualToString:@MACWS_CONTROL_KEY_TARGET_PID])
+                // These two fields are integers in hostd's request contract;
+                // encoding error_code=4 as a boolean makes hostd read 0 and
+                // silently rejects recovery of a revoked GPU connection.
+                if ([key isEqualToString:@MACWS_CONTROL_KEY_TARGET_PID] ||
+                    [key isEqualToString:@"error_code"])
                     xpc_dictionary_set_int64(request, key.UTF8String,
                                              [value longLongValue]);
                 else

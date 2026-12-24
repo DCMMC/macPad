@@ -159,6 +159,7 @@ VSCODE_LABEL=UIKitApplication:com.macwsguide.vscode
 CS2_OFFLINE_LABEL=UIKitApplication:com.macwsguide.cs2-offline
 CS2_ONLINE_LABEL=UIKitApplication:com.macwsguide.cs2-online
 STEAM_PLIST="$GUI_LAUNCHD_DIR/com.macwsguide.steam.runtime.plist"
+STEAM_IPCTOOL_PLIST="$GUI_LAUNCHD_DIR/com.valvesoftware.steam.ipctool.plist"
 STEAM_LABEL=UIKitApplication:com.macwsguide.steam
 # Upgrade-only label used by packages predating Steam's application-class
 # migration.  Leaving it registered would let the old efficient coalition
@@ -797,6 +798,7 @@ stop_ws_dependents() {
     launchctl remove "$CS2_OFFLINE_LABEL" 2>/dev/null
     launchctl remove "$CS2_ONLINE_LABEL" 2>/dev/null
     launchctl unload "$STEAM_PLIST" 2>/dev/null
+    launchctl unload "$STEAM_IPCTOOL_PLIST" 2>/dev/null
     launchctl remove "$STEAM_LABEL" 2>/dev/null
     launchctl remove "$STEAM_LEGACY_LABEL" 2>/dev/null
     if [ "$preserve_catalog_services" -ne 1 ]; then
@@ -860,6 +862,7 @@ stop_ws_dependents() {
     launchctl asuser 501 launchctl remove "$CS2_OFFLINE_LABEL" 2>/dev/null
     launchctl asuser 501 launchctl remove "$CS2_ONLINE_LABEL" 2>/dev/null
     launchctl asuser 501 launchctl unload "$STEAM_PLIST" 2>/dev/null
+    launchctl asuser 501 launchctl unload "$STEAM_IPCTOOL_PLIST" 2>/dev/null
     launchctl asuser 501 launchctl remove "$STEAM_LABEL" 2>/dev/null
     launchctl asuser 501 launchctl remove "$STEAM_LEGACY_LABEL" 2>/dev/null
     launchctl asuser 501 launchctl unload "$CHROME150_PLIST" 2>/dev/null
@@ -1667,6 +1670,17 @@ restore_cold_boot_trust() {
     # this bounded installation root. Restore the signatures without
     # re-signing or modifying Cursor's nested-code resources.
     set -- "$@" "$ROOTFS/opt/local/libexec/macws-cursor"
+
+    # Optional, installer-owned ARM runtime only. User applications and
+    # translated guest code are not part of the boot trust closure.
+    intel_runtime="$ROOTFS/usr/local/share/macws/intel"
+    if [ -f "$intel_runtime/run.sh" ]; then
+        for intel_image in "$intel_runtime"/TranslatedGame.app/Contents/MacOS/ocerz \
+            "$intel_runtime"/TranslatedGame.app/Contents/MacOS/ocerz-umbrella \
+            "$intel_runtime"/libGLMetal.dylib "$intel_runtime"/libGLMetalInject.dylib; do
+            [ ! -f "$intel_image" ] || set -- "$@" "$intel_image"
+        done
+    fi
 
     quicklook_display_root="$ROOTFS/System/Library/Frameworks/QuickLookUI.framework/Versions/A/PlugIns"
     for quicklook_display_bundle in "$quicklook_display_root"/*.qldisplay; do

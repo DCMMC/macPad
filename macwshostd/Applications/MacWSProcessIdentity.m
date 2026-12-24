@@ -1,4 +1,5 @@
 #import "MacWSProcessIdentity.h"
+#import "MacWSIntelIdentity.h"
 
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
@@ -48,6 +49,9 @@ pid_t FindRunningRootExecutable(NSString *rootPath) {
         if (procPIDPath(pid, processPath, sizeof(processPath)) <= 0)
             continue;
         NSString *candidate = [NSString stringWithUTF8String:processPath];
+        if ([candidate hasSuffix:@MACWS_INTEL_UMBRELLA] &&
+            ![rootPath isEqualToString:@MACWS_INTEL_UMBRELLA])
+            candidate = MacWSApplicationPathForPID(pid);
         if (![candidate isEqualToString:rootPath] &&
             ![candidate isEqualToString:hostPath]) continue;
         if (kill(pid, 0) == 0 || errno == EPERM) {

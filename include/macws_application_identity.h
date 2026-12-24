@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <sys/file.h>
 #include "macws_app_bundle.h"
+#include "macws_intel_identity.h"
 #include "../macwshostd/Applications/MacWSProcessGeneration.h"
 
 #if __has_include(<libproc.h>)
@@ -101,14 +102,29 @@ static inline BOOL MacWSRunningPathMatches(NSString *reported, NSString *expecte
     return NO;
 }
 
-static inline BOOL MacWSRunningOwner(const MacWSApplicationTarget *target, MacWSProcessGeneration owner) {
+static inline BOOL MacWSRunningImageMatches(const MacWSApplicationTarget *target,
+                                           MacWSProcessGeneration owner) {
     char path[4 * PATH_MAX] = {};
-    if (owner.pid <= 1 || (owner.uid != geteuid() &&
-        (owner.uid != 0 || [target->url.path hasPrefix:@MACWS_USER_APP_ROOT]))) return NO;
-    return proc_pidpath(owner.pid, path, sizeof(path)) > 0 &&
-        MacWSRunningPathMatches([NSString stringWithUTF8String:path], target->binary.path) &&
-        MacWSApplicationFileUnchanged(target) &&
+    if (owner.pid <= 1) return NO;
+    if (proc_pidpath(owner.pid, path, sizeof(path)) <= 0) return NO;
+    NSString *reported = [NSString stringWithUTF8String:path];
+    if (!MacWSRunningPathMatches(reported, target->binary.path)) {
+        if (owner.uid != 501 || !MacWSRunningPathMatches(reported, @MACWS_INTEL_UMBRELLA))
+            return NO;
+        MacWSIntelMode mode = macws_intel_image(target->binary.fileSystemRepresentation);
+        if ((mode != MacWSIntelNativeAPI && mode != MacWSIntelOpenGL) ||
+            ![MacWSIntelGuestArgumentForPID(owner.pid) isEqual:target->binary.path] ||
+            proc_pidpath(owner.pid, path, sizeof(path)) <= 0 ||
+            ![reported isEqual:[NSString stringWithUTF8String:path]]) return NO;
+    }
+    return MacWSApplicationFileUnchanged(target) &&
         MacWSSameProcess(owner, MacWSReadProcessGeneration(owner.pid));
+}
+
+static inline BOOL MacWSRunningOwner(const MacWSApplicationTarget *target, MacWSProcessGeneration owner) {
+    if (owner.uid != geteuid() &&
+        (owner.uid != 0 || [target->url.path hasPrefix:@MACWS_USER_APP_ROOT])) return NO;
+    return MacWSRunningImageMatches(target, owner);
 }
 
 // Only explicit top-level applications. Resolve the system's Safari aliases

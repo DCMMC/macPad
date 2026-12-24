@@ -34,6 +34,7 @@
 #import <notify.h>
 
 #import "macws_control_protocol.h"
+#import "macws_user_app_path.h"
 #import "macws_dock_expose_notify.h"
 #import "macws_host_protocol.h"
 #include "macws_game_buttons.h"
@@ -3943,6 +3944,19 @@ static void MacWSSeamlessOpenFailureWitness(id delegate, SEL command,
                                             id opener, id items, id error) {
     NSDictionary<NSString *, NSArray<NSString *> *> *groups =
         MacWSFinderDocumentGroups(items, error);
+    NSURL *singleBundle = nil;
+    if ([[error domain] isEqualToString:MacWSRuntimeString("QLSeamlessOpenerDomain")] &&
+        ([error code] == 5 || [error code] == -600) &&
+        [items respondsToSelector:sel_registerName("objectEnumerator")]) {
+        NSEnumerator *enumerator = [items objectEnumerator];
+        id only = enumerator.nextObject;
+        if (only && !enumerator.nextObject) {
+            NSURL *itemURL = MacWSFinderOpenItemURL(only);
+            if ([itemURL.path hasPrefix:@MACWS_USER_APP_ROOT] &&
+                [itemURL.pathExtension.lowercaseString isEqual:@"app"])
+                singleBundle = itemURL;
+        }
+    }
     if (MacWSRuntimeDiagnosticsEnabled()) {
         fprintf(stderr,
                 "#### APP-INPUT SEAMLESS-OPEN-FAIL selector=%s opener=%s "
@@ -3974,10 +3988,13 @@ static void MacWSSeamlessOpenFailureWitness(id delegate, SEL command,
     }
     MacWSOriginalSeamlessOpenFailure(
         delegate, command, opener, items, error);
-    if (groups.count != 0) {
+    if (groups.count != 0 || singleBundle) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
                        ^{
             @autoreleasepool {
+                // A failed app open is not a document delivery. Hostd resolves
+                // the exact bundle and launches only as the workspace user.
+                if (singleBundle && MacWSOpenFinderIntelBundle(singleBundle)) return;
                 for (NSString *applicationPath in groups)
                     (void)MacWSRequestHostOpenDocuments(
                         applicationPath, groups[applicationPath]);
@@ -8802,6 +8819,48 @@ static BOOL MacWSMainBundleUsesFullscreenCanvasPresentation(void) {
          strcmp(getprogname(), "cs2") == 0);
 }
 
+// HOI4's installed Mac bundle declares CFBundleExecutable=hoi4 but an empty
+// CFBundleIdentifier. The x86_64 guest is running in AArchX's arm64 AppKit
+// process, so the game cannot use the identifier table above. Bind this
+// capability to the real guest bundle and translator process together; a
+// localized window title or a bare 2:1 drawable/window size is insufficient
+// authority for Host's fullscreen direct-drawable join. Keep the Stray
+// fullscreen-transition prerequisite scoped to the identifier table above.
+static BOOL MacWSMainBundleIsTranslatedHOI4(void) {
+    static dispatch_once_t once;
+    static BOOL matches = NO;
+    dispatch_once(&once, ^{
+        const char *program = MacWSAppInputProgramName();
+        if (getuid() != 501 || geteuid() != 501 || !program ||
+            strcmp(program, "ocerz-umbrella") != 0) return;
+        Class bundleClass = objc_getClass("NSBundle");
+        id bundle = bundleClass ? ((MacWSMsgID)objc_msgSend)(
+            (id)bundleClass, sel_registerName("mainBundle")) : nil;
+        id path = bundle ? ((MacWSMsgID)objc_msgSend)(
+            bundle, sel_registerName("bundlePath")) : nil;
+        id executable = bundle ? [bundle objectForInfoDictionaryKey:
+            MacWSRuntimeString("CFBundleExecutable")] : nil;
+        id identifier = bundle ? ((MacWSMsgID)objc_msgSend)(
+            bundle, sel_registerName("bundleIdentifier")) : nil;
+        matches = [path hasSuffix:MacWSRuntimeString(
+                       "/Hearts of Iron IV/hoi4.app")] &&
+                  [executable isEqual:MacWSRuntimeString("hoi4")] &&
+                  (![identifier respondsToSelector:@selector(length)] ||
+                   [identifier length] == 0);
+        fprintf(stderr,
+            "#### HOI4-FULLSCREEN-IDENTITY pid=%d matched=%d "
+            "bundle=%s executable=%s identifier=%s\n",
+            getpid(), matches,
+            [path respondsToSelector:@selector(UTF8String)]
+                ? [path UTF8String] : "(nil)",
+            [executable respondsToSelector:@selector(UTF8String)]
+                ? [executable UTF8String] : "(nil)",
+            [identifier respondsToSelector:@selector(UTF8String)]
+                ? [identifier UTF8String] : "(nil)");
+    });
+    return matches;
+}
+
 static NSSet *MacWSVisibleWindowNumberSnapshot(id application) {
     NSMutableSet *numbers = [NSMutableSet set];
     id windows = ((MacWSMsgID)objc_msgSend)(
@@ -13040,7 +13099,8 @@ static void MacWSPublishWindowMetrics(void) {
     });
     BOOL spatialCanvas = MacWSMainBundleUsesSpatialCanvasTouch();
     BOOL fullscreenCanvas =
-        MacWSMainBundleUsesFullscreenCanvasPresentation();
+        MacWSMainBundleUsesFullscreenCanvasPresentation() ||
+        MacWSMainBundleIsTranslatedHOI4();
     uint64_t relativeRequestGeneration = 0;
     uint64_t relativeGenerationAfterRead = 0;
     BOOL relativePointerRequested = NO;

@@ -26,6 +26,7 @@
 #import "MacWSRunningApplication.h"
 #import "MacWSServiceCheck.h"
 #import "../include/macws_settings_paths.h"
+#import "../include/macws_intel_open.h"
 
 extern char **environ;
 
@@ -1363,6 +1364,22 @@ int main(int argc, const char *argv[]) {
             strcmp(argv[1], "verify-launchservices-catalog") == 0) {
             return VerifyLaunchServicesCatalog();
         }
+        if (argc == 3 && !strcmp(argv[1], "open-user-bundle")) {
+            if (getuid() != 501 || geteuid() != 501) return 64;
+            NSString *path = [NSString stringWithUTF8String:argv[2]];
+            if (!path.isAbsolutePath || ![path hasPrefix:@MACWS_USER_APP_ROOT]) return 64;
+            __block pid_t opened = 0;
+            int status = MacWSWithLocalApplication(path, ^int(NSURL *url) {
+                opened = MacWSOpenIntelUserBundle(url);
+                return opened < 0 ? 1 : 0;
+            });
+            if (opened) return status;
+            // A native or unrecognised bundle still belongs to Ventura.
+            // The exec adapter never redirects this helper's own open call.
+            execl("/usr/bin/open", "open", argv[2], (char *)NULL);
+            perror("open");
+            return 1;
+        }
         if (argc == 3 && strcmp(argv[1], "open-application") == 0) {
             return OpenApplication(argv[2]);
         }
@@ -1415,7 +1432,7 @@ int main(int argc, const char *argv[]) {
                 "shared-file-list-inspect | "
                 "bookmark-path-inspect | "
                 "configure-airplay-power | "
-                "open-application /absolute/App.app | "
+                "open-application /absolute/App.app | open-user-bundle PATH | "
                 "verify-open-application /absolute/App.app | "
                 "inspect-running-application /absolute/App.app PID | "
                 "verify-native-reopen /absolute/App.app PID | "

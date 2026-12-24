@@ -56,6 +56,7 @@
 #include "macws_chroot_identity.h"
 #include "macws_nocopy_abi.h"
 #import "MacWSFinalCompositePublisher.h"
+#import "MacWSDrawablePublication.h"
 
 static BOOL macws_macho_has_uuid(const struct mach_header *header,
                                  const uint8_t expected[16]);
@@ -1314,7 +1315,9 @@ static void macws_before_present_drawable(id commandBuffer, SEL selector,
                 [texture respondsToSelector:@selector(iosurface)]
             ? (IOSurfaceRef)[texture iosurface] : NULL;
         uint32_t surfaceID = surface ? IOSurfaceGetID(surface) : 0;
-        if (surface && surfaceID != 0) {
+        if (surface && surfaceID != 0 &&
+            [commandBuffer respondsToSelector:@selector(addCompletedHandler:)] &&
+            MacWSClaimDrawablePublication(drawable)) {
             retainedSurface = (IOSurfaceRef)CFRetain(surface);
             record = (MacWSCatalystDrawableRecord){
                 .magic = MACWS_CATALYST_DRAWABLE_MAGIC,
@@ -1387,7 +1390,12 @@ static void macws_before_present_drawable(id commandBuffer, SEL selector,
             textureForCompletion = (uintptr_t)(__bridge void *)texture;
         } @catch (__unused NSException *exception) {
         }
-        [commandBuffer addCompletedHandler:^(__unused id completed) {
+        [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+            if (completed.status != MTLCommandBufferStatusCompleted ||
+                completed.error != nil) {
+                CFRelease(surfaceForCompletion);
+                return;
+            }
             macws_publish_completed_catalyst_drawable(
                 recordForCompletion, surfaceForCompletion,
                 layerForCompletion, drawableForCompletion,
@@ -1593,7 +1601,8 @@ static void macws_publish_direct_drawable_after_presentation(id drawable,
             ? (IOSurfaceRef)[texture iosurface] : NULL;
         uint32_t surfaceID = surface ? IOSurfaceGetID(surface) : 0;
         if (surface && surfaceID != 0 &&
-            [drawable respondsToSelector:@selector(addPresentedHandler:)]) {
+            [drawable respondsToSelector:@selector(addPresentedHandler:)] &&
+            MacWSClaimDrawablePublication(drawable)) {
             retainedSurface = (IOSurfaceRef)CFRetain(surface);
             record = (MacWSCatalystDrawableRecord){
                 .magic = MACWS_CATALYST_DRAWABLE_MAGIC,
@@ -1858,6 +1867,8 @@ static id macws_stray_next_drawable_trace(id layer, SEL selector) {
         }
     }
     if (drawable) {
+        if (macws_catalyst_direct_drawable_enabled())
+            MacWSBeginDrawableAcquisition(drawable);
         macws_install_stray_drawable_class_trace([drawable class]);
         static _Atomic BOOL logged = NO;
         if ((macws_is_render_paced_game_process() ||
@@ -15685,6 +15696,15 @@ static const char *kMacWSSteamANGLEDefaultMacABIPath =
     "/usr/local/share/macws/angle/angle-default-5d4df51-macabi.metallib";
 static dispatch_data_t g_macws_steam_angle_default_macabi = NULL;
 
+// Steam client 1797451042. The SDL archive loads, but the first 25 render
+// pipelines reject its macOS 10.11 AIR with AGXMetal13_3 error 3. Rebuild
+// all seven functions from the matching installed library with
+// misc/prepare_steam_sdl.py. Unrecognised archives pass through untouched.
+static const size_t kMacWSSteamSDLMacOSBytes = 38225;
+static const uint64_t kMacWSSteamSDLMacOSHash = UINT64_C(0x4d851b2cea7239ae);
+static const char *kMacWSSteamSDLMacABIPath =
+    "/usr/local/share/macws/steam/sdl3-d3b97331-macabi.metallib";
+
 // Stray 1.5.0 (Steam app 1332010) carries Metal 902.1 MTLB 2.3
 // containers.  The macOS Metal loader accepts those archives, but the real
 // iOS AGX compiler rejects their macOS 10.14 AIR modules when UE4 creates the
@@ -15872,6 +15892,16 @@ static dispatch_data_t macws_steam_angle_default_macabi_library(void) {
             kMacWSSteamANGLEDefaultMacABIHash);
     });
     return g_macws_steam_angle_default_macabi;
+}
+
+static dispatch_data_t macws_steam_sdl_macabi_library(void) {
+    static dispatch_once_t once;
+    static dispatch_data_t library;
+    dispatch_once(&once, ^{
+        library = macws_load_exact_metal_library(
+            kMacWSSteamSDLMacABIPath, 44663, UINT64_C(0x8bae8a6619817b9f));
+    });
+    return library;
 }
 
 static BOOL macws_is_stray_metal_library_length(size_t length) {
@@ -17003,6 +17033,7 @@ static id macws_new_library_data_compat(id self, SEL selector,
                  (macws_agx_native_enabled() &&
                   (length == kMacWSANGLEDefaultMacOSBytes ||
                    length == kMacWSSteamANGLEDefaultMacOSBytes ||
+                   length == kMacWSSteamSDLMacOSBytes ||
                    macws_is_stray_metal_library_length(length) ||
                    (macws_is_stray_process() &&
                     length >= 88 && length <= 1024U * 1024U))))) {
@@ -17019,6 +17050,14 @@ static id macws_new_library_data_compat(id self, SEL selector,
         length == kMacWSANGLEDefaultMacOSBytes &&
         hash == kMacWSANGLEDefaultMacOSHash) {
         dispatch_data_t replacement = macws_angle_default_macabi_library();
+        if (replacement) {
+            selected_data = replacement;
+            substituted = YES;
+        }
+    } else if (macws_agx_native_enabled() &&
+               length == kMacWSSteamSDLMacOSBytes &&
+               hash == kMacWSSteamSDLMacOSHash) {
+        dispatch_data_t replacement = macws_steam_sdl_macabi_library();
         if (replacement) {
             selected_data = replacement;
             substituted = YES;

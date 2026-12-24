@@ -26,9 +26,12 @@
     item->_english = english;
     item->_aliases = aliases;
     item->_requiresConfirmation = [identifier isEqualToString:@MACWS_CONTROL_APP_CS2_ONLINE];
-    item->_hiddenWhenUnavailable = item.requiresConfirmation ||
+    BOOL hoi4 = [identifier isEqualToString:@MACWS_CONTROL_APP_HOI4];
+    item->_hiddenWhenUnavailable = hoi4 || item.requiresConfirmation ||
         [identifier isEqualToString:@MACWS_CONTROL_APP_CS2];
-    if (item.hiddenWhenUnavailable) {
+    if (hoi4) {
+        item->_availabilityKey = @MACWS_CONTROL_KEY_HOI4_AVAILABLE;
+    } else if (item.hiddenWhenUnavailable) {
         item->_availabilityKey = item.requiresConfirmation
             ? @MACWS_CONTROL_KEY_CS2_ONLINE_AVAILABLE : @MACWS_CONTROL_KEY_CS2_AVAILABLE;
     } else {
@@ -77,6 +80,10 @@ NSArray<MacWSAppShortcut *> *MacWSAppShortcuts(void) {
                                chinese:@"Sublime Text" english:@"Sublime Text" aliases:@[]],
             [MacWSAppShortcut shortcut:@"steam" symbol:@"gamecontroller"
                                chinese:@"Steam" english:@"Steam" aliases:@[]],
+            [MacWSAppShortcut shortcut:@MACWS_CONTROL_APP_HOI4 symbol:@"map.fill"
+                               chinese:@"钢铁雄心 IV" english:@"Hearts of Iron IV"
+                               aliases:@[@"钢铁雄心4", @"钢铁雄心四", @"钢4", @"钢四",
+                                         @"hoi 4", @"hearts of iron 4"]],
             [MacWSAppShortcut shortcut:@MACWS_CONTROL_APP_CS2 symbol:@"gamecontroller.fill"
                                chinese:@"Counter-Strike 2（离线）" english:@"Counter-Strike 2 (Offline)"
                                aliases:@[@"counter-strike 2", @"counter strike 2", @"反恐精英 2"]],

@@ -21,6 +21,43 @@ if [ -f "$STEAM_TMP/macws_steam_applaunch_once" ]; then
     launch_args=(-applaunch "$appid")
 fi
 
+prepare_steam_ipcserver() {
+    # The guest's per-user LaunchAgent is outside iPadOS's normal scan.
+    # Without this service the client can start a game but keep tracking
+    # the dead PID indefinitely. Let the real Valve service own its IPC.
+    local label=com.valvesoftware.steam.ipctool
+    local plist=/var/jb/usr/macOS/gui-launchd/$label.plist
+    local binary="/Users/root/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/ipcserver"
+    local pid status attempt
+    # A first client install has to download the helper before it can run.
+    [ -x "$ROOTFS$binary" ] || return 0
+    if [ ! -f "$plist" ] || [ -L "$plist" ]; then
+        printf 'Steam runtime preflight: expected IPC service plist is unavailable\n' >&2
+        return 1
+    fi
+    if ! launchctl list "$label" >/dev/null 2>&1; then
+        launchctl load "$plist" || return 1
+    fi
+    for ((attempt=0; attempt<30; ++attempt)); do
+        pid=$(launchctl list "$label" 2>/dev/null |
+            awk '$1 == "\"PID\"" && $2 == "=" {sub(/;$/, "", $3); print $3; exit}')
+        case "$pid" in
+            *[!0-9]*|'') ;;
+            *)
+                status=$(ps -p "$pid" -o uid=,comm= 2>/dev/null |
+                    awk '$1 == 501 {sub(/^[[:space:]]*501[[:space:]]+/, ""); print}')
+                if [ "$status" = "$binary" ] || [ "$status" = "$ROOTFS$binary" ] ||
+                   [ "$status" = "/private$ROOTFS$binary" ]; then
+                    printf 'Steam runtime preflight: ipcserver ready pid=%s\n' "$pid"
+                    return 0
+                fi ;;
+        esac
+        sleep 0.2
+    done
+    printf 'Steam runtime preflight: IPC service did not publish its UID 501 process\n' >&2
+    return 1
+}
+
 prepare_7dtd_arm_runtime() {
     # Steam app 251570 currently ships x86_64 launcher/player entry points.
     # A user-provisioned arm64 Unity 2022.3.62f2 bundle is intentionally kept
@@ -283,5 +320,6 @@ prepare_7dtd_user_data || exit $?
 prepare_7dtd_m2_graphics_profile || exit $?
 prepare_steam_user_cache || exit $?
 /var/jb/usr/bin/bash "$TRUST_PREFLIGHT" || exit $?
+prepare_steam_ipcserver || printf 'Steam IPC unavailable, game tracking may be limited\n' >&2
 exec "$CHROOT_EXEC" 501 501 "$ROOTFS" /bin/bash \
     /usr/local/bin/macws-run-steam.sh "${launch_args[@]}"

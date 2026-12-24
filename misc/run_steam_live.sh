@@ -55,7 +55,13 @@ export STEAM_APP_BUNDLE_PATH=/Applications/Steam.app
 # -skipinitialbootstrap switch to enter that verified installed client while
 # retaining this outer bootstrapper's FIFO/instance setup. A genuinely newer
 # pending version still takes the ordinary updater path.
-steam_installed_manifest="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/package/steam_client_osx.manifest"
+steam_package="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/package"
+# The signed client can leave an older legacy manifest in the same package.
+# Prefer its active name even when a different update is pending.
+steam_installed_manifest="$steam_package/steam_client_signed-2_osx.manifest"
+if [ ! -f "$steam_installed_manifest" ]; then
+    steam_installed_manifest="$steam_package/steam_client_osx.manifest"
+fi
 steam_pending_manifest="$HOME/Library/Application Support/Steam/package/steam_client_signed_osx"
 manifest_version() {
     awk '/"version"/ { gsub(/"/, "", $2); print $2; exit }' "$1" \

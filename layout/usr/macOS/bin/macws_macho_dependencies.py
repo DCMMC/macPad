@@ -17,7 +17,8 @@ MAX_DEPTH = 32
 DYLIB_COMMANDS = {0x0c, 0x18, 0x1f, 0x20, 0x23}
 
 
-def native_slices(stream, size):
+def native_slices(stream, size, *, cpu_type=0x0100000c):
+    """Select one architecture from a fat file. Thin callers check the header."""
     magic = trust.read_at(stream, 0, 4, 0, size)
     if magic in (b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca',
                  b'\xca\xfe\xba\xbf', b'\xbf\xba\xfe\xca'):
@@ -33,7 +34,7 @@ def native_slices(stream, size):
                 trust.read_at(stream, 8 + index * width, width, 0, size))
             if offset < 8 + count * width or offset + length > size:
                 raise trust.InvalidMachO('dependency slice outside file')
-            if cpu == 0x0100000c:
+            if cpu == cpu_type:
                 yield offset, length
     else:
         yield 0, size

@@ -24,6 +24,7 @@
 #import "MacWSMappedFrame.h"
 #import "MacWSPerformanceGestureScenario.h"
 #include "macws_catalyst_drawable_protocol.h"
+#include "macws_window_canvas.h"
 #include "macws_dock_expose_notify.h"
 #include "macws_touch_policy.h"
 #include "macws_viewport_math.h"
@@ -1210,6 +1211,21 @@ static CGPoint MacWSInputPointInPresentationSpace(
                                            layerWindowID:matchedWindowID
                                                    width:direct.width
                                                   height:direct.height];
+            // A fullscreen application launched by another guest does not
+            // go through the Host activation request. Its catalog can arrive
+            // before its first completed frame. Reevaluate that transition
+            // once, after the current receipt has finished updating state.
+            if (identityChanged && !descendantProducer && !self.targetWindowID &&
+                self.targetPID != logicalOwnerPID && [self hasFinalCompositeFrame]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    typeof(self) view = weakSelf;
+                    if (!view || !view->_acceptsCatalystDrawables ||
+                        view.targetWindowID || view.targetPID == logicalOwnerPID ||
+                        view->_directDrawableHeartbeatPID != logicalOwnerPID ||
+                        view->_directDrawableHeartbeatLayerID != matchedWindowID) return;
+                    [view.statusDelegate metalView:view receivedWindows:view->_latestWindows];
+                });
+            }
         }
         _reportedDirectDrawableJoinMiss = NO;
         _lastDirectDrawableCatalogRefreshTime = 0.0;
@@ -1758,6 +1774,26 @@ static CGPoint MacWSInputPointInPresentationSpace(
     [self refreshGamePointerDevice];
     [self updateDrawableResolution];
     [self setNeedsDisplay];
+}
+
+- (BOOL)hasIncomingFullscreenDrawableForWindow:(MacWSStreamWindow *)window {
+    MacWSStreamWindowDescriptor d = window.descriptor;
+    if (!_acceptsCatalystDrawables || !_streamConnected || self.targetWindowID ||
+        _streamClient.mode != MacWSStreamModeFullscreen || ![self hasFinalCompositeFrame] ||
+        d.ownerPID <= 1 || d.ownerPID == self.targetPID ||
+        d.ownerPID != _directDrawableHeartbeatPID ||
+        d.windowID != _directDrawableHeartbeatLayerID ||
+        ![_fullscreenCanvasPIDs containsObject:@(d.ownerPID)] ||
+        _lastDirectDrawableHeartbeatTime <= 0 ||
+        CACurrentMediaTime() - _lastDirectDrawableHeartbeatTime > 0.5 ||
+        !MacWSAppInputEndpointReady(d.ownerPID)) return NO;
+    MacWSCatalystDrawableFrame *incoming =
+        [_catalystDrawableCompositor frameForOwnerPID:d.ownerPID];
+    MacWSStreamFrameDescriptor base = _surfaceFrame.descriptor;
+    return incoming.texture && incoming.record.width == _directDrawableHeartbeatWidth &&
+        incoming.record.height == _directDrawableHeartbeatHeight &&
+        MacWSCanvasContentMatches(d, incoming.record, d.ownerPID, d.windowID,
+                                  base.contentWidth, base.contentHeight);
 }
 
 - (BOOL)hasCompletedFullscreenDrawableForPID:(int32_t)ownerPID {
@@ -3921,6 +3957,24 @@ static CGPoint MacWSInputPointInPresentationSpace(
             _surfaceFrame.descriptor.contentWidth &&
         baseCatalystFrame.record.height ==
             _surfaceFrame.descriptor.contentHeight;
+    // A same-process game has no Chromium descendant. Its separate Metal
+    // texture may be the only populated client image in window mode. Join
+    // the exact live AppKit canvas to the base before the shared draw.
+    if (directSurface && !finalComposite && !focusedLayerDirect &&
+        self.targetWindowID && baseCatalystFrame.texture &&
+        _directDrawableHeartbeatPID == self.targetPID &&
+        _directDrawableHeartbeatLayerID == self.targetWindowID &&
+        _directDrawableHeartbeatWidth == baseCatalystFrame.record.width &&
+        _directDrawableHeartbeatHeight == baseCatalystFrame.record.height &&
+        directHeartbeatAge >= 0.0 && directHeartbeatAge <= 3.0 &&
+        [_fullscreenCanvasPIDs containsObject:@(self.targetPID)]) {
+        for (MacWSStreamWindow *window in _latestWindows) {
+            if (!MacWSWindowCanvasMatches(window.descriptor, _surfaceFrame.descriptor,
+                    baseCatalystFrame.record, self.targetPID, self.targetWindowID)) continue;
+            focusedWindowDirectAuthoritative = MacWSAppInputEndpointReady(self.targetPID);
+            break;
+        }
+    }
     // A catalog-validated fullscreen canvas has no AppKit title bar. Every
     // ordinary window does: runtime snapshots at 1790785175 showed the
     // descendant Chromium texture contained the title-bar background but not

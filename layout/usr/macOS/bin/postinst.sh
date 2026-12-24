@@ -1546,6 +1546,21 @@ chmod 0644 "$STEAM_ANGLE_MACABI_TMP" || exit 1
 mv -f "$STEAM_ANGLE_MACABI_TMP" "$STEAM_ANGLE_MACABI_TARGET" || exit 1
 echo '[INFO] installed Steam ANGLE 5d4df51 macabi default Metal library'
 
+# The chroot-only MTLCompilerService adapter writes its own generated cache
+# leaves here as UID 501. A root-owned cache root lets the compiler read old
+# entries but rejects mkdir for a fresh Metal program; HOI4's real request
+# failed opening monolithic_metal.pcm until this directory was mobile-owned.
+# Change only the namespace root. The compiler creates and owns its leaves.
+METALFE_CACHE_ROOT=/var/jb/var/mobile/Library/Caches/macws-metalfe
+if [ -L "$METALFE_CACHE_ROOT" ] ||
+   { [ -e "$METALFE_CACHE_ROOT" ] && [ ! -d "$METALFE_CACHE_ROOT" ]; }; then
+	echo "[ERROR] Invalid MacWS Metal compiler cache root: $METALFE_CACHE_ROOT" >&2
+	exit 1
+fi
+mkdir -p "$METALFE_CACHE_ROOT" || exit 1
+chown 501:501 "$METALFE_CACHE_ROOT" || exit 1
+chmod 0755 "$METALFE_CACHE_ROOT" || exit 1
+
 # Metal's on-disk source-library cache key omits the effective target triple.
 # Caches created before the MacWS macabi source adapter therefore contain
 # valid MTLBs for iOS that the macOS AGX device rejects. Version this narrow,

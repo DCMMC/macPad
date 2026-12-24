@@ -12,6 +12,7 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <spawn.h>
+#include "MacWSIntelExec.h"
 
 // Valve's tier0 helper launcher has this exported ABI on Steam client build
 // 1785799196 (arm64). RE-confirmed in libtier0_s.dylib at +0xd91c:
@@ -231,8 +232,8 @@ static pid_t MacWSSteamSpawnProcessWorkItem(const uint8_t *callerStack,
     }
     pid_t child = -1;
     if (result == 0)
-        result = posix_spawn(&child, arguments[0], &actions, NULL, arguments,
-                             environment);
+        result = MacWSSpawnWorkspaceExecutable(&child, arguments[0], &actions,
+                                               NULL, arguments, environment, false);
     if (actionsInitialized) posix_spawn_file_actions_destroy(&actions);
     free(environment);
     if (getenv("MACWS_STEAM_PROCESS_DIAGNOSTICS")) {
@@ -1193,7 +1194,10 @@ static id MacWSSteamLaunchApplicationAtURL(
     // During the bounded launch diagnostic, request the engine's own log and
     // preserve it in the chroot tmp directory.  These arguments are never
     // present when MACWS_STEAM_PROCESS_DIAGNOSTICS is disabled.
-    NSArray *diagnosticArguments = diagnostics ? @[
+    BOOL strayDiagnostics = diagnostics &&
+        [executablePath containsString:@"/steamapps/macws-runtime/Stray/"] &&
+        [executablePath.lastPathComponent isEqualToString:@"Stray-Mac-Shipping"];
+    NSArray *diagnosticArguments = strayDiagnostics ? @[
         @"-log",
         @"-stdout",
         @"-FullStdOutLogOutput",
@@ -1237,8 +1241,8 @@ static id MacWSSteamLaunchApplicationAtURL(
     }
     pid_t child = 0;
     if (spawnError == 0) {
-        spawnError = posix_spawn(&child, executablePath.UTF8String,
-                                 &actions, NULL, arguments, environment);
+        spawnError = MacWSSpawnWorkspaceExecutable(&child, executablePath.UTF8String,
+                                  &actions, NULL, arguments, environment, false);
     }
     if (actionsReady) posix_spawn_file_actions_destroy(&actions);
     MacWSFreeCStringVector(arguments);
@@ -1758,13 +1762,9 @@ static int MacWSSteamCreateSimpleProcessShared(
     extern char **environ;
     char *const *spawnEnvironment = environment ? environment : environ;
     if (result == 0) {
-        result = searchPath ?
-            posix_spawnp(&child, executable, &actions, &attributes,
-                         (char *const *)arguments,
-                         (char *const *)spawnEnvironment) :
-            posix_spawn(&child, executable, &actions, &attributes,
-                        (char *const *)arguments,
-                        (char *const *)spawnEnvironment);
+        result = MacWSSpawnWorkspaceExecutable(&child, executable, &actions,
+                    &attributes, (char *const *)arguments,
+                    (char *const *)spawnEnvironment, searchPath);
     }
 
     posix_spawnattr_destroy(&attributes);
@@ -1824,7 +1824,7 @@ static void MacWSSteamProcessImageLoaded(const struct mach_header *header,
         uintptr_t implementationOffset = gMacWSOriginalCreateSimpleProcess ?
             (uintptr_t)gMacWSOriginalCreateSimpleProcess -
                 (uintptr_t)header : 0;
-        // RE-confirmed from the two admitted libtier0_s arm64 images:
+        // RE-confirmed from the admitted libtier0_s arm64 images:
         //
         // 1785799196 +0xd91c accepts x0=argv, x1=flags, x2=cwd.
         // 1788652215 UUID 54365CF9-4CDD-3F42-94B9-5AAE7279DB41
@@ -1835,12 +1835,23 @@ static void MacWSSteamProcessImageLoaded(const struct mach_header *header,
             0x54, 0x36, 0x5c, 0xf9, 0x4c, 0xdd, 0x3f, 0x42,
             0x94, 0xb9, 0x5a, 0xae, 0x72, 0x79, 0xdb, 0x41,
         };
+        // 1797451042 +0xb704..0xb710 saves x3/x2 as x22/x21, calls
+        // chdir(x22) at +0xb754 and stores x21 to environ at +0xb764.
+        // chromehtml +0x6b418..0x6b424 passes flags=0xa, envp and cwd.
+        static const uint8_t tier0Build1797451042UUID[16] = {
+            0xa7, 0x0b, 0x51, 0x5c, 0x31, 0x8c, 0x39, 0x6d,
+            0x8b, 0x59, 0x27, 0x95, 0x44, 0xbd, 0x7a, 0x85,
+        };
         if (implementationOffset == 0xd91c) {
             gMacWSCreateSimpleProcessABI = MacWSSteamCreateSimpleProcessV3;
-        } else if (implementationOffset == 0xbd1c &&
+        } else if ((implementationOffset == 0xbd1c &&
                    MacWSHeaderHasUUID(
                        (const struct mach_header_64 *)header,
-                       tier0Build1788652215UUID)) {
+                       tier0Build1788652215UUID)) ||
+                   (implementationOffset == 0xb6dc &&
+                    MacWSHeaderHasUUID(
+                        (const struct mach_header_64 *)header,
+                        tier0Build1797451042UUID))) {
             gMacWSCreateSimpleProcessABI = MacWSSteamCreateSimpleProcessV4;
         } else {
             gMacWSCreateSimpleProcessABI =

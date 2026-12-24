@@ -169,7 +169,7 @@ def install(source: Path, root: Path, *, reader=None, selected=None, preview=Fal
             app = choices.get(selected) if selected is not None else found[0]
             if not app:
                 raise ValueError("安装包中找不到选中的应用")
-            result = bundle.inspect(app, guest)
+            result = bundle.inspect(app, guest, allow_intel=bundle.intel_available(root))
             children, restored = _component_pages(app, result["executable"],
                                                   app.relative_to(stage).as_posix(), missing_modes)
             result["codePages"] = dict(main="matched", launch="untested", components=children)

@@ -36,6 +36,7 @@ PREAMBLE = r"""
 #include <spawn.h>
 #include "macws_app_bundle.h"
 #include "macws_control_protocol.h"
+#include "macws_intel_launch.h"
 #include "macws_host_protocol.h"
 #include "MacWSApplicationPath.h"
 #include "MacWSUserEnvironment.h"
@@ -114,6 +115,7 @@ static int launchSocketInfo(const char *path, struct stat *st) {
 }
 #define lstat launchSocketInfo
 #define RootExecutablePathForPID(pid) image
+#define MacWSApplicationPathForPID(pid) image
 static void TrackApplicationSession(NSString *label, NSString *path, pid_t pid) {
     registeredPID = pid;
     executable = path;

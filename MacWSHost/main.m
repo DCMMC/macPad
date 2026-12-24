@@ -6654,9 +6654,17 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
         // Sheets and app-modal panels are transported as overlays of their
         // presenting logical window. They must never own an iPadOS Scene.
         if (flags & MacWSStreamWindowTransient) continue;
-        if (!window.descriptor.windowID || !(flags & MacWSStreamWindowVisible) ||
+        if (!window.descriptor.windowID ||
             !(window.descriptor.logicalWidth > 0 && window.descriptor.logicalHeight > 0))
             continue;
+        // The exact window stream can be hidden while its fullscreen canvas
+        // is already on screen. Only an explicit application launch may
+        // follow a fresh completed drawable for this exact PID and window.
+        // Never steal an in-progress drag or an unrelated document open.
+        if (!(flags & MacWSStreamWindowVisible) &&
+            (_pendingApplicationDocument || _streamMode != MacWSStreamModeFullscreen ||
+             _metalView.fullscreenInputTransactionActive ||
+             ![_metalView hasIncomingFullscreenDrawableForWindow:window])) continue;
         NSUInteger score = ((flags & MacWSStreamWindowFocused) ? 8 : 0) |
             ((flags & MacWSStreamWindowOnScreen) ? 4 : 0) |
             ((flags & MacWSStreamWindowVisible) ? 2 : 0) |
@@ -6687,9 +6695,9 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
     if (_pendingApplicationCandidateWindowID != target.descriptor.windowID) {
         _pendingApplicationCandidateWindowID = target.descriptor.windowID;
         _pendingApplicationCandidateSince = now;
-        MacWSLog(@"launch-auto-window candidate app=%@ pid=%d window=%u score=%lu state=new",
+        MacWSLog(@"launch-auto-window candidate app=%@ pid=%d window=%u score=%lu state=new flags=%#x",
                  _pendingApplicationIdentifier ?: @"macOS app", ownerPID,
-                 target.descriptor.windowID, (unsigned long)targetScore);
+                 target.descriptor.windowID, (unsigned long)targetScore, target.descriptor.flags);
         [self schedulePendingApplicationWindowRetry];
         return;
     }
@@ -7296,6 +7304,18 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
             visualPID != previousPID && previousPID > 1 &&
             MacWSAppInputEndpointReady(previousPID) &&
             ![eligiblePIDs containsObject:@(previousPID)];
+        // A background launcher's live socket cannot retain the desktop
+        // against the sole on-screen owner of a completed fullscreen canvas.
+        // Ordinary windows, competing owners and active gestures keep the
+        // existing selection rules. Nothing here activates an AppKit window.
+        if (retainedPreviousTarget && !retainedActiveInputTransaction &&
+            eligiblePIDs.count == 1 && frontmost &&
+            [_metalView hasIncomingFullscreenDrawableForWindow:frontmost]) {
+            retainedPreviousTarget = NO;
+            MacWSLog(@"fullscreen-canvas handoff previous=%d next=%d window=%u flags=%#x",
+                     previousPID, visualPID, frontmost.descriptor.windowID,
+                     frontmost.descriptor.flags);
+        }
         BOOL activatedFullscreenCanvasPresent = NO;
         if (visualPID != previousPID && previousPID > 1 &&
             _fullscreenActivatedInputOwnerPID == previousPID &&
@@ -7368,6 +7388,7 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
             _fullscreenInputTargetDeferredForActiveTransaction = NO;
         MacWSStreamWindow *target = frontmost;
         int32_t targetPID = visualPID;
+        if (targetPID != previousPID) _metalView.targetPID = targetPID;
         if (target) {
             MacWSStreamWindowFlags fullscreenAuthority =
                 MacWSStreamWindowFocused |
@@ -7381,7 +7402,6 @@ typedef void (^MacWSCompactMenuSelection)(MacWSMenuItem *item);
             }
         }
         if (targetPID != previousPID) {
-            _metalView.targetPID = targetPID;
             if (_fullscreenActivatedInputOwnerPID != targetPID) {
                 _fullscreenActivatedInputWindowID = 0;
                 _fullscreenActivatedInputOwnerPID = 0;

@@ -1,0 +1,59 @@
+diff --git a/src/mrc/nsopengl.m b/src/mrc/nsopengl.m
+index 23ce4c8..b6c9abc 100644
+--- a/src/mrc/nsopengl.m
++++ b/src/mrc/nsopengl.m
+@@ -274,6 +274,8 @@ - (void)createTexture:(GLenum)target fromView:(NSView *)view internalFormat:(GLe
+ /* ---- redirection ------------------------------------------------------- */
+
+ static IMP original_context_alloc, original_format_alloc;
++static IMP original_context_alloc_plain, original_format_alloc_plain;
++static IMP original_context_init;
+ static IMP original_current_context, original_clear_current_context;
+
+ static id context_alloc(id self, SEL _cmd, NSZone *zone)
+@@ -288,6 +290,34 @@ static id format_alloc(id self, SEL _cmd, NSZone *zone)
+     return ((id (*)(id, SEL, NSZone *))original_format_alloc)(self, _cmd, zone);
+ }
+
++/* objc's ordinary +alloc fast path does not dispatch +allocWithZone:.  Both
++ * constructors must select the same GLMetal subclasses before init runs. */
++static id context_alloc_plain(id self, SEL _cmd)
++{
++    if (self == [NSOpenGLContext class]) return [GLMOpenGLContext alloc];
++    return ((id (*)(id, SEL))original_context_alloc_plain)(self, _cmd);
++}
++
++static id format_alloc_plain(id self, SEL _cmd)
++{
++    if (self == [NSOpenGLPixelFormat class]) return [GLMOpenGLPixelFormat alloc];
++    return ((id (*)(id, SEL))original_format_alloc_plain)(self, _cmd);
++}
++
++/* Native callers may use objc_alloc directly, which bypasses both class
++ * methods above.  Treat NSOpenGLContext's initializer as a class-cluster
++ * boundary: replace only an exact base-class allocation with the real Metal
++ * context subclass.  Subclasses keep their original superclass initializer. */
++static id context_init(id self, SEL _cmd, NSOpenGLPixelFormat *format, NSOpenGLContext *share)
++{
++    if (object_getClass(self) == [NSOpenGLContext class]) {
++        [self release];
++        return [[GLMOpenGLContext alloc] initWithFormat:format shareContext:share];
++    }
++    return ((id (*)(id, SEL, NSOpenGLPixelFormat *, NSOpenGLContext *))original_context_init)(
++        self, _cmd, format, share);
++}
++
+ static id current_context(id self, SEL _cmd)
+ {
+     NSOpenGLContext *context = [GLMOpenGLContext currentContext];
+@@ -321,6 +351,10 @@ GLM_EXPORT void glmetal_install_appkit_overrides(void)
+         Class format = [NSOpenGLPixelFormat class];
+         original_context_alloc = replace_class_method(context, @selector(allocWithZone:), (IMP)context_alloc);
+         original_format_alloc = replace_class_method(format, @selector(allocWithZone:), (IMP)format_alloc);
++        original_context_alloc_plain = replace_class_method(context, @selector(alloc), (IMP)context_alloc_plain);
++        original_format_alloc_plain = replace_class_method(format, @selector(alloc), (IMP)format_alloc_plain);
++        Method context_init_method = class_getInstanceMethod(context, @selector(initWithFormat:shareContext:));
++        original_context_init = method_setImplementation(context_init_method, (IMP)context_init);
+         original_current_context =
+             replace_class_method(context, @selector(currentContext), (IMP)current_context);
+         original_clear_current_context =

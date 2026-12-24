@@ -45,6 +45,7 @@
 #include "../include/macws_control_protocol.h"
 #import "../include/macws_app_bundle.h"
 #include "../include/macws_cs2_runtime.h"
+#import "Applications/MacWSIntelIdentity.h"
 #include "../include/macws_file_copy.h"
 #include "../include/macws_host_protocol.h"
 #include "../include/macws_steam_mach_rendezvous_protocol.h"
@@ -1183,6 +1184,9 @@ static void AddStatus(xpc_object_t reply) {
          HasExecutableFileMode(
              "/var/mnt/rootfs/Users/root/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx")));
     BOOL cs2Available = CS2RuntimeAvailable();
+    xpc_dictionary_set_bool(reply, MACWS_CONTROL_KEY_HOI4_AVAILABLE,
+        HasExecutableFileMode("/var/mnt/rootfs" MACWS_HOI4_EXECUTABLE) &&
+        macws_intel_runtime_available(kRootFS, true));
     xpc_dictionary_set_bool(reply, MACWS_CONTROL_KEY_CS2_AVAILABLE, cs2Available);
     xpc_dictionary_set_bool(reply, MACWS_CONTROL_KEY_CS2_ONLINE_AVAILABLE, cs2Available);
     xpc_dictionary_set_bool(reply, "asphalt_available", HasExecutableFileMode(
@@ -2352,6 +2356,7 @@ static pid_t WaitForSteamUIProcess(pid_t steamPID, NSTimeInterval timeout) {
 // Routes are derived from the canonical guest executable only. A newly
 // imported bundle with the same name must retain its own user identity.
 static const char *ShortcutForGuestExecutable(NSString *rootPath) {
+    if ([rootPath isEqualToString:@MACWS_HOI4_EXECUTABLE]) return MACWS_CONTROL_APP_HOI4;
     if ([rootPath isEqualToString:@(kVSCodeExecutable)] ||
         [rootPath isEqualToString:@(kVSCodeBundleExecutable)]) return "vscode";
     if ([rootPath isEqualToString:@(kSteamOuterExecutable)] ||
@@ -2417,7 +2422,7 @@ static BOOL ApplicationSessionPIDMatchesPath(pid_t pid, NSString *rootPath,
                                              NSString *identifier) {
     errno = 0;
     if (kill(pid, 0) != 0 && errno == ESRCH) return NO;
-    NSString *actualPath = RootExecutablePathForPID(pid);
+    NSString *actualPath = MacWSApplicationPathForPID(pid);
     if (!actualPath.length) return errno == EPERM;
     if ([identifier isEqualToString:@"steam"])
         return [actualPath isEqualToString:@(kSteamOuterExecutable)] ||
@@ -2564,7 +2569,7 @@ static void SeedApplicationSessions(void) {
                    &pid, &extra) != 1 || pid <= 1) continue;
         MacWSProcessGeneration generation = MacWSReadProcessGeneration(pid);
         if (!generation.pid || !ReadWindowMetricsGeneration(pid)) continue;
-        NSString *rootPath = RootExecutablePathForPID((pid_t)pid);
+        NSString *rootPath = MacWSApplicationPathForPID((pid_t)pid);
         if (!CanSeedApplicationSession(rootPath, generation.uid)) continue;
         // A live AppInput socket and the window catalog must agree before
         // a recovered generic session can participate in workspace stop.
@@ -4009,7 +4014,7 @@ static pid_t TrackedApplicationOwner(NSString *rootPath) {
 static BOOL CheckLaunchIdentity(MacWSProcessGeneration owner, NSString *path,
                                 NSString **message) {
     if (owner.pid > 1 && (![path hasPrefix:@MACWS_USER_APP_ROOT] || owner.uid == 501) &&
-        [RootExecutablePathForPID(owner.pid) isEqualToString:path] &&
+        [MacWSApplicationPathForPID(owner.pid) isEqualToString:path] &&
         MacWSSameProcess(owner, MacWSReadProcessGeneration(owner.pid))) return YES;
     if (message) *message = @"应用进程身份已变化或无法确认，已取消本次打开操作。";
     return NO;
@@ -4080,6 +4085,20 @@ static BOOL LaunchRootExecutable(const char *identifier,
     if (!HasExecutableFileMode(hostPath.fileSystemRepresentation)) {
         *message = [NSString stringWithFormat:@"应用不存在或不可执行: %@",
                     rootPath];
+        return NO;
+    }
+    MacWSIntelMode intel = macws_intel_image(hostPath.fileSystemRepresentation);
+    BOOL translated = intel == MacWSIntelNativeAPI || intel == MacWSIntelOpenGL;
+    if (intel == MacWSIntelNewerSystem) {
+        *message = @"此 Intel 应用需要更新的 macOS 版本，当前工作区为 13.4。";
+        return NO;
+    }
+    if (!strcmp(identifier, MACWS_CONTROL_APP_HOI4) && !translated) {
+        *message = @"未找到兼容的钢铁雄心 IV macOS 主程序，请检查 Steam 安装。";
+        return NO;
+    }
+    if (translated && !macws_intel_runtime_available(kRootFS, intel == MacWSIntelOpenGL)) {
+        *message = @"此应用需要 macPad Intel 运行组件，当前工作区未安装完整组件。";
         return NO;
     }
     // Take one fresh snapshot for both jobs before touching any app. A
@@ -4204,7 +4223,9 @@ static BOOL LaunchRootExecutable(const char *identifier,
         }
     }
 
-    if (!PrepareSystemApplicationCode(rootPath, message) || !presentationLive(message)) return NO;
+    // The translated Mach-O is read as guest data. Keep its signature intact.
+    if ((!translated && !PrepareSystemApplicationCode(rootPath, message)) ||
+        !presentationLive(message)) return NO;
 
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
@@ -4218,7 +4239,7 @@ static BOOL LaunchRootExecutable(const char *identifier,
     // Ventura editors replace the original inode on save. A fresh system
     // handler for a mobile-owned import must create that replacement as
     // mobile too. Keep fixed profiles, live sessions and other opens intact.
-    BOOL userLogin = userLibrary || (documentOpenPending && userImport &&
+    BOOL userLogin = translated || userLibrary || (documentOpenPending && userImport &&
         ([rootPath hasPrefix:@"/System/Applications/"] ||
          [rootPath hasPrefix:@"/System/Volumes/Preboot/Cryptexes/App/System/Applications/"]));
     const char *login = userLogin ? "501" : "0";
@@ -4228,7 +4249,11 @@ static BOOL LaunchRootExecutable(const char *identifier,
         rootExecutable, "-ApplePersistenceIgnoreState", "YES", NULL};
     BOOL cleanState = strcmp(identifier, "terminal") == 0 ||
                       strcmp(identifier, "finder") == 0;
-    const char *const *argv = cleanState ? cleanStateArgv : ordinaryArgv;
+    const char *intelArgv[] = {kChrootExec, "501", "501", kRootFS,
+        "/bin/bash", "-p", MACWS_INTEL_ENTRY,
+        intel == MacWSIntelOpenGL ? "gl" : "native", rootExecutable, NULL};
+    const char *const *argv = translated ? intelArgv :
+        (cleanState ? cleanStateArgv : ordinaryArgv);
     // Runtime-confirmed on 2026-08-02: Terminal's ordinary launch restored
     // two historical windows/tabs (including diagnostic text) and needed
     // 3.30 s to publish a usable window. With AppKit's persistence override it
@@ -4501,6 +4526,15 @@ static BOOL LaunchAllowedApp(const char *identifier, BOOL documentOpenPending,
         return LaunchWeatherViaUIKitCarrier(message);
     if (identifier && strcmp(identifier, "steam") == 0)
         return LaunchSteam(YES, message);
+    if (identifier && strcmp(identifier, MACWS_CONTROL_APP_HOI4) == 0) {
+        NSString *game = ResolveExecutableRootPath(kRootFS, MACWS_HOI4_APP, message);
+        if (![game isEqualToString:@MACWS_HOI4_EXECUTABLE]) {
+            if (game) *message = @"钢铁雄心 IV 的主程序路径与已安装版本不匹配。";
+            return NO;
+        }
+        return LaunchRootExecutable(identifier, game, "/var/mobile/Library/Logs/HOI4.host.log",
+                                    45.0, documentOpenPending, NO, message, NULL);
+    }
     if (identifier && strcmp(identifier, MACWS_CONTROL_APP_CS2) == 0)
         return LaunchCS2(NO, message);
     if (identifier && strcmp(identifier, MACWS_CONTROL_APP_CS2_ONLINE) == 0)

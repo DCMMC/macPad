@@ -1,0 +1,254 @@
+diff --git a/src/bridge.c b/src/bridge.c
+index 228668b..297c40a 100644
+--- a/src/bridge.c
++++ b/src/bridge.c
+@@ -4095,6 +4095,23 @@ void *ocerz_bridge_host_symbol(const char *install_name, const char *host_sym)
+ {
+     if (!host_sym)
+         return NULL;
++    /* An injected OpenGL-to-Metal driver owns the complete CGL/GL state
++     * machine.  AArchX's direct native bridge otherwise resolves the original
++     * Apple export and mixes it with GLMetal's current context.  Bind each
++     * exact OpenGL API symbol once when its bridge entry is made.  Missing
++     * driver exports fail closed rather than running against the wrong state. */
++    if (getenv("MACWS_GLMETAL_BRIDGE") && install_name &&
++        strstr(install_name, "/OpenGL.framework/") &&
++        ((!strncmp(host_sym, "gl", 2) && host_sym[2]) ||
++         (!strncmp(host_sym, "CGL", 3) && host_sym[3]))) {
++        const char *path = getenv("GLMETAL_PATH");
++        void *driver = path ? dlopen(path, RTLD_LAZY | RTLD_NOLOAD) : NULL;
++        void *(*lookup)(const char *) = driver ? dlsym(driver, "glmetal_get_proc_address") : NULL;
++        void *result = lookup ? lookup(host_sym) : NULL;
++        if (getenv("MACWS_GLMETAL_BIND_DIAG"))
++            fprintf(stderr, "ocerz: GLMetal bind %s:%s -> %p\n", install_name, host_sym, result);
++        return result;
++    }
+     void *own = g_br_host_sym ? g_br_host_sym(host_sym) : NULL;
+     if (own)
+         return own;
+@@ -4213,6 +4230,59 @@ static int br_waits(const char *host)
+     return BR_WAITS_NOT;
+ }
+
++/* The old Intel Steam IPC client owns a service send right at +8 and a
++ * reply receive right at +4. Its destructor calls mach_port_deallocate
++ * on both. Only the second call needs the receive-right release operation.
++ * Match the exact guest image and both the allocation and destruction
++ * instructions. Unknown clients retain their normal Mach API semantics. */
++static int br_steam_reply_release_site(uint64_t caller)
++{
++    static const uint8_t uuid[] = {0x72,0xb8,0xfa,0xc0,0xc0,0x67,0x3b,0xc6,
++                                   0x80,0x4d,0xfd,0xab,0x68,0x29,0x6e,0x4e};
++    static const uint8_t alloc[] = {0x8b,0x38,0xbe,1,0,0,0,0x48,0x89,0xda,0xe8,0xfb,0xbc,0,0};
++    static const uint8_t drop[] = {0x8b,0x73,4,0x85,0xf6,0x74,0x15,0x48,0x8b,5,0x6d,
++                                   0xec,1,0,0x8b,0x38,0xe8,0x6c,0xbe,0,0};
++    uint64_t base, end, identity;
++    if ((caller & 0xfff) != 0x3ba ||
++        !ocerz_dyld_image_ident(caller, &base, &end, &identity) ||
++        caller - base != 0x53ba || end - base < 0x5525 ||
++        !ocerz_addr_readable(base) || !ocerz_addr_readable(base + 0x5524) ||
++        !ocerz_addr_readable(base + 0x53a5) || ocerz_ld(base, 4) != MH_MAGIC_64 ||
++        memcmp(ocerz_g2h(base + 0x5516), alloc, sizeof alloc) ||
++        memcmp(ocerz_g2h(base + 0x53a5), drop, sizeof drop)) return 0;
++    uint32_t n = (uint32_t)ocerz_ld(base + 16, 4), room = (uint32_t)ocerz_ld(base + 20, 4);
++    if (room > 0x53a5 - 32 || n > room / 8) return 0;
++    uint64_t lc = base + 32;
++    for (uint32_t k = 0; k < n && room >= 8; k++) {
++        if (!ocerz_addr_readable(lc) || !ocerz_addr_readable(lc + 7)) return 0;
++        uint32_t size = (uint32_t)ocerz_ld(lc + 4, 4);
++        if (size < 8 || (size & 7) || size > room) return 0;
++        if (ocerz_ld(lc, 4) == LC_UUID)
++            return size == 24 && ocerz_addr_readable(lc + 23) &&
++                   !memcmp(ocerz_g2h(lc + 8), uuid, sizeof uuid);
++        room -= size;
++        lc += size;
++    }
++    return 0;
++}
++
++static int br_port_deallocate(struct OcerzVM *vm, OcerzCPU *cpu)
++{
++    mach_port_t task = (mach_port_t)cpu->gpr[OCERZ_RDI];
++    mach_port_name_t name = (mach_port_name_t)cpu->gpr[OCERZ_RSI];
++    mach_port_type_t type = 0;
++    if (task == mach_task_self() && MACH_PORT_VALID(name) &&
++        br_steam_reply_release_site(ocerz_ld(cpu->gpr[OCERZ_RSP], 8)) &&
++        mach_port_type(task, name, &type) == KERN_SUCCESS &&
++        (type & MACH_PORT_TYPE_ALL_RIGHTS) == MACH_PORT_TYPE_RECEIVE) {
++        kern_return_t kr = mach_port_mod_refs(task, name, MACH_PORT_RIGHT_RECEIVE, -1);
++        if (getenv("OCERZ_BRIDGELOG_MATCH"))
++            fprintf(stderr, "ocerz: IPC-RIGHT reply site=0x53b5 type=%#x release=%d\n", type, kr);
++        return br_answer(vm, cpu, (uint32_t)kr);
++    }
++    return br_answer(vm, cpu, (uint32_t)mach_port_deallocate(task, name));
++}
++
+ static struct OcerzBridgeFn *br_make(const OcerzApiLibrary *api, const OcerzApiEntry *e)
+ {
+     struct OcerzBridgeFn *fn = calloc(1, sizeof *fn);
+@@ -4251,6 +4321,8 @@ static struct OcerzBridgeFn *br_make(const OcerzApiLibrary *api, const OcerzApiE
+             return NULL;
+         }
+         fn->register_only = ocerz_abi_register_only(&fn->parsed);
++        if (!strcmp(fn->sym, "_mach_port_deallocate") && !strcmp(fn->host, "mach_port_deallocate"))
++            fn->special = br_port_deallocate;
+         fn->waits = br_waits(fn->host);
+         fn->cancels = fn->waits && !strstr(fn->sym, "$NOCANCEL") && !(fn->host && strstr(fn->host, "$NOCANCEL"));
+     }
+diff --git a/src/dyld.c b/src/dyld.c
+index 4007851..15de6c2 100644
+--- a/src/dyld.c
++++ b/src/dyld.c
+@@ -613,7 +613,7 @@
+
+ extern bool _dyld_get_shared_cache_uuid(uuid_t uuid);
+
+-#define DYN_ARENA_SIZE (256ull << 30)
++#define DYN_ARENA_SIZE (32ull << 30) /* macPad iPad14,5: 64 GiB VA reservation fails; 32 GiB succeeds. */
+ #define DYN_STACK_SIZE (8ull << 20)
+ #define MISS_LIST_MAX 24
+ #define BIND_ORDINAL_FLAT_LOOKUP (-2)
+diff --git a/src/dyldapi.c b/src/dyldapi.c
+index c04eed2..8c81c2f 100644
+--- a/src/dyldapi.c
++++ b/src/dyldapi.c
+@@ -831,7 +831,7 @@ static const char *lazy_load_path(uint64_t mh, uint64_t flag, int *weak)
+     lc = (const uint8_t *)(h + 1);
+     for (uint32_t i = 0; i < h->ncmds; i++) {
+         const struct load_command *l = (const void *)lc;
+-        if (l->cmd == LC_LAZY_LOAD_DYLIB_INFO && l->cmdsize >= sizeof(struct linkedit_data_command)) {
++        if (l->cmd == 0x3A /* LC_LAZY_LOAD_DYLIB_INFO */ && l->cmdsize >= sizeof(struct linkedit_data_command)) {
+             uint32_t dataoff, datasize;
+             memcpy(&dataoff, lc + 8, 4);
+             memcpy(&datasize, lc + 12, 4);
+diff --git a/src/jit.c b/src/jit.c
+index de483e0..b4d2f4c 100644
+--- a/src/jit.c
++++ b/src/jit.c
+@@ -864,6 +864,7 @@
+ #include "ocerz/m32.h"
+
+ #include <sys/mman.h>
++#include <errno.h>
+ #include <sys/sysctl.h>
+ #include <sys/time.h>
+ #include <mach/mach_time.h>
+@@ -29892,7 +29893,13 @@ OcerzJit *ocerz_jit_create(struct OcerzVM *vm)
+     void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE | PROT_EXEC,
+                    MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+     if (p == MAP_FAILED) {
+-        OCERZ_LOG("JIT unavailable (MAP_JIT failed); using interpreter\n");
++        int error = errno;
++        fprintf(stderr, "ocerz: JIT unavailable (MAP_JIT errno=%d); using interpreter\n", error);
++        for (int k = 0; k < 2; k++)
++            free(jit->ind_wide[k]);
++        /* This VM can run through its interpreter.  Do not allocate and
++         * retry a JIT arena for every subsequent guest instruction. */
++        vm->jit_enabled = 0;
+         free(jit);
+         return NULL;
+     }
+diff --git a/src/main.c b/src/main.c
+index 9717816..53740cc 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -122,6 +122,7 @@
+ #include <mach-o/loader.h>
+ #include <spawn.h>
+ #include <sys/wait.h>
++#include <dlfcn.h>
+
+ static char **env_snapshot(char **env)
+ {
+@@ -766,6 +767,24 @@ int main(int argc, char **argv)
+     }
+     vm.jit_plain_mem = getenv("OCERZ_NO_PLAIN_MEM") ? 0 : 1;
+
++    /* The native-mode OpenGL bridge resolves functions through GLMetal only
++     * when explicitly requested.  Install its Objective-C/CGL interposer
++     * before guest class registration or the two graphics stacks diverge. */
++    const char *glmetal_inject = getenv("MACWS_GLMETAL_INJECT_PATH");
++    if (glmetal_inject && *glmetal_inject) {
++        const char *glmetal_core = getenv("GLMETAL_PATH");
++        if (!glmetal_core || !*glmetal_core) {
++            OCERZ_FATAL("GLMetal injection requires GLMETAL_PATH\n");
++            return 70;
++        }
++        void *handle = dlopen(glmetal_inject, RTLD_NOW | RTLD_GLOBAL);
++        if (!handle) {
++            OCERZ_FATAL("cannot load GLMetal injector %s: %s\n",
++                        glmetal_inject, dlerror());
++            return 70;
++        }
++    }
++
+     if (dynamic) {
+         int gargc = argc - i;
+         char **gargv = mock_keychain_argv(load_path, &gargc, argv + i);
+diff --git a/src/objcclass.c b/src/objcclass.c
+index 088a883..0d3f4db 100644
+--- a/src/objcclass.c
++++ b/src/objcclass.c
+@@ -1367,10 +1367,44 @@ static void oc_define_class(uint64_t addr, uint32_t image_flags)
+         oc_stop("guest class %s has the superclass %s at %#llx, which is not a class ocerz has defined", name,
+                 oc_class_label(c.superclass), (unsigned long long)c.superclass);
+     }
++    /* objc_readClassPair requires a registered native superclass.  A classref
++     * can point to an unrealized native class: class_getName and
++     * class_getSuperclass still read it, but lookup realizes it.  Keep the
++     * original identity rather than accepting a different same-named class. */
++    if (!root && !oc_is_guest(c.superclass)) {
++        void *super = ocerz_g2h(c.superclass);
++        const char *super_name = oc_class_name(super);
++        void *registered = super_name
++            ? ((void *(*)(const char *))oc_need(&g_oc_objc_lookUpClass))(super_name) : NULL;
++        if (registered != super)
++            oc_stop("guest class %s has native superclass %s at %p, but lookup returned %p",
++                    name, super_name ? super_name : "(unnamed)", super, registered);
++    }
+     if (!oc_is_guest(c.isa) || ocerz_objc_read_class(c.isa, &mc) != OCERZ_OBJC_OK ||
+         ocerz_objc_read_ro(mc.ro, &mro) != OCERZ_OBJC_OK || !(mro.flags & OC_RO_META))
+         oc_stop("guest class %s has no guest metaclass at %#llx", name, (unsigned long long)c.isa);
+
++    /* An x86 guest subclass of NSOpenGLContext must inherit GLMetal's
++     * context storage and methods when that driver is selected.  Changing the
++     * registered superclass before objc_readClassPair lets the runtime apply
++     * its non-fragile ivar layout to the real Metal subclass.  The class and
++     * its metaclass must both have the expected original parent. */
++    if (getenv("MACWS_GLMETAL_OBJC_SUPERCLASS_COMPAT") &&
++        strcmp(name, "SDLOpenGLContext") == 0 && !root && !oc_is_guest(c.superclass)) {
++        void *(*lookup)(const char *) = oc_need(&g_oc_objc_lookUpClass);
++        void *base = lookup("NSOpenGLContext");
++        void *adapter = lookup("GLMOpenGLContext");
++        void *base_meta = base ? oc_object_getClass(base) : NULL;
++        void *adapter_meta = adapter ? oc_object_getClass(adapter) : NULL;
++        if (base && adapter && adapter_meta &&
++            ocerz_g2h(c.superclass) == base &&
++            ocerz_g2h(mc.superclass) == base_meta) {
++            ocerz_st(addr + 8, 8, ocerz_h2g(adapter));
++            ocerz_st(c.isa + 8, 8, ocerz_h2g(adapter_meta));
++            fprintf(stderr, "ocerz: GLMetal superclass SDLOpenGLContext NSOpenGLContext -> GLMOpenGLContext instanceStart=%u instanceSize=%u\n",
++                    ro.instance_start, ro.instance_size);
++        }
++    }
+     void *cls = ocerz_g2h(addr);
+     uint64_t load = 0;
+     oc_install_pair(addr, &c, &ro, &mc, &mro, name, &load);
+@@ -1555,7 +1589,16 @@ static void *oc_category_class(const OcerzObjcCategory *cat, uint64_t addr)
+     if (oc_is_guest(cat->cls) && !oc_defined(cat->cls))
+         oc_stop("guest category %s is on the class %s at %#llx, which is not a class ocerz has defined",
+                 catname ? catname : "(unnamed)", oc_class_label(cat->cls), (unsigned long long)cat->cls);
+-    return ocerz_g2h(cat->cls);
++    void *cls = ocerz_g2h(cat->cls);
++    if (!oc_is_guest(cat->cls)) {
++        const char *name = oc_class_name(cls);
++        void *registered = name
++            ? ((void *(*)(const char *))oc_need(&g_oc_objc_lookUpClass))(name) : NULL;
++        if (registered != cls)
++            oc_stop("guest category %s targets native class %s at %p, but lookup returned %p",
++                    catname ? catname : "(unnamed)", name ? name : "(unnamed)", cls, registered);
++    }
++    return cls;
+ }
+
+ static void oc_category_methods(void *cls, uint64_t list, int meta, const char *catname)

@@ -65,6 +65,7 @@ static uint32_t presented, activated;
     // PENDING_FIELDS
 }
 @property int32_t targetPID;
+@property BOOL fullscreenInputTransactionActive, completed;
 @end
 @implementation Controller
 - (void)setControlsEnabled:(BOOL)value {}
@@ -77,6 +78,9 @@ static uint32_t presented, activated;
 - (void)refreshSemanticMenuWithCompletion:(id)done {}
 - (void)requestStreamWindowList { ++catalogs; }
 - (BOOL)hasForegroundFullscreenWorkspace { return YES; }
+- (BOOL)hasIncomingFullscreenDrawableForWindow:(MacWSStreamWindow *)item {
+    return self.completed && (item.descriptor.flags & MacWSStreamWindowFullscreenCanvas);
+}
 - (void)activateMacWindow:(MacWSStreamWindow *)window {
     assert(!activated);
     activated = window.descriptor.windowID;
