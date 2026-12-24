@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "base_commit": "5189f8de86ec365860f63bf1da736815cfaea5cd",
-  "patch_sha256": "8e751e20ec3e7241431f5e7099b8a8f4709e45af0496a84248ebfb695b84e087",
+  "patch_sha256": "8febcbe9522d7c36253c4cdf6b356c9c280c538cc1e841ee76db1a107eb7bbdb",
   "files": {
     "MoltenVK/CMakeLists.txt": {
       "before_sha256": "33972b7557584525f84c9ca810f800a2c40d8eec101afc4bb83953add25cc01b",
@@ -45,11 +45,11 @@
     },
     "MoltenVK/MoltenVK/GPUObjects/MVKImage.h": {
       "before_sha256": "24e4fdaf440642c0fe4d9d04d436c89f603411349cf84288dd54878a34cb5c4b",
-      "after_sha256": "5ec031d9b94fdaee634f30cde32504f0ec8ddc14fd09ba93a9914e90fea7e36f"
+      "after_sha256": "69d87842de5e0b6ea718bc7e5fa6fe919bb8d66ff4d8d0c5ab2f3361ee731073"
     },
     "MoltenVK/MoltenVK/GPUObjects/MVKImage.mm": {
       "before_sha256": "363cbc89ab5a4977868fdcaf2dc09776b6f47c5280ba9cef78e432f8cb9ca1f0",
-      "after_sha256": "8905404c0674417b2808986b9ef9cd1cfecd0bc1b3c02927b52f914a1aeb4aef"
+      "after_sha256": "78901f3f9486c863a749b2aeb5e98af88718029bcb74d7159353e282354775db"
     },
     "MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm": {
       "before_sha256": "21ec8c9291111bf78320f4eabaa3165432065be02b19e5250eee39f469d13bac",
@@ -72,8 +72,8 @@
       "after_sha256": "0c11b93f361d28c47ddffc7bee31404f3e70f32eabf823f3c1b5959ae0dbef16"
     }
   },
-  "built_artifact_sha256": "da2e2d529807ec5d1b51aeaac3753b8b1a43908dab928af84256fae957bb511f",
-  "notes": "CS2-only profile. Preserves the source-key shader cache ABI. Adds descriptor array range, stage usage and swapchain completion lifetime corrections. Device evidence is scoped to the recorded trials.",
-  "prior_artifact_sha256": "51da0ff0843aaa70cf3c5ae9bb14a76019964cf42e2568a293c16955b380278f",
+  "built_artifact_sha256": "f785a467c08b97b5d0fd1bb1a1ccd4b0c2c398fad584f395162072d3477f83af",
+  "notes": "CS2-only profile. Keeps the shader cache ABI, descriptor range and stage usage fixes. Preserves the acquired drawable and texture pair through presentation and releases it on reacquisition. See the dated trials for device coverage.",
+  "prior_artifact_sha256": "da2e2d529807ec5d1b51aeaac3753b8b1a43908dab928af84256fae957bb511f",
   "pipeline_cache_revision": "425a911"
 }

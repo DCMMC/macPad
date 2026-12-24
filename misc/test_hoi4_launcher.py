@@ -33,7 +33,11 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSMutableSet *enabled = [NSMutableSet set];
     for (int i=3;i<argc;++i)
         [enabled addObject:[NSString stringWithFormat:@"mod/macpad_ugc_%s.mod", argv[i]]];
-    return [p saveLanguage:@(argv[2]) enabled:enabled] ? 3 : 0;
+    if (getenv("REMOVE_DLC")) unlink(getenv("REMOVE_DLC"));
+    NSMutableDictionary *edits = [NSMutableDictionary dictionary];
+    if (getenv("DENY_DLC")) edits[@(getenv("DENY_DLC"))] = @NO;
+    if (getenv("ALLOW_DLC")) edits[@(getenv("ALLOW_DLC"))] = @YES;
+    return [p saveLanguage:@(argv[2]) enabled:enabled dlcChanges:edits] ? 3 : 0;
 }}
 """
 
@@ -60,6 +64,7 @@ class TestGameOptions(Folder):
         super().setUp()
         apps = self.root / "Steam Apps"
         game = apps / "common/Hearts of Iron IV"
+        self.game = game
         game.mkdir(parents=True)
         (game / "launcher-settings.json").write_text(json.dumps({
             "gameId": "hoi4", "distPlatform": "steam", "rawVersion": "1.12.14",
@@ -87,14 +92,69 @@ class TestGameOptions(Folder):
         self.acf.write_text('"AppWorkshop" { "appid" "394360" "WorkshopItemsInstalled" {'
                             '"101" { "size" "123" } "102" {} } "WorkshopItemDetails" { "103" {} }}')
 
-    def run_cli(self, *args, code=0, conflict=False):
+    def run_cli(self, *args, code=0, conflict=False, **overrides):
         env = dict(os.environ)
+        env.update(overrides)
         if conflict:
             env["CHANGE_LOAD"] = "1"
         result = subprocess.run([self.cli, self.root, *args], capture_output=True,
                                 text=True, env=env, timeout=6)
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         return result.stdout
+
+    def make_dlc(self, key="043", archive=False):
+        folder = f"dlc/dlc{key}_pack/"
+        file = f"{folder}dlc{key}.dlc"
+        path = self.game / file
+        path.parent.mkdir(parents=True)
+        source = f'archive = "{folder}dlc{key}.zip"' if archive else f"path = {folder}"
+        path.write_text(f'name = "Pack {key}"\r\n{source}\r\nsteam_id = "123"\r\n')
+        return file
+
+    def test_dlc_edits_keep_foreign_entries_and_order(self):
+        first, second = self.make_dlc(), self.make_dlc("003", archive=True)
+        original = {"disabled_dlcs": ["unmanaged", second, "dlc/other"], "other": 26,
+                    "enabled_mods": ["mod/mine.mod"]}
+        self.load.write_text(json.dumps(original))
+        self.run_cli("l_english")
+        self.assertEqual(self.load.read_text(), json.dumps(original))
+        self.run_cli("l_simp_chinese", "101", DENY_DLC=first, ALLOW_DLC=second)
+        self.assertEqual(json.loads(self.load.read_text()), {
+            "disabled_dlcs": ["unmanaged", "dlc/other", first], "other": 26,
+            "enabled_mods": ["mod/mine.mod", "mod/macpad_ugc_101.mod"]})
+        self.run_cli("l_english", ALLOW_DLC=first)
+        self.assertEqual(json.loads(self.load.read_text())["disabled_dlcs"], ["unmanaged", "dlc/other"])
+
+    def test_dlc_missing_link_or_stale_install_never_writes(self):
+        file = self.make_dlc()
+        path = self.game / file
+        data = path.read_bytes()
+        self.run_cli("l_english", code=3, DENY_DLC="../unsafe")
+        self.run_cli("l_english", code=3, DENY_DLC=file, REMOVE_DLC=path)
+        other = self.root / "other.dlc"
+        other.write_bytes(data)
+        path.symlink_to(other)
+        self.run_cli("l_english", code=3, DENY_DLC=file)
+        path.unlink()
+        for invalid in (data.replace(b"dlc/", b"../"), data + b'name="ambiguous"', b"x" * 16385):
+            path.write_bytes(invalid)
+            self.run_cli("l_english", code=3, DENY_DLC=file)
+        self.assertFalse(self.pdx.exists())
+        self.assertFalse(self.load.exists())
+        self.assertEqual(other.read_bytes(), data)
+
+    def test_legacy_quoted_directory_and_foreign_directory(self):
+        file = self.make_dlc("032")
+        path = self.game / file
+        header = 'name="Legacy"\r\nsteam_id="123"\r\n'
+        path.write_text(header + 'path = "dlc/dlc032_pack"\r\n')
+        self.run_cli("l_english", DENY_DLC=file)
+        self.assertEqual(json.loads(self.load.read_text())["disabled_dlcs"], [file])
+        saved = self.load.read_bytes()
+        for target in ("dlc/dlc032_other", "dlc/dlc032_pack/.", "dlc/dlc032_pack//"):
+            path.write_text(header + f'path = "{target}"\r\n')
+            self.run_cli("l_english", code=3, ALLOW_DLC=file)
+            self.assertEqual(self.load.read_bytes(), saved)
 
     def test_inspection_is_read_only_and_installed_only(self):
         self.assertEqual(self.run_cli(), "1.12.14 l_english 2 2 0\n101 1\n102 0\n")
@@ -175,6 +235,69 @@ class TestGameOptions(Folder):
         self.pdx.symlink_to(self.descriptor)
         self.run_cli("l_english", code=2)
         self.assertTrue(self.pdx.is_symlink())
+
+
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("clang"), "AppKit required")
+class TestLaunchSelection(Folder):
+    def test_version_confirmation_belongs_to_one_selection(self):
+        # Send real panel actions to stand-in controls without opening a window.
+        driver = r"""
+#import "MacWSHOI4Launcher.m"
+@interface Control : NSObject
+@property(getter=isEnabled) BOOL enabled;
+@property(getter=isHidden) BOOL hidden;
+@property NSInteger tag, state;
+@property(copy) NSString *stringValue;
+@end
+@implementation Control
+@end
+int main(void) { @autoreleasepool {
+    HOIPanel *panel = [HOIPanel new];
+    panel.confirm = (id)[Control new];
+    panel.play = (id)[Control new];
+    panel.hint = (id)[Control new];
+    HOIMod *other = [HOIMod new], *supported = [HOIMod new];
+    other.file = @"other.mod";
+    supported.file = @"supported.mod";
+    supported.compatible = YES;
+    panel.game = [HOIProfile new];
+    panel.game.mods = @[other, supported];
+    NSButton *first = (id)[Control new], *second = (id)[Control new];
+    second.tag = 1;
+    panel.checks = [@[first, second] mutableCopy];
+    [panel selectionChanged:nil];
+    if (!panel.play.enabled || !panel.confirm.hidden || panel.hint.hidden) return 1;
+    first.state = NSControlStateValueOn;
+    [panel selectionChanged:first];
+    if (panel.play.enabled || panel.confirm.hidden || !panel.hint.hidden) return 2;
+    panel.confirm.state = NSControlStateValueOn;
+    [panel selectionChanged:panel.confirm];
+    if (!panel.play.enabled) return 3;
+    second.state = NSControlStateValueOn;
+    [panel selectionChanged:second];
+    if (panel.play.enabled || panel.confirm.state) return 4;
+    panel.confirm.state = NSControlStateValueOn;
+    [panel selectionChanged:panel.confirm];
+    [panel selectionChanged:nil];  // A fresh Workshop snapshot needs a fresh choice.
+    if (panel.play.enabled || panel.confirm.state) return 5;
+    first.state = NSControlStateValueOff;
+    [panel selectionChanged:first];
+    panel.game.dlcs = @[@{@"file": @"packA"}, @{@"file": @"packB"}];
+    panel.game.load = @{@"disabled_dlcs": @[@"packA"]};
+    panel.dlcChecks = panel.checks;
+    if (panel.dlcChanges.count) return 6;
+    second.state = NSControlStateValueOff;
+    if (![panel.dlcChanges isEqual:@{@"packB": @NO}]) return 7;
+    first.state = NSControlStateValueOn;
+    if (![panel.dlcChanges isEqual:@{@"packA": @YES, @"packB": @NO}]) return 8;
+    return !panel.play.enabled || !panel.confirm.hidden || panel.hint.hidden;
+}}
+"""
+        exe = self.root / "panel"
+        subprocess.run(["clang", "-x", "objective-c", "-", "-I", CTL, "-framework", "AppKit",
+                        "-fobjc-arc", "-Wall", "-Werror", "-Wno-deprecated-declarations", "-o", exe],
+                       input=driver, text=True, check=True, timeout=45)
+        subprocess.run([exe], check=True, timeout=10)
 
 
 class TestSteamEntry(Folder):

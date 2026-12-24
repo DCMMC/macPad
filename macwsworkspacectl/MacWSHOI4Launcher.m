@@ -27,10 +27,12 @@ static NSTextField *Label(NSView *parent, NSRect frame, NSString *string, CGFloa
 @property(strong) NSWindow *window;
 @property(strong) HOIProfile *game;
 @property(strong) NSPopUpButton *language;
+@property(strong) NSSegmentedControl *section;
+@property(strong) HOIList *workshopView, *dlcView;
 @property(strong) NSScrollView *list;
-@property(strong) NSTextField *summary, *status, *version;
-@property(strong) NSButton *play;
-@property(strong) NSMutableArray<NSButton *> *checks;
+@property(strong) NSTextField *summary, *status, *version, *hint;
+@property(strong) NSButton *play, *confirm;
+@property(strong) NSMutableArray<NSButton *> *checks, *dlcChecks;
 @end
 
 @implementation HOIPanel
@@ -65,16 +67,56 @@ static NSTextField *Label(NSView *parent, NSRect frame, NSString *string, CGFloa
     return NO;
 }
 
-- (void)selectionChanged:(id)sender {
+- (NSDictionary<NSString *, NSNumber *> *)dlcChanges {
+    NSMutableDictionary *edits = [NSMutableDictionary dictionary];
+    for (NSButton *check in _dlcChecks) {
+        NSString *file = _game.dlcs[check.tag][@"file"];
+        BOOL allowed = check.state == NSControlStateValueOn;
+        BOOL wasAllowed = ![_game.load[@"disabled_dlcs"] containsObject:file];
+        if (allowed != wasAllowed) edits[file] = @(allowed);
+    }
+    return edits;
+}
+
+- (void)updateSummary {
+    if (_section.selectedSegment == 1) {
+        NSUInteger disabled = 0;
+        for (NSButton *check in _dlcChecks)
+            if (check.state == NSControlStateValueOff) ++disabled;
+        _summary.stringValue = [NSString stringWithFormat:@"本地 %lu 项    ·    停用 %lu 项",
+                                (unsigned long)_dlcChecks.count, (unsigned long)disabled];
+        _hint.stringValue = @"勾选允许加载，实际可用内容由 Steam 确认。更改 DLC 可能影响存档。";
+    } else {
+        _summary.stringValue = [NSString stringWithFormat:@"已安装 %lu 个    ·    选中 %lu 个",
+                                (unsigned long)_checks.count, (unsigned long)self.selected.count];
+        _hint.stringValue = @"在 Steam 创意工坊订阅或取消订阅，下载完成后刷新列表。";
+    }
+}
+
+- (void)showSection:(id)sender {
     (void)sender;
-    _summary.stringValue = [NSString stringWithFormat:@"已安装 %lu 个    ·    选中 %lu 个",
-                             (unsigned long)_checks.count, (unsigned long)self.selected.count];
+    if (!_game) return;
+    BOOL dlc = _section.selectedSegment == 1;
+    _list.documentView = dlc ? _dlcView : _workshopView;
+    [_list setAccessibilityLabel:dlc ? @"本地 DLC" : @"下载完成的模组"];
+    [self updateSummary];
+}
+
+- (void)selectionChanged:(id)sender {
+    // The confirmation belongs to one selection and one Workshop snapshot.
+    BOOL mismatch = self.hasMismatch;
+    if (sender != _confirm || !mismatch) _confirm.state = NSControlStateValueOff;
+    _confirm.hidden = !mismatch;
+    _hint.hidden = mismatch;
+    _play.enabled = _game && (!mismatch || _confirm.state == NSControlStateValueOn);
+    [self updateSummary];
     _status.textColor = NSColor.secondaryLabelColor;
     if (!_game.mods) {
         _status.stringValue = @"工坊清单暂不可用。保留上次模组配置。";
-    } else if (self.hasMismatch) {
+    } else if (mismatch) {
         _status.textColor = NSColor.systemOrangeColor;
-        _status.stringValue = @"所选模组可能不适配此版本，启动前将再次确认。";
+        _status.stringValue = _play.enabled ? @"请核对模组依赖，建议备份存档。" :
+            @"所选模组可能无法启动或读档，请先勾选上方确认框。";
     } else if (_game.skipped) {
         _status.stringValue = [NSString stringWithFormat:@"有 %lu 个项目缺少有效描述文件。",
                               (unsigned long)_game.skipped];
@@ -85,24 +127,46 @@ static NSTextField *Label(NSView *parent, NSRect frame, NSString *string, CGFloa
 
 - (void)reload:(id)sender {
     (void)sender;
+    // Preserve only the user's uncommitted edits. Unchanged items follow
+    // the new disk snapshot, including downloads completed since opening.
+    NSString *language = _language.selectedItem.representedObject;
+    if ([language isEqual:_game.language]) language = nil;
+    NSDictionary *dlcEdits = self.dlcChanges;
+    NSMutableDictionary<NSString *, NSNumber *> *edits = [NSMutableDictionary dictionary];
+    for (NSButton *check in _checks) {
+        NSString *file = _game.mods[check.tag].file;
+        BOOL selected = check.state == NSControlStateValueOn;
+        if (selected != [_game.load[@"enabled_mods"] containsObject:file]) edits[file] = @(selected);
+    }
     _play.enabled = NO;
+    _confirm.hidden = YES;
+    _confirm.state = NSControlStateValueOff;
+    _hint.hidden = NO;
     _game = [HOIProfile new];
     NSString *failure = [_game loadSteamApps:HOIApps profile:HOIUser];
     [_language removeAllItems];
     _list.documentView = nil;
+    _workshopView = nil;
+    _dlcView = nil;
     _checks = [NSMutableArray array];
+    _dlcChecks = [NSMutableArray array];
     if (failure) {
+        _game = nil;
+        _summary.stringValue = @"";
+        _version.stringValue = @"";
         _status.stringValue = failure;
         _status.textColor = NSColor.systemRedColor;
         return;
     }
+    if (!language || ![[_game.options valueForKey:@"value"] containsObject:language])
+        language = _game.language;
     _version.stringValue = [NSString stringWithFormat:@"Steam    /    v%@", _game.version];
     for (NSDictionary *entry in _game.options) {
         NSString *value = entry[@"value"];
         NSString *text = [value isEqual:@"l_simp_chinese"] ? @"简体中文" : entry[@"label"];
         [_language addItemWithTitle:text];
         _language.lastItem.representedObject = value;
-        if ([value isEqual:_game.language]) [_language selectItem:_language.lastItem];
+        if ([value isEqual:language]) [_language selectItem:_language.lastItem];
     }
     CGFloat width = _list.contentSize.width - 16;
     HOIList *view = [[HOIList alloc] initWithFrame:NSMakeRect(0, 0, width,
@@ -124,7 +188,9 @@ static NSTextField *Label(NSView *parent, NSRect frame, NSString *string, CGFloa
         check.controlSize = NSControlSizeLarge;
         check.lineBreakMode = NSLineBreakByTruncatingTail;
         check.toolTip = [NSString stringWithFormat:@"%@ · %@", mod.name, mod.item];
-        if ([_game.load[@"enabled_mods"] containsObject:mod.file]) check.state = NSControlStateValueOn;
+        BOOL enabled = edits[mod.file] ? edits[mod.file].boolValue :
+            [_game.load[@"enabled_mods"] containsObject:mod.file];
+        if (enabled) check.state = NSControlStateValueOn;
         [view addSubview:check];
         [_checks addObject:check];
         NSString *detail = !mod.version.length ? @"版本未知" :
@@ -138,24 +204,44 @@ static NSTextField *Label(NSView *parent, NSRect frame, NSString *string, CGFloa
             [view addSubview:line];
         }
     }
-    _list.documentView = view;
-    _play.enabled = YES;
+    _workshopView = view;
+    _dlcView = [[HOIList alloc] initWithFrame:NSMakeRect(0, 0, width,
+        MAX(_list.contentSize.height, 44 * _game.dlcs.count))];
+    if (!_game.dlcs.count) {
+        Label(_dlcView, NSMakeRect(18, 20, width - 30, 26), @"未找到可管理的本地 DLC。保留现有设置。",
+              15, NSFontWeightMedium, NSColor.secondaryLabelColor);
+    }
+    for (NSDictionary *item in _game.dlcs) {
+        NSInteger row = (NSInteger)_dlcChecks.count;
+        NSString *file = item[@"file"];
+        NSButton *check = [NSButton checkboxWithTitle:item[@"name"] target:self
+                                                action:@selector(selectionChanged:)];
+        check.tag = row;
+        check.frame = NSMakeRect(15, row * 44 + 4, width - 120, 36);
+        check.font = [NSFont systemFontOfSize:15 weight:NSFontWeightMedium];
+        check.controlSize = NSControlSizeLarge;
+        check.lineBreakMode = NSLineBreakByTruncatingTail;
+        check.toolTip = file;
+        BOOL allowed = dlcEdits[file] ? [dlcEdits[file] boolValue] :
+            ![_game.load[@"disabled_dlcs"] containsObject:file];
+        check.state = allowed ? NSControlStateValueOn : NSControlStateValueOff;
+        [_dlcView addSubview:check];
+        [_dlcChecks addObject:check];
+        NSTextField *code = Label(_dlcView, NSMakeRect(width - 100, row * 44 + 12, 90, 22),
+            [item[@"code"] uppercaseString], 14, NSFontWeightMedium, NSColor.secondaryLabelColor);
+        code.alignment = NSTextAlignmentRight;
+    }
+    [self showSection:nil];
     [self selectionChanged:nil];
 }
 
 - (void)launch:(id)sender {
     (void)sender;
-    if (self.hasMismatch) {
-        NSAlert *alert = [NSAlert new];
-        alert.messageText = @"继续加载版本不匹配的模组？";
-        alert.informativeText = @"这些模组可能导致启动失败或无法读档。请先在 Steam 核对游戏版本和模组依赖。";
-        [alert addButtonWithTitle:@"返回检查"];
-        [alert addButtonWithTitle:@"仍然启动"];
-        if ([alert runModal] != NSAlertSecondButtonReturn) return;
-    }
+    if (!_game || !_play.enabled || (self.hasMismatch && _confirm.state != NSControlStateValueOn)) return;
     NSString *language = _language.selectedItem.representedObject;
     NSSet *enabled = self.selected;
-    NSString *failure = [_game saveLanguage:language enabled:enabled];
+    NSDictionary *edits = self.dlcChanges;
+    NSString *failure = [_game saveLanguage:language enabled:enabled dlcChanges:edits];
     if (failure) {
         _status.textColor = NSColor.systemRedColor;
         _status.stringValue = failure;
@@ -164,6 +250,7 @@ static NSTextField *Label(NSView *parent, NSRect frame, NSString *string, CGFloa
     }
     fprintf(stderr, "macPad HOI4 play version=%s language=%s workshop=%lu\n",
             _game.version.UTF8String, language.UTF8String, (unsigned long)enabled.count);
+    if (edits.count) fprintf(stderr, "macPad HOI4 DLC changes=%lu\n", (unsigned long)edits.count);
     [NSApp stopModalWithCode:NSModalResponseOK];
 }
 
@@ -183,17 +270,28 @@ static NSTextField *Label(NSView *parent, NSRect frame, NSString *string, CGFloa
     _language.controlSize = NSControlSizeLarge;
     [_language setAccessibilityLabel:@"游戏语言"];
     [body addSubview:_language];
-    Label(body, NSMakeRect(30, 339, 178, 27), @"Steam 创意工坊", 17, NSFontWeightSemibold, NSColor.labelColor);
-    self.summary = Label(body, NSMakeRect(212, 340, 340, 23), @"", 14, NSFontWeightRegular, NSColor.secondaryLabelColor);
+    self.section = [NSSegmentedControl segmentedControlWithLabels:@[@"Steam 创意工坊", @"DLC"]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(showSection:)];
+    _section.controlSize = NSControlSizeLarge;
+    _section.frame = NSMakeRect(27, 335, 245, 38);
+    _section.selectedSegment = 0;
+    [body addSubview:_section];
+    self.summary = Label(body, NSMakeRect(288, 340, 290, 23), @"", 14, NSFontWeightRegular, NSColor.secondaryLabelColor);
     [self button:@"刷新" frame:NSMakeRect(589, 336, 98, 37) action:@selector(reload:)];
     self.list = [[NSScrollView alloc] initWithFrame:NSMakeRect(30, 100, 650, 223)];
     _list.borderType = NSBezelBorder;
     _list.hasVerticalScroller = YES;
     _list.autohidesScrollers = YES;
-    [_list setAccessibilityLabel:@"下载完成的模组"];
     [body addSubview:_list];
-    Label(body, NSMakeRect(31, 69, 655, 22), @"在 Steam 创意工坊订阅或取消订阅，下载完成后刷新列表。",
-          13, NSFontWeightRegular, NSColor.secondaryLabelColor);
+    self.hint = Label(body, NSMakeRect(31, 69, 655, 22), @"", 13, NSFontWeightRegular, NSColor.secondaryLabelColor);
+    // On the guest, constructing NSAlert can block on a synchronous
+    // IconServices reply. Keep the explicit decision in this window.
+    self.confirm = [NSButton checkboxWithTitle:@"我已了解版本兼容风险，仍要加载所选模组"
+        target:self action:@selector(selectionChanged:)];
+    _confirm.frame = NSMakeRect(31, 62, 650, 34);
+    _confirm.font = [NSFont systemFontOfSize:15 weight:NSFontWeightMedium];
+    _confirm.controlSize = NSControlSizeLarge;
+    [body addSubview:_confirm];
     self.status = Label(body, NSMakeRect(31, 27, 422, 24), @"", 14, NSFontWeightRegular, NSColor.secondaryLabelColor);
     [self button:@"取消" frame:NSMakeRect(462, 19, 84, 40) action:@selector(cancel:)].keyEquivalent = @"\e";
     self.play = [self button:@"开始游戏" frame:NSMakeRect(551, 19, 136, 40) action:@selector(launch:)];

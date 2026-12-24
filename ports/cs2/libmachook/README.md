@@ -1,11 +1,17 @@
-# Optional CS2 input hook source
+# Optional CS2 input and GPU hook
 
-This is the complete five-file source delta for the ABI-10 game-input hook
-installed in the 2026-12-14 M2 trial. The GPU compatibility code is preserved
-from the verified `9b46c83e` runtime; shared input source adds exact game button
-snapshots. This source profile is separate from the default injected library.
-It also preserves the exact CS2 fullscreen-canvas capability; omitting it
-regresses native Host window selection during an input-only upgrade.
+This six-file source delta covers the optional M2 game library. It includes
+the ABI-10 button snapshots and fullscreen canvas identity. The ordinary
+injected library has its own build. Updating it leaves this library unchanged.
+
+For the Ventura 13.4 AGX override, the driver submits one to 32 entries
+of 56 bytes each. The parser checks the count, stride and total size before
+following the two callback blocks per entry. A callback owner or command
+range can reside above 32 GiB of virtual address space. For such a range
+the parser checks the entire span and required access against the current
+Mach region. Mutable storage needs both read and write access. The older
+in-range fast path and the resource and record checks remain in place.
+See the [ABI observations and device trials](../../../docs/evidence/cs2-drawable-submit-20261225.md).
 
 Prepare a clean disposable checkout of MacWSBootingGuide from the
 `base_repository` URL at the full commit recorded by `manifest.json`
@@ -20,21 +26,31 @@ THEOS=/path/to/theos gmake -C /path/to/disposable/checkout/libmachook \
   THEOS_PACKAGE_SCHEME=rootless GO_EASY_ON_ME=1
 ```
 
-The manifest records all five before/after hashes, the prior signed artifact
+The manifest records all six before/after hashes, the prior signed artifact
 and the new signed artifact. Verify those input and output hashes before
 building. Do not apply individual historical GPU patches on top of this
 complete profile. Additional input changes require updating this profile's
 shared input files and sealed source hashes too.
+
+`python3 -m unittest discover -s misc -p 'test_cs2_hook_profile.py'` checks
+the patch inventory. With the pinned commit in local Git history it also
+reconstructs and verifies each changed file. On macOS it compiles the
+prepared parser and exercises real high-address mappings in an isolated
+process, with synthetic commands and two callbacks referring to one owner.
+The optional diagnostic `/tmp/macws_iogpu_error_diag` records bounded
+mapping examples and at most one raw error snapshot per process. Keep
+those files private. Production translation runs with this diagnostic off.
 
 The tested Mac cross-build used Apple clang 17.0.0 (clang-1700.6.4.2), the
 Theos iPhoneOS 16.5 SDK and Apple ld64. After building, copy the thin arm64
 image to a new staging inode, run `misc/set_macos_version.py`, set its install
 ID to `/usr/macOS/lib/libmachook.dylib`, and retain the baseline Substrate
 load path `/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate` for
-this existing optional runtime. Sign the final staged image with the project
-entitlements and 16-KiB code pages, then verify its actual CodeDirectory page
-hashes. A changed compiler, revision label or signature may change the binary
-hash even when the source matches.
+this existing optional runtime. Preserve the installed library's identifier
+and entitlement set. The December 25 M2 image uses the ad-hoc identifier
+`org.macwsguide.macpad.cs2.compat`, no entitlements and 16-KiB code pages.
+Verify the actual CodeDirectory page hashes. A changed compiler, revision
+label or signature may change the binary hash even when the source matches.
 
 `misc/install_game_input_artifacts.py` installs a manifest-verified prebuilt
 Host/broker/optional-hook set on a prepared device. It requires inventoried

@@ -2,6 +2,7 @@
 // code, writes to the depot or touches the user's save directory.
 #pragma once
 #import <Foundation/Foundation.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -333,8 +334,61 @@ static BOOL HOICommit(NSArray<NSArray *> *changes) {
     return YES;
 }
 
+// These are local game descriptors, not an ownership list. Only ever write
+// relative exclusions back to the player's existing launcher configuration.
+static NSArray<NSDictionary *> *HOIDLC(NSString *depot) {
+    NSString *root = [depot stringByAppendingPathComponent:@"dlc"];
+    if (!HOICanonical(root, YES)) return nil;
+    DIR *dir = opendir(root.fileSystemRepresentation);
+    if (!dir) return nil;
+    NSMutableArray *names = [NSMutableArray array];
+    for (;;) {
+        errno = 0;
+        struct dirent *ent = readdir(dir);
+        if (!ent) {
+            if (errno) names = nil;
+            break;
+        }
+        if (names.count >= 512) { names = nil; break; }
+        NSString *leaf = [NSString stringWithUTF8String:ent->d_name];
+        [names addObject:leaf ?: @""];
+    }
+    closedir(dir);
+    if (!names) return nil;
+    NSMutableArray *result = [NSMutableArray array];
+    for (NSString *leaf in [names sortedArrayUsingSelector:@selector(compare:)].reverseObjectEnumerator) {
+        if ([leaf rangeOfString:@"\\Adlc[0-9]{3}_[A-Za-z0-9_]{1,128}\\z"
+                        options:NSRegularExpressionSearch].location == NSNotFound) continue;
+        NSString *code = [leaf substringToIndex:6];
+        NSString *folder = [NSString stringWithFormat:@"dlc/%@/", leaf];
+        NSString *file = [NSString stringWithFormat:@"%@%@.dlc", folder, code];
+        NSData *bytes = HOIRead([depot stringByAppendingPathComponent:file], 16384, NO);
+        NSArray *fields = HOIParse(HOIText(bytes), NO);
+        BOOL valid = YES;
+        NSString *name = HOIFind(fields, @"name", &valid).text;
+        NSString *path = HOIFind(fields, @"path", &valid).text;
+        NSString *archive = HOIFind(fields, @"archive", &valid).text;
+        NSString *steam = HOIFind(fields, @"steam_id", &valid).text;
+        if (!valid || !name.length || name.length > 200 || !HOIDigits(steam) ||
+            [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound)
+            continue;
+        // Older packs omit the trailing slash. Accept only the descriptor's
+        // own directory or its named archive, never a path from another pack.
+        if (archive) {
+            if (path || ![archive isEqual:[NSString stringWithFormat:@"%@%@.zip", folder, code]])
+                continue;
+        } else if (![path isEqual:folder] && ![path isEqual:[@"dlc/" stringByAppendingString:leaf]]) {
+            continue;
+        }
+        [result addObject:@{@"file": file, @"name": name, @"id": steam, @"code": code}];
+    }
+    return result;
+}
+
 @interface HOIProfile : NSObject
 @property(copy) NSString *version, *language, *profile, *workshop;
+@property(copy) NSString *depot;
+@property(copy) NSArray<NSDictionary *> *dlcs;
 @property(copy) NSArray *options;
 @property(copy) NSArray<HOIMod *> *mods;
 @property(copy) NSDictionary *load;
@@ -354,6 +408,8 @@ static BOOL HOICommit(NSArray<NSArray *> *changes) {
         [config[@"rawVersion"] length] > 48)
         return @"游戏安装目录或版本信息不匹配。请在 Steam 验证游戏文件。";
     self.version = config[@"rawVersion"];
+    self.depot = depot;
+    self.dlcs = HOIDLC(depot);
     self.options = HOILanguageOptions(depot);
     if (!_options) return @"无法读取游戏的语言列表。";
     self.profile = profile;
@@ -382,7 +438,8 @@ static BOOL HOICommit(NSArray<NSArray *> *changes) {
     return nil;
 }
 
-- (NSString *)saveLanguage:(NSString *)language enabled:(NSSet<NSString *> *)selected {
+- (NSString *)saveLanguage:(NSString *)language enabled:(NSSet<NSString *> *)selected
+                dlcChanges:(NSDictionary<NSString *, NSNumber *> *)edits {
     if (![[_options valueForKey:@"value"] containsObject:language]) return @"请选择游戏已安装的语言。";
     NSString *settings = HOILanguage(HOIText(_settingsBytes), language, NULL);
     if (!settings) return @"无法更新语言设置。";
@@ -392,6 +449,20 @@ static BOOL HOICommit(NSArray<NSArray *> *changes) {
         return @"无法创建用户游戏设置目录。";
     NSMutableArray *changes = [NSMutableArray array];
     NSMutableArray *enabled = [(_load[@"enabled_mods"] ?: @[]) mutableCopy];
+    NSMutableArray *disabled = [(_load[@"disabled_dlcs"] ?: @[]) mutableCopy];
+    if (edits.count) {
+        if (![_dlcs isEqual:HOIDLC(_depot)]) return @"DLC 清单已改变。请刷新后再开始。";
+        NSUInteger matched = 0;
+        for (NSDictionary *item in _dlcs) {
+            NSString *file = item[@"file"];
+            NSNumber *allowed = edits[file];
+            if (!allowed) continue;
+            ++matched;
+            if (allowed.boolValue) [disabled removeObject:file];
+            else if (![disabled containsObject:file]) [disabled addObject:file];
+        }
+        if (matched != edits.count) return @"找不到所选 DLC。请刷新后再开始。";
+    }
     if (_mods) {
         NSArray<HOIMod *> *fresh = HOIWorkshop(_workshop, _version, NULL);
         if (!fresh || ![[fresh valueForKey:@"descriptor"] isEqual:[_mods valueForKey:@"descriptor"]])
@@ -419,12 +490,15 @@ static BOOL HOICommit(NSArray<NSArray *> *changes) {
     NSString *pdx = [_profile stringByAppendingPathComponent:@"pdx_settings.txt"];
     [changes addObject:@[pdx, _settingsBytes, [settings dataUsingEncoding:NSUTF8StringEncoding]]];
     NSData *json = _loadBytes;
-    if (![enabled isEqual:(_load[@"enabled_mods"] ?: @[])]) {
+    BOOL modsChanged = ![enabled isEqual:(_load[@"enabled_mods"] ?: @[])];
+    BOOL dlcChanged = ![disabled isEqual:(_load[@"disabled_dlcs"] ?: @[])];
+    if (modsChanged || dlcChanged) {
         NSMutableDictionary *output = _load.mutableCopy;
-        output[@"enabled_mods"] = enabled;
+        if (modsChanged) output[@"enabled_mods"] = enabled;
+        if (dlcChanged) output[@"disabled_dlcs"] = disabled;
         json = [NSJSONSerialization dataWithJSONObject:output
             options:NSJSONWritingPrettyPrinted | NSJSONWritingWithoutEscapingSlashes error:NULL];
-        if (!json) return @"无法保存模组配置。";
+        if (!json || json.length > (1 << 20)) return @"无法保存模组与 DLC 配置。";
     }
     [changes addObject:@[[_profile stringByAppendingPathComponent:@"dlc_load.json"], _loadBytes, json]];
     if (!HOICommit(changes)) return @"设置被其他程序更改或无法写入。请刷新后重试。";

@@ -337,7 +337,7 @@ flag	/tmp/macws_disp_fill	off	legacy diagnostic	Display gray-fill loop.
 flag	/tmp/macws_dump_rejected_vnc	off	diagnostic	Rejected VNC frame dump.
 flag	/tmp/macws_inband_pf550	off	unsafe diagnostic	Ordered PF550 readback experiment.
 flag	/tmp/macws_inspect_failed_pf550	off	unsafe diagnostic	Inspect failed compressed frame.
-flag	/tmp/macws_iogpu_error_diag	off	diagnostic	Raw IOGPU completion/error introspection.
+flag	/tmp/macws_iogpu_error_diag	off	diagnostic	Raw IOGPU completion/error introspection. The optional CS2 hook also samples mapped submission ranges and saves at most one private command snapshot on error.
 flag	/tmp/macws_kcmd_field_5e3_diag	off	diagnostic	KCMD field trace.
 flag	/tmp/macws_kcmd_field_6bc_diag	off	diagnostic	KCMD field trace.
 flag	/tmp/macws_kcmd_field_4d0_diag	off	obsolete production switch	Ignored and removed on upgrade; structurally verified subtype-1 zero/one clearDepth payloads are admitted and preserved byte-for-byte for every application by default, without a diagnostic marker or Stray identity.

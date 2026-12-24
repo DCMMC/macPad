@@ -823,6 +823,23 @@ complete profile. The manifest's deployed binary hash records provenance;
 a different SDK, generated Git revision or signature can change the binary.
 This is not additional device/FPS/match acceptance.
 
+### Steam games on iPad14,5 (2026-12-25)
+
+The [HOI4 entry and audio evidence](docs/evidence/hoi4-steam-audio-20261224.md)
+covers Steam 394360 build 12405907. Keep the first Play option on the
+UID 501 macPad panel. The skip option still launches the game directly.
+Do not repeat the low-address translator experiment that restarted the
+device. Preserve local mods, DLC choices and cancellation. Check both
+the AudioQueue producer and the hardware consumer.
+
+The [optional CS2 trials](docs/evidence/cs2-drawable-submit-20261225.md)
+cover the separate six-file hook and 17-path MoltenVK profiles. Recheck
+the exact AGX descriptor stride and span before translating commands.
+Retain the rendered pair through a queued acquisition until the prior
+present has taken ownership. A successful offline run does not close
+the earlier online GPU fault. Separate game callbacks, Host presentation
+and WindowServer restart accounting.
+
 ### Optional CS2 rendering update (2026-12-14)
 
 The user confirmed rapid clicks work. Keep the installed input route intact.

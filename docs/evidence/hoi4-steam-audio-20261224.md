@@ -174,3 +174,103 @@ and arm64e was
 `5403a35a6172774a15573fa9223fb6b172ebf029a2365625fc60c17bde570ce4`.
 The two package and guest wrapper copies both had SHA-256
 `219edf88eb9fca3ca700339aaea661eb0c68eead43a67d9fe9ba80781072632e`.
+
+## Launcher follow-up, 25 December
+
+Runtime-confirmed via the PID 30688 main-thread sample (SHA-256
+`e1d42120e7cc7848eb670d981baa49f157c82e56352bd82b8ef506f0274668b5`).
+The version warning for a mismatched Workshop item never appeared. Two
+samples found the launcher waiting during NSAlert setup. Selected frames
+from the first sample follow.
+
+~~~text
+48 -[HOIPanel launch:]  (in macwsworkspacectl) + 52  [0x1007e7808]
+48 -[NSAlert init]  (in AppKit) + 92  [0x19e9a2cfc]
+48 -[ISIconManager _init]  (in IconServices) + 540  [0x1a86e93e0]
+48 __NSXPCCONNECTION_IS_WAITING_FOR_A_SYNCHRONOUS_REPLY__  (in Foundation) + 16  [0x19c413400]
+~~~
+
+The panel now asks for compatibility confirmation in its own window. In
+PID 31576, selecting a 1.20.* mod on 1.12.14 disabled Play until confirmed.
+Refresh kept pending language and selection edits and cleared permission.
+The test deselected that item and launched the 1.12.* New East Asia mod.
+The mod's own menu in Simplified Chinese was visible. A subsequent launch
+through PID 32368 unchecked it and returned to the base game. Neither
+trial involved subscribing, unsubscribing or downloading on the account.
+
+Runtime-confirmed via steam-runtime.log, game.log and the live audio ring.
+
+~~~text
+macPad HOI4 launcher pid=31576 window=339 languages=9 installed=4 skipped=0
+[09:10:03][gameapplication.cpp:1423]: Active Mod: New East Asia: History of China 1936-1950
+pid=31574 fps=47997.4 callback_hz=86.128 underrun_delta=0 lastaudible_delta=480049129
+#### MACWS-AUDIO queue retired pid=31574 pulls=8867 short=0 errors=0
+macPad HOI4 launcher pid=32368 window=367 languages=9 installed=4 skipped=0
+~~~
+
+The installed DLC descriptors use both `path = "dlc/dlc032_eastern_front_planes_pack"`
+and `path = dlc/dlc038_arms_against_tyranny/`. The first panel revision found
+eight. Accepting the optional final slash after validating the path brought
+the visible count to 26. The new pane edits the game's exclusion list.
+A directory on disk does not establish ownership. Steam and the game still
+decide availability. The installed controller had UUID
+623932B1-3533-36EC-B8E8-11B3ED4DDA6B and SHA-256
+`012f42f7875532b735169da32f09323ec0d16cea255a2d586b6b5046bf7d199d`.
+
+### Separating asset warnings from audio delivery
+
+Runtime-confirmed via the game's error.log, steam-runtime.log, gameprocess_log.txt
+and the live shared ring. All rows used the same game build with no mods.
+Each reached a menu and closed with game exit code 0. The counts are lines
+matching `Missing sound effect:`, including repeated names.
+
+| Game PID | DLC disabled for the trial | Lines | error.log SHA-256 prefix |
+|---|---|---:|---|
+| 32366 | none | 319 | `69c466fe3e371422` |
+| 33063 | 038, 040, 043, 046, 047 via skip launcher | 0 | |
+| 42201 | 043 | 8 | `749f06d2b0c3506a` |
+| 44903 | 040, 043, 047 | 0 | `9f277d88a59854d1` |
+| 46532 | none, restored | 319 | |
+
+~~~text
+[09:13:01][pdx_audio.cpp:1039]: Missing sound effect: infantry_mg_attack_long
+pid=42201 fps=47997.2 callback_hz=86.128 underrun_delta=0 lastaudible_delta=288159725
+peakL=2268 peakR=2173 nonzero=191661/192000
+#### MACWS-AUDIO queue retired pid=42201 pulls=7083 short=0 errors=0
+macPad HOI4 launcher pid=44905 window=85 languages=9 installed=4 skipped=0
+macPad HOI4 play version=1.12.14 language=l_simp_chinese workshop=0
+macPad HOI4 DLC changes=2
+pid=44903 fps=47996.4 callback_hz=86.126 underrun_delta=0 lastaudible_delta=288133656
+peakL=4393 peakR=4729 nonzero=191756/192000
+#### MACWS-AUDIO queue retired pid=44903 pulls=5774 short=0 errors=0
+[10:33:15][gameapplication.cpp:1414]: Active Mod Count: 0
+pid=46532 fps=48021.4 callback_hz=86.171 underrun_delta=0 lastaudible_delta=216204564
+peakL=11217 peakR=10843 nonzero=191934/192000
+#### MACWS-AUDIO queue retired pid=46532 pulls=22353 short=0 errors=0
+[2026-12-24 10:37:03] AppID 394360 no longer tracking PID 46532, exit code 0
+~~~
+
+Excluding Trial of Allegiance, Götterdämmerung and Prototype Vehicles
+changes available content and may affect saves. No exclusion is forced.
+The restored empty lists had SHA-256
+`57e34e0f363cf0b9030fa3e8f1be1039939049d816bd0fa4231ce09dcb838d3b`.
+The Chinese setting remained in effect. Audible output at the speaker
+and each individual game effect still require a listening test.
+
+### Separate translated game failures
+
+Runtime-confirmed via steam-runtime.log and gameprocess_log.txt. In the
+New East Asia trials an explicit menu quit on PIDs 31574 and 45981 reached
+the audio retirement message and then an uncaught exception. The sequence
+does not identify the mutex owner. The intervening PID 45589 failed during
+loading. These observations concern three different processes.
+
+~~~text
+[2026-12-24 09:11:14] AppID 394360 no longer tracking PID 31574, exit code 134
+ocerz: guest crash[0xb215] cpu#0x0 SIGBUS host_addr=0x2801c09b8 host_pc=0x2801c09b8 host_insn=0x5800034f host_lr=0x280ea2a14 slide=0x1075a4000 ocerz_base=0x1075a4000
+  fault-page: outside-arena si_code=ADRALN host_prot=0x703 region=[0x280000000,0x288000000)
+pid=45981 fps=48043.2 callback_hz=86.210 underrun_delta=0 lastaudible_delta=288371572
+#### MACWS-AUDIO queue retired pid=45981 pulls=7374 short=0 errors=0
+libc++abi: terminating due to uncaught exception of type std::__1::system_error: mutex lock failed: Invalid argument
+ocerz: bridge: the guest called abort
+~~~

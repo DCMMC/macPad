@@ -504,7 +504,7 @@ index b349d6ea899bc23c353ae4f56bfffbb05bf8b277..2177269afb436e66f19a161fa9a8c852
 +	// Protected by MVKDevice::_rezLock.
 +	bool _hasPublishedGPUAddresses = false;
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
-index 45ddd3a470e5eacb7d4aeeb0c3b750e487a253b2..8ad4fb59c3ffc96eedd5012668f8994f359bb4de 100644
+index 45ddd3a470e5eacb7d4aeeb0c3b750e487a253b2..748ddfa1b51f263501a8a76f219ea56507ef7b40 100644
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
 @@ -20,0 +21,2 @@
@@ -527,13 +527,21 @@ index 45ddd3a470e5eacb7d4aeeb0c3b750e487a253b2..8ad4fb59c3ffc96eedd5012668f8994f
 @@ -404,0 +418,2 @@ protected:
 +	bool _canDeferShaderWrite = false;
 +	std::atomic<bool> _shaderWriteGranted{false};
-@@ -563 +578 @@ protected:
+@@ -501 +516 @@ protected:
+-	id<CAMetalDrawable> getCAMetalDrawable();
++	id<CAMetalDrawable> getCAMetalDrawableLocked();
+@@ -508,0 +524,2 @@ protected:
++	// One acquisition owns the drawable and its validated texture as a pair.
++	std::mutex _drawableLock;
+@@ -509,0 +527 @@ protected:
++	id<MTLTexture> _mtlDrawableTexture = nil;
+@@ -563 +581 @@ protected:
 -    void initializeMTLTexture(id<MTLTexture> mtlTexture);
 +    void initializeMTLTexture(id<MTLTexture> mtlTexture, id<MTLTexture> baseMTLTexture);
-@@ -572,0 +588 @@ protected:
+@@ -572,0 +591 @@ protected:
 +    id<MTLTexture> _mtlTextureBase = nil; // Retained exact source; prevents pointer reuse.
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
-index 2b394922d183373cff63d3f5d64c9a611f825041..340cf8b2ba12909f2f15ec6857a4258a33a8e39e 100644
+index 2b394922d183373cff63d3f5d64c9a611f825041..60b04b1fd4b1930aaf21efa612c7cbfec1024c80 100644
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
 @@ -37,6 +36,0 @@
@@ -694,19 +702,103 @@ index 2b394922d183373cff63d3f5d64c9a611f825041..340cf8b2ba12909f2f15ec6857a4258a
 +							!_shouldSupportAtomics && !_isLinearForAtomics && _planes.size() == 1 &&
 +							pCreateInfo->tiling == VK_IMAGE_TILING_OPTIMAL &&
 +							!mvkIsAnyFlagEnabled(pCreateInfo->flags, VK_IMAGE_CREATE_SPARSE_BINDING_BIT));
-@@ -1688,0 +1815,6 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+@@ -1576,4 +1701,0 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-	// Now that this image is being acquired, release the existing drawable and its texture.
+-	// This is not done earlier so the texture is retained for any post-processing such as screen captures, etc.
+-	releaseMetalDrawable();
+-
+@@ -1587,0 +1710,3 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
++		// Retire the last presented pair when the next acquisition takes
++		// ownership. A queued acquire does not own this image yet.
++		releaseMetalDrawable();
+@@ -1617 +1742 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-id<CAMetalDrawable> MVKPresentableSwapchainImage::getCAMetalDrawable() {
++id<CAMetalDrawable> MVKPresentableSwapchainImage::getCAMetalDrawableLocked() {
+@@ -1627 +1752 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-				_mtlDrawable = [_swapchain->getCAMetalLayer().nextDrawable retain];	// retained
++				id<CAMetalDrawable> candidate = _swapchain->getCAMetalLayer().nextDrawable;
+@@ -1629,2 +1754,8 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-				hasInvalidFormat = _mtlDrawable && !_mtlDrawable.texture.pixelFormat;
+-				if (hasInvalidFormat) { releaseMetalDrawable(); }
++				// QuartzCore retires the drawable's private state at presentation.
++				// Descriptor updates can still request the image before reacquisition.
++				id<MTLTexture> texture = candidate.texture;
++				hasInvalidFormat = candidate && !texture.pixelFormat;
++				if (candidate && !hasInvalidFormat) {
++					_mtlDrawableTexture = [texture retain];
++					_mtlDrawable = [candidate retain];
++				}
+@@ -1642 +1773 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-// If not headless, retrieve the MTLTexture directly from the CAMetalDrawable.
++// The borrowed texture belongs to this acquisition, including post-present reads.
+@@ -1644 +1775,4 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-	return _mtlTextureHeadless ? _mtlTextureHeadless : getCAMetalDrawable().texture;
++	if (_mtlTextureHeadless) { return _mtlTextureHeadless; }
++	lock_guard<mutex> lock(_drawableLock);
++	getCAMetalDrawableLocked();
++	return _mtlDrawableTexture;
+@@ -1651 +1785,13 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-	_swapchain->renderWatermark(getMTLTexture(0), mtlCmdBuff);
++	// Keep the exact pair alive before getPresentationSignaler() can make
++	// this image available to another acquisition.
++	id<CAMetalDrawable> mtlDrwbl;
++	id<MTLTexture> texture;
++	{
++		lock_guard<mutex> lock(_drawableLock);
++		mtlDrwbl = getCAMetalDrawableLocked();
++		texture = [(_mtlTextureHeadless ?: _mtlDrawableTexture) retain];
++		retain();
++		[mtlDrwbl retain];
++	}
++	_swapchain->renderWatermark(texture, mtlCmdBuff);
++	[texture release];
+@@ -1657 +1802,0 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-	id<CAMetalDrawable> mtlDrwbl = getCAMetalDrawable();
+@@ -1675,3 +1819,0 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-	// Ensure this image, the drawable, and the present fence are not destroyed while
+-	// awaiting MTLCommandBuffer completion. We retain the drawable separately because
+-	// a new drawable might be acquired by this image by then.
+@@ -1681,2 +1822,0 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-	retain();
+-	[mtlDrwbl retain];
+@@ -1688,0 +1829,6 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
 +		// Fence waiters may already have detached the swapchain. Keep this
 +		// image alive through the last lookup, then release outside the lock.
 +		if (presentInfo.presentId != 0) {
 +			lock_guard<mutex> lock(_detachmentLock);
 +			if (_swapchain) { _swapchain->notifyPresentComplete(presentInfo); }
 +		}
-@@ -1690 +1821,0 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+@@ -1690 +1835,0 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
 -		if (_swapchain) { _swapchain->notifyPresentComplete(presentInfo); }
-@@ -1905 +2036 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+@@ -1710,0 +1856,4 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
++		// A queued acquisition takes over here, after the prior present
++		// retained the drawable it rendered into. Retire that pair before
++		// the waiter is signaled, just as for an immediate acquisition.
++		releaseMetalDrawable();
+@@ -1772,2 +1921,12 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-    [_mtlDrawable release];
+-	_mtlDrawable = nil;
++	id<CAMetalDrawable> drawable;
++	id<MTLTexture> texture;
++	{
++		lock_guard<mutex> lock(_drawableLock);
++		drawable = _mtlDrawable;
++		texture = _mtlDrawableTexture;
++		_mtlDrawable = nil;
++		_mtlDrawableTexture = nil;
++	}
++	// Dropping the last reference can invoke a completion callback.
++	[texture release];
++	[drawable release];
+@@ -1779 +1937,0 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-	releaseMetalDrawable();
+@@ -1781 +1939 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+-
++	releaseMetalDrawable();
+@@ -1905 +2063 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
 -            initializeMTLTexture(newMTLTextureFromBaseMTLTexture(baseMTLTexture)); // retained
 +            initializeMTLTexture(newMTLTextureFromBaseMTLTexture(baseMTLTexture), baseMTLTexture); // retained
-@@ -1914,20 +2045,3 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+@@ -1914,20 +2072,3 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
 -    id<MTLTexture> cachedBaseMTLTexture = mvkGetBaseMTLTexture(_mtlTexture);
 -    if (cachedBaseMTLTexture == mtlTexture) { return true; }
 -
@@ -730,12 +822,12 @@ index 2b394922d183373cff63d3f5d64c9a611f825041..340cf8b2ba12909f2f15ec6857a4258a
 +    // The parent of a Metal view may be an alias or an optimized internal
 +    // texture. Cache the exact source supplied to view creation instead.
 +    return _mtlTextureBase == mtlTexture;
-@@ -1936 +2050 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+@@ -1936 +2077 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
 -void MVKImageViewPlane::initializeMTLTexture(id<MTLTexture> mtlTexture) {
 +void MVKImageViewPlane::initializeMTLTexture(id<MTLTexture> mtlTexture, id<MTLTexture> baseMTLTexture) {
-@@ -1941,0 +2056 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+@@ -1941,0 +2083 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
 +    _mtlTextureBase = [baseMTLTexture retain];
-@@ -2204,0 +2320,2 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
+@@ -2204,0 +2347,2 @@ static void signalAndUntrack(const MVKSwapchainSignaler& signaler) {
 +    [_mtlTextureBase release];
 +    _mtlTextureBase = nil;
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm

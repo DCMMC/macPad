@@ -45,9 +45,10 @@ def main() -> int:
                             "Foundation", "-framework", "IOSurface", "-Wl,-rpath," + str(libdir),
                             "-o", str(exe)], cwd=build, check=True)
             failed |= subprocess.run([str(exe)], env=env).returncode != 0
-    # This last test exercises the selected source, independently of the dylib.
-    failed |= subprocess.run([sys.executable, str(HERE / "replay_present.py"),
-                              "--source", str(args.source)]).returncode != 0
+    # Replay lifetimes with the selected source, independently of the dylib.
+    for script in ("replay_present.py", "replay_drawable.py"):
+        failed |= subprocess.run([sys.executable, str(HERE / script),
+                                  "--source", str(args.source)]).returncode != 0
     return int(failed)
 
 

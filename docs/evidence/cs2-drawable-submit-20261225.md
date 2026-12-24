@@ -1,0 +1,227 @@
+# CS2 frame ownership and command submission on iPad14,5, December 24–25
+
+The device ran iPadOS 16.0 (20A8372) with the existing Dopamine and
+Ventura 13.4 (22F66) workspace. The optional runtime executable retained
+UUID A5DBF2C5-1F84-35CF-87B6-691580BF94B7 and SHA-256
+`0bdd5e8715ee5d7a3d3f16eef325090694f8f5ce10c22697bdc955533f6db6d9`.
+All new match trials used offline practice. The first online process was
+already running. Keep raw logs, command bytes and captures private. Game
+log hashes below are over the uncompressed streams.
+
+## Two device losses
+
+Runtime-confirmed via the original launch.log and MacWSHostd.log for PID
+44995. The failure followed a queue submit. The initial error is insufficient
+to infer RAM exhaustion or a particular offending command.
+
+~~~text
+1798117521.779 cs2-launch-profile pid=44995 size=1280x800 audio=macpad job=UIKitApplication:com.macwsguide.cs2-online
+[mvk-error] VK_ERROR_OUT_OF_DEVICE_MEMORY: Lost VkDevice after MTLCommandBuffer "vkQueueSubmit MTLCommandBuffer on Queue 0-0" execution failed (code 1): Internal Error (00000103:Internal Error)
+2026-12-24 05:19:56.819 cs2[44995:213643] Error:  FATAL ERROR: Vulkan encountered unrecoverable error VK_ERROR_DEVICE_LOST.
+cs2metal: fatal signal 11 in guest code, address 0
+1798118397.129 app-session exit id=cs2 pid=44995 witness=supervisor:path-or-process-absent
+~~~
+
+Runtime-confirmed via cs2-4988.log (SHA-256 prefix `adaa766575bd6ebb`),
+gpu4988.oslog (`a87d985a736a0e77`) and MacWSHostd.log. Here the Metal
+callback explicitly names a victim of recovery. The host timestamps in
+these clips are 16 hours ahead of Steam and the guest. Restart and fatal
+error are about 161 ms apart. This identifies a second failure path.
+
+~~~text
+2026-12-24 21:33:58.251 F  kernel[0:527] (IOGPUFamily) void IOGPUScheduler::hardware_error_interrupt(IOInterruptEventSource *, int): GPURestartBegin stampIdx=10 type=1
+2026-12-24 21:33:58.253 F  kernel[0:52b] (IOGPUFamily) void IOGPUCommandQueue::retireCommandBuffer(IOGPUEventFence *): Immunity for app[WindowServer] with 2 GPURestarts in 314 submissions.
+[mvk-error] VK_ERROR_OUT_OF_DEVICE_MEMORY: Lost VkDevice after MTLCommandBuffer "vkQueueSubmit MTLCommandBuffer on Queue 0-0" execution failed (code 1): Discarded (victim of GPU error/recovery) (00000005:kIOGPUCommandBufferCallbackErrorInnocentVictim)
+2026-12-24 05:33:58.412 cs2[4988:22352] Error:  FATAL ERROR: Vulkan encountered unrecoverable error VK_ERROR_DEVICE_LOST.
+cs2metal: fatal signal 11 in guest code, address 0
+1798119239.253 app-session exit id=cs2 pid=4988 witness=supervisor:path-or-process-absent
+~~~
+
+Runtime-confirmed via gputimeline.oslog (prefix `c68614b75c9190c5`) and
+gpu28343.oslog. WindowServer had restart accounting before PID 4988.
+Restart events also occurred around a successful menu Quit. The filtered
+archives reported partial metadata. They cannot rule out missing events.
+
+~~~text
+2026-12-24 21:32:30.235 F  kernel[0:52b] (IOGPUFamily) void IOGPUCommandQueue::retireCommandBuffer(IOGPUEventFence *): Clean slate for app[WindowServer] with 572 GPURestarts in 0 submissions.
+2026-12-25 00:59:30.808 F  kernel[0:527] (IOGPUFamily) void IOGPUScheduler::hardware_error_interrupt(IOInterruptEventSource *, int): GPURestartBegin stampIdx=10 type=1
+2026-12-25 00:59:30.906 F  kernel[0:527] (IOGPUFamily) void IOGPUScheduler::hardware_error_interrupt(IOInterruptEventSource *, int): GPURestartBegin stampIdx=10 type=1
+2026-12-25 00:59:30.909 F  kernel[0:52b] (IOGPUFamily) void IOGPUCommandQueue::retireCommandBuffer(IOGPUEventFence *): Immunity for app[WindowServer] with 2 GPURestarts in 291 submissions.
+~~~
+
+## Command buffer lifetime and range checks
+
+RE-confirmed via the installed Ventura IOGPU (CE2B5551-857F-3EDD-9E4F-435215CC8C27)
+at base 0x19d140000 and AGXMetal13_3 (727C250E-554D-3921-A5B3-48DAE6195B79)
+at base 0x1e53dd000. The generic 40-byte value at IOGPU+0x9074 is overridden
+by the 56-byte AGX method at AGXMetal13_3+0x3798c4. The submit loop caps
+each batch at 32, fills the two completion fields at +16 and +24 and
+advances by the reported stride. The driver passes the product to selector
+30. These are the relevant instructions from submit, fill, cmdsize,
+agxsize and driver_submit.
+
+~~~text
+19d145f68 mov w23, #32
+19d145ffc bl 0x19d176de0 cmdBufArgsSize
+19d146058 bl 0x19d177460 fillCommandBufferArgs:commandQueue:
+19d1460dc add x24, x24, x21
+19d143d94 str x0, [x20, #16]
+19d143dec str x0, [x20, #24]
+19d149074 mov w0, #40
+1e57568c4 mov w0, #56
+1e57568c8 ret
+19d155ca0 stp x8, x22, [sp, #40]
+19d155ca8 mul x5, x8, x22
+19d155cb4 mov w1, #30
+~~~
+
+The original installed game hook (UUID 72A5C6E5-36AE-3A40-B174-F711F46BFD6E,
+SHA-256 prefix `cf2c79ffaa9728a4`) already included an experimental
+range change. A reconstruction matched all 35 file-backed sections.
+Runtime-confirmed via c13961.gz (prefix `6ffa4834cf7cae38`) on the old
+MoltenVK. A live callback owner was above the former 0x800000000 cutoff.
+Its serial matched a successful completion.
+
+~~~text
+#### AGX-SPAN mapped n=19 sequence=132968 slot=0 descriptor=0x5aaabb030 self=0x805c620c0 storage=0x5c426d170 command=0x539414000 bytes=0x494f8 segments=0x443090000 list=0x135c0 serial=256839 fixed=160
+#### IOGPU-CALLBACK-BUFFER-CLEAN commandBuffer=0x805c620c0 class=AGXG13GFamilyCommandBuffer submitSerial=256839 fixed=160 target=0x0 start=0x1b2ef4910f end=0x1b2efa43f3 pipelineMapped=NO
+~~~
+
+The new [optional hook](../../ports/cs2/libmachook/README.md) validates
+mapped spans above the cutoff and rejects inconsistent counts, strides
+and byte totals **before** editing the first entry. The prepared parser
+previously modified the 55-byte truncated fixture. The new fixture leaves
+its storage and command intact. In a private high-address replay of four
+archived buffers the old range cutoff skipped both untranslated streams.
+The mapped-range implementation normalized 252 and 200 records respectively
+(0x7b6b8 to 0x79878 bytes and 0x5e318 to 0x5cbb8 bytes). The two normalized
+streams stayed unchanged. This tests translation, not GPU execution.
+
+A counterexample to assigning all crashes to the former range limit is
+the December 23 c003/launch.log. The recorded owner was below the limit
+and the descriptor address is unknown.
+
+~~~text
+#### IOGPU-CALLBACK-BUFFER-ERROR observation=1 commandBuffer=0x758813010 submitSerial=0 fixed=0 code=1 description=Internal Error (00000103:Internal Error) start=0xa4d424a5f9 end=0xa4d424a604
+~~~
+
+The new signed arm64 hook is 0434B836-FD05-354F-8184-F6EE84895D67,
+SHA-256 `2b78780f0e4694792a3e9a82824b9651b63e55af292a21622013c0d25bb11e44`.
+The arm64e build was checked separately. Only arm64 is used by this
+optional runtime. The AGX diagnostic and capture markers default off.
+
+## Late texture reads and queued presents
+
+The original MoltenVK was 16275AFD-ED53-3AD8-9720-F83D30C8D4D3,
+SHA-256 `da2e2d529807ec5d1b51aeaac3753b8b1a43908dab928af84256fae957bb511f`.
+Its 2,765,376-byte __text matched the local control (SHA-256 prefix
+`70e3cdcce34a1200`). RE-confirmed via QuartzCore CF853BBD-01B6-3F46-ADA1-EC70FD2DC9DC
++0x149dc. The getter tests the private pointer at +8 before loading the
+cached texture at +16. The nil path goes through the warning logic.
+
+~~~text
+1879d29f0 ldr x8, [x0, #8]
+1879d29f4 cbnz x8, 0x1879d2a08
+1879d2a08 ldr x0, [x19, #16]
+~~~
+
+Runtime-confirmed via c27340.gz (`46476d5f73836edf`) with the temporary
+observation hook. Five calls reached the getter with this pointer cleared.
+RE-confirmed via libMoltenVK.dylib+0x76bac (`blr x8`) in
+MVKImageViewPlane::getMTLTexture and +0x75cc8 (`bl 0x75b20`) followed by
++0x75cd0 (`b 0x2abd00`) in the drawable accessor. The return PCs below
+symbolize to an image-view lookup during a descriptor update.
+
+~~~text
+2026-12-24 08:36:38.316 cs2[27340:129412] [CAMetalLayerDrawable texture] should not be called after already presenting this drawable. Get a nextDrawable instead.
+#### CS2-TEXTURE priv=0 drawable=0x4581a01e0 caller=libMoltenVK.dylib+0x76bb0
+#### CS2-TEX-STACK 1 libMoltenVK.dylib+0x76bb0
+#### CS2-TEX-STACK 2 libMoltenVK.dylib+0x4ac9c
+#### CS2-TEX-STACK 3 libMoltenVK.dylib+0x49384
+#### CS2-TEX-STACK 4 libMoltenVK.dylib+0x4843c
+#### CS2-TEX-STACK 5 libMoltenVK.dylib+0xff028
+~~~
+
+Keeping that same observer and changing only MoltenVK to EA081F7A-5AF8-3604-9A0B-F87EE83FD18B
+(prefix `8e4a4dfe35c0114c`) kept the validated texture and drawable
+together. PID 28343 completed Nuke, reached the podium and a new team
+selection, played Cobblestone and quit. The observer logged zero late
+reads. This was insufficient. After a desktop restart and removal of the
+observer, PID 37031 produced a different sequence in c37031.gz.
+
+~~~text
+2026-12-24 09:27:09.844 cs2[37031:165303] addPresentedHandler cannot be called after drawable has been presented
+2026-12-24 09:27:09.844 cs2[37031:165303] [CAMetalLayerDrawable texture] should not be called after already presenting this drawable. Get a nextDrawable instead.
+2026-12-24 09:27:09.844 cs2[37031:165303] addPresentedHandler cannot be called after drawable has been presented
+2026-12-24 09:27:09.844 cs2[37031:165303] Each CAMetalLayerDrawable can only be presented once!
+~~~
+
+A temporary event recorder in PID 37964 on Anubis did not reproduce this
+sequence. It is absent from the deployed driver. The separate replay in
+`ports/cs2/moltenvk/replay_drawable.py` uses the prepared acquisition,
+accessor, handoff and release implementations. It holds one rendered
+texture and queues two acquisitions before the first handoff. The old
+implementation lost the rendered texture and returned the replacement
+more than once. The revision releases the prior pair when ownership
+actually passes to a waiter. It retains the drawable for presentation
+before making it available and preserves the original signaling order.
+
+Runtime-confirmed via the local Objective-C++ replay, in order from the
+December 14 control to the first revision to the queued-acquire revision.
+The callback, buffer-size and render-stage replays also passed against
+the final signed build and independently prepared sources.
+
+~~~text
+retired reads=21 late=16 attempts=4 live=0 FAIL
+retired reads=3 late=0 attempts=4 live=0 PASS
+queued first=0 distinct=0 attempts=3 live=0 FAIL
+queued first=1 distinct=1 attempts=4 live=0 PASS
+~~~
+
+The signed [MoltenVK profile](../../ports/cs2/moltenvk/README.md) produced
+EB7D232F-83BA-391B-AAE2-69289EF6545B, SHA-256
+`f785a467c08b97b5d0fd1bb1a1ccd4b0c2c398fad584f395162072d3477f83af`,
+using the same build and code page settings as the
+[December 14 driver](cs2-render-20261214.md). Both installed images were
+verified, backed up and replaced on fresh inodes. The shader cache
+revision is unchanged.
+
+**THEORY** A queued acquisition could explain the duplicate presentation
+in PID 37031. A same-frame trace is still required to assign that warning
+to this interleaving. Neither this replay nor the high-address control
+alone explains the original GPU resets. No Metal or Vulkan error is
+reclassified, suppressed or retried.
+
+## Offline observations
+
+These counts come from the optional game hook. A clean callback count is
+not a frame rate. The game, its Host and WindowServer have independent
+streams. Each row below ended with `CSteam3Client::Shutdown`. No game
+callback error or Vulkan device loss was observed in these rows.
+
+| PID | Game log SHA-256 prefix | Clean callbacks | Visible evidence |
+|---|---|---:|---|
+| 13961 | `6ffa4834cf7cae38` | 334268 | Dust II through results, Ancient, Inferno and Mirage. Includes time waiting at team selection. |
+| 27340 | `46476d5f73836edf` | 14271 | Nuke with the original driver and getter observer. |
+| 28343 | `1410744c64d3c976` | 47962 | Nuke podium and Cobblestone, same observer, first driver change. |
+| 37031 | `2f5d45f7a1afbceb` | 7519 | Nuke, movement and return to menu with the new hook. Duplicate warning above. |
+| 37964 | `656e523ea5a0317f` | 11187 | Anubis with the temporary event recorder. |
+| 39085 | `191b2087eab2070a` | 36862 | Final paired builds. Full Nuke deathmatch through the podium, next round and Dust II. No duplicate present message. |
+
+Runtime-confirmed via macwshostd, the focused Host stream and launch.log
+for PID 39085. Over approximately 17 minutes, the visible CT ammo counter
+changed from 10 to 9 and from 50 to 49. The next team selection and map
+were responsive. Thirty-four sampled frames showed no large magenta
+region. This sampling cannot exclude a one-frame artifact.
+
+~~~text
+1798133856.936 cs2-launch-profile pid=39085 size=1280x800 audio=macpad job=UIKitApplication:com.macwsguide.cs2-offline
+1798133915.952 direct-drawable-heartbeat pid=39085 layer=51 drawable=1366x1024 canvas=2732x2048 identity=focused-fullscreen-catalog
+CSteam3Client::Shutdown
+1798134882.826 app-session exit id=cs2 pid=39085 witness=supervisor:path-or-process-absent
+~~~
+
+The available unified logs from 01:20 to 01:54:56 on 25 December contained
+no matching GPU restart for that trial. The archive warned of incomplete
+metadata. WindowServer did report fresh resets later during Steam launches
+of another game, with CS2 closed. Keep the shared desktop diagnosis open.

@@ -12,12 +12,23 @@ def extract(source: Path) -> str:
     if text.count(entry) != 1:
         raise ValueError("expected one present implementation")
     method = text.split(entry)[1].split("\n}", 1)[0]
-    start = method.index("\n\tretain();")
+    if "getCAMetalDrawableLocked();" in method:
+        # Keep the actual ownership operations from the new acquisition
+        # critical section. The separate drawable replay tests the pair.
+        retain = method.index("\n\t\tretain();")
+        held = method[retain:method.index("\n\t}", retain)]
+        if held.count("[mtlDrwbl retain]") != 1 or method.index(
+                "[mtlDrwbl retain]") > method.index("= getPresentationSignaler();"):
+            raise ValueError("drawable must be held before the next acquisition")
+        start = method.index("\n\tauto* fence = presentInfo.fence;")
+    else:
+        held = ""
+        start = method.index("\n\tretain();")
     handler = "[mtlCmdBuff addCompletedHandler: ^(id<MTLCommandBuffer> mcb) {"
     end = method.index("}];", method.index(handler, start))
     # Translate only the Objective-C messages and block syntax. Keep actual
     # retain, fence, lookup, lock, notification and release ordering intact.
-    return (method[start:end].replace(handler, "return [=]() {")
+    return ((held + method[start:end]).replace(handler, "return [=]() {")
             .replace("[mtlDrwbl retain]", "mtlDrwbl->retain()")
             .replace("[mtlDrwbl release]", "mtlDrwbl->release()") + "\n};")
 

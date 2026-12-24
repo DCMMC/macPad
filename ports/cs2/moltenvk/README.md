@@ -1,6 +1,6 @@
 # Optional CS2 MoltenVK source profile
 
-This is the complete optional CS2 driver delta for December 14. It includes
+This is the complete optional CS2 driver delta for December 25. It includes
 the December 12 exact-source texture-view repair, 13 changed upstream source
 files in total, three shader-control headers and a CMake change. Only the
 optional CS2 runtime loads this library. The system Metal driver is unchanged.
@@ -40,6 +40,11 @@ from that build. Revise this value when the cache ABI changes. Always use
 The December 14 delta preserves write usage across render stages, updates
 the correct auxiliary size slots for partial buffer-descriptor writes and
 keeps the image alive until its synchronized presentation callback finishes.
+The December 25 update retains the validated texture with the drawable
+at acquisition. Descriptor reads reuse this texture until reacquisition.
+Presentation retains the same pair before it makes the image available
+again. An immediate acquisition detaches both objects. A queued acquisition
+leaves the previous render target in place until handoff to its waiter.
 Run the tests with a matching build on an Apple-silicon Mac with Metal.
 
 ```bash
@@ -53,8 +58,14 @@ build, add `--library-dir /path/to/directory` containing the matching
 `libMoltenVK.1.dylib`. The separate C++ test extracts the completion body
 from `--source` and models detachment and fence waiters. It can also run
 alone with `python3 ports/cs2/moltenvk/replay_present.py --source /path/to/prepared/MoltenVK`.
-See [the device results](../../../docs/evidence/cs2-render-20261214.md)
-for limits of these checks and the older-driver comparison.
+The Objective-C++ replay in `replay_drawable.py` exercises the prepared
+accessors with a layer that retires its texture at presentation. It checks
+retries, repeated descriptor reads, replacement, cleanup, headless access,
+simultaneous initial lookups and two acquisitions queued behind a pending
+present. It takes the same `--source` argument. See the
+[December 25 trials](../../../docs/evidence/cs2-drawable-submit-20261225.md)
+and [older driver comparison](../../../docs/evidence/cs2-render-20261214.md)
+for the limits of these checks.
 
 For a local screen of previously captured frames, run
 `swift ports/cs2/moltenvk/check_magenta.swift /path/to/captures/*.jpg`.
