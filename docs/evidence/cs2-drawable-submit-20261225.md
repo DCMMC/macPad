@@ -288,3 +288,42 @@ E1D11A46-2B0C-3EB9-A89A-FA58765169DF and SHA-256
 The 17-path driver is unchanged. The measured PF550 allocator profile
 applies to the desktop build. A command length alone cannot prove that
 the optional game library encountered the same wrapper during a plant.
+
+## Mirage A with the revised game hook
+
+Runtime-confirmed via MacWSHostd.log, MacWSHost.log, launch.log
+(SHA-256 `e35d1948f8633d23074ea9090f6931654537558db23f49c6aefea6d75862f2e2`)
+and sampled pixels of window 153. PID 76536 used the E1D11A46 hook,
+the EB7D232F driver and [desktop 73026](windowserver-pf550-games-20261225.md).
+The trial used offline competitive practice and the same input routes
+as the Dust II test. The local server had no bots for the plant. A later
+CT round included bots.
+
+~~~text
+1798145597.099 cs2-launch-profile pid=76536 size=1280x800 audio=macpad job=UIKitApplication:com.macwsguide.cs2-offline
+1798145662.659 direct-drawable-heartbeat pid=76536 layer=153 drawable=1366x1024 canvas=2732x2048 identity=retained-live-fullscreen-canvas
+CSteam3Client::Shutdown
+1798146273.550 app-session exit id=cs2 pid=76536 witness=supervisor:path-or-process-absent
+~~~
+
+| Device time | Visible in the T player's window |
+|---|---|
+| 05:00:07.926 to 05:00:09.927 | The keypad appeared during a held primary button. Releasing early interrupted the plant. |
+| 05:00:16.084 to 05:00:22.239 | An interrupted use-key attempt and a new hold showed keypad entry, the reward from $800 to $1100, red timer, then C4 on the site. |
+| 05:00:59.757 to 05:01:06.490 | The site showed a blast mark. The round win appeared and play continued into another round. |
+
+The 704,428 bytes of launch.log starting at byte 3,968,398 (one-based)
+covered the sampled planting interval. They contained 3,758 clean GPU
+callbacks and zero missing-span, callback error or Vulkan error records.
+The complete run contained 33,181 clean callbacks, no callback error,
+no observed duplicate presentation warning and no device loss.
+
+Five descriptor inspections outside this interval reported missing spans,
+at sequence 300 during startup and 67390–67393 during shutdown. They
+remain outside the parser's accepted set. A clean callback count cannot
+confirm inspection of a skipped descriptor.
+
+~~~text
+#### AGX-SPAN missing n=1 sequence=300 inspected=0 entries=1 bytes=56 rejected=0x10 first=0x4f1959af0,0x44ff74410
+#### AGX-SPAN missing n=2 sequence=67390 inspected=0 entries=1 bytes=56 rejected=0x10 first=0x169f703f0,0x169f2aa40
+~~~

@@ -158,7 +158,7 @@ If a document from Files fails to open, choose
 **Preview** or **Open With…** for the existing copy. **Controls** contains touch, keyboard,
 display and language settings. **System** contains workspace status and repair.
 
-[安装说明 / Installation guide](docs/app-installation.md) · [七阶段与验收 / Compatibility roadmap](docs/macpad-compatibility.md) · [安装与重开实测 / App launch results](docs/evidence/macpad-app-recovery-20261215.md)
+[钢铁雄心 IV 启动器与 CS2 实测 / Steam games](docs/steam-games.md) · [安装说明 / Installation guide](docs/app-installation.md) · [七阶段与验收 / Compatibility roadmap](docs/macpad-compatibility.md) · [安装与重开实测 / App launch results](docs/evidence/macpad-app-recovery-20261215.md)
 
 ## Develop and deploy changes
 

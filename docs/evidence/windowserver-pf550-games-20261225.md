@@ -186,3 +186,21 @@ game files.
 #### MTL_TEX PF550-PLAIN #11 2x2 storage=2 usage=0x5 device=AGXG13GFamilyDevice native=1
 [2026-12-24 12:53:08] AppID 394360 no longer tracking PID 76006, exit code 0
 ~~~
+
+### Further use of the signed desktop
+
+Runtime-confirmed via WindowServer.err, generation 73026. The first
+35 logged PF550 allocations through the [Mirage trial](cs2-drawable-submit-20261225.md#mirage-a-with-the-revised-game-hook)
+had `native=1`. At the 05:18:47 sample after additional Steam launches,
+64 of 64 reported `native=1`. The generation then included 225 clean
+callback samples and no callback error record. These sampled desktop
+records have different coverage from the game's per-callback log.
+
+~~~text
+#### IOGPU-CALLBACK-BUFFER-CLEAN commandBuffer=0x15600ab20 class=AGXG13GFamilyCommandBuffer submitSerial=69148 fixed=26 target=0x0 start=0x98d9a663fe end=0x98d9a72ae8 pipelineMapped=NO
+~~~
+
+Filtered unified logs for 04:34:50–05:05:12 on December 25 returned no
+matching kernel restart or ReportCrash GPU events. Each query reported
+`log: warning: The log archive contains partial or missing metadata`.
+The observation cannot exclude an unrecorded event.

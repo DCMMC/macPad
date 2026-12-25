@@ -299,3 +299,55 @@ pid=76006 fps=48004.4 callback_hz=86.141 underrun_delta=0 lastaudible_delta=7682
 #### MACWS-AUDIO queue retired pid=76006 pulls=10710 short=0 errors=0
 [2026-12-24 12:53:08] AppID 394360 no longer tracking PID 76006, exit code 0
 ~~~
+
+### Repeated menu exits with New East Asia
+
+Runtime-confirmed via steam-runtime.log and gameprocess_log.txt. These
+trials used the same Steam option and playset. Diagnostic variants ran
+only for individual launches. The ordinary library was restored on disk
+immediately after each exec. On PID 80055 the observer did not intercept
+any lock. The path guard declined the running umbrella image. The game
+reached the menu, then failed on exit again.
+
+~~~text
+[2026-12-24 13:11:35] AppID 394360 no longer tracking PID 79264, exit code 0
+HOI-QUEUE-OBS check pid=80055 got=77 main=0 umbrella=1
+#### MACWS-AUDIO queue retired pid=80055 pulls=5033 short=0 errors=0
+libc++abi: terminating due to uncaught exception of type std::__1::system_error: mutex lock failed: Invalid argument
+ocerz: bridge: the guest called abort
+[2026-12-24 13:14:07] AppID 394360 no longer tracking PID 80055, exit code 134
+[2026-12-24 13:15:43] AppID 394360 no longer tracking PID 80481, exit code 0
+~~~
+
+RE-confirmed via the installed `ocerz-umbrella` arm64 image, UUID
+D3B730E5-F60F-30C3-877D-62DA3FDB5DA1, SHA-256
+`b311cd85e2079ceefefc63818eb29254e57be61625f7a447b83f8ee4f6d006cc`.
+The translator's guest abort path logs the message and exits with 134.
+RE-confirmed via the guest x86_64 libc++.1.dylib, UUID
+AE27DCFE-6126-377E-9AE9-61119FA626DE, SHA-256
+`70875f88abc9355fd9535d94d84b65112b0199910e662349baf92ea2bebd1867`.
+The lock call at +0x2e934 leads to the error string at +0x2e93f and
+the system error throw at +0x2e948 on failure. This identifies the
+error path only. It does not identify the mutex owner.
+
+~~~text
+0000000100015514 add x0, x0, #0xebc
+0000000100015538 mov w0, #0x86
+000000010001553c bl 0x10027a3ac
+~~~
+
+Runtime-confirmed via the diagnostic log for PID 80883. The image
+containing the main executable's guest register accessor differed from
+dyld index zero. Matching the owner via dladdr and its full UUID enabled
+a bounded observer for lock failures and successful destroys. The
+observer preserved native return values. These two runs exited cleanly.
+
+~~~text
+HOI-QUEUE-OBS fn=1 module=1 zeroMatches=0
+HOI-QUEUE-OBS uuid d3b730e5 filetype=2 match=1
+HOI-QUEUE-OBS scoped pid=80883 available=1
+#### MACWS-AUDIO queue retired pid=80883 pulls=6444 short=0 errors=0
+[2026-12-24 13:17:38] AppID 394360 no longer tracking PID 80883, exit code 0
+#### MACWS-AUDIO queue retired pid=81280 pulls=4986 short=0 errors=0
+[2026-12-24 13:19:19] AppID 394360 no longer tracking PID 81280, exit code 0
+~~~
