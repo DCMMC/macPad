@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r"""
 #include <assert.h>
+#include <dispatch/dispatch.h>
 #include "macws_intel_launch.h"
 static const char *image = MACWS_INTEL_UMBRELLA;
 static int uid = 501, createError, startError, disposeError, formatError;
@@ -17,6 +18,12 @@ static int framesRequested, pullError, sizeReturned=2048, pumps, joins, failThre
 static int16_t pcm[1024] = {INT16_MIN, INT16_MAX};
 static AudioQueueBuffer buffer = {.mAudioDataBytesCapacity = sizeof(pcm), .mAudioData=pcm};
 static AudioQueueRef queue = (AudioQueueRef)(uintptr_t)123;
+static void (*duringPull)(void);
+static dispatch_semaphore_t started, pending, joining, resumePull;
+static _Atomic int inFlight, disposals;
+static void waitFor(dispatch_semaphore_t event) {
+    assert(!dispatch_semaphore_wait(event, dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC)));
+}
 static int mockPath(int pid, void *p, uint32_t n) {
     assert(pid == getpid());
     return (int)strlcpy(p, image, n);
@@ -34,10 +41,15 @@ static OSStatus configure(AudioQueueRef q, const AudioStreamBasicDescription *f,
     assert(q == queue && f->mSampleRate == 44100 && !l); return formatError;
 }
 static OSStatus fixtureStart(AudioQueueRef q, const AudioTimeStamp *t) { return startError; }
-static OSStatus fixtureDispose(AudioQueueRef q, Boolean immediate) { return disposeError; }
+static OSStatus fixtureDispose(AudioQueueRef q, Boolean immediate) {
+    assert(q == queue && !atomic_load(&inFlight));
+    atomic_fetch_add(&disposals, 1);
+    return disposeError;
+}
 static OSStatus stop(AudioQueueRef q, Boolean immediate) { return 0; }
 static OSStatus pull(AudioQueueRef q, const AudioTimeStamp *t, AudioQueueBufferRef b, UInt32 n) {
     assert(q == queue && b == &buffer);
+    if (duringPull) duringPull();
     framesRequested = n;
     b->mAudioDataByteSize = sizeReturned;
     return pullError;
@@ -52,12 +64,18 @@ static MacWSAudioRingHeader *map(void) {
 }
 static int spawn(pthread_t *t, const pthread_attr_t *a, void *(*fn)(void *), void *ctx) {
     assert(fn == MacWSSoftwareAudioCadenceMain && ctx);
+    if (duringPull) return pthread_create(t, a, fn, ctx);
     if (failThread) return 1;
     *t = (pthread_t)(uintptr_t)12345;
     ++pumps;
     return 0;
 }
-static int join(pthread_t t, void **r) { ++joins; return 0; }
+static int join(pthread_t t, void **r) {
+    ++joins;
+    if (!duringPull) return 0;
+    dispatch_semaphore_signal(joining);
+    return pthread_join(t, r);
+}
 #define AudioQueueNewOutput fixtureCreate
 #define AudioQueueStart fixtureStart
 #define AudioQueueStop stop
@@ -72,9 +90,60 @@ static int join(pthread_t t, void **r) { ++joins; return 0; }
 #define pthread_create spawn
 #define pthread_join join
 #include "AudioQueueBridge.h"
+#undef pthread_create
+#undef pthread_join
 static OSStatus activate(AudioStreamBasicDescription *f) {
     AudioQueueRef q = NULL;
     return MacWSQueueNewOutput(f,output,NULL,CFRunLoopGetCurrent(),NULL,0,&q);
+}
+
+// Keep a real cadence thread in an output callback during disposal. Neither
+// the callback nor a second transition may release the queue from under it.
+static void blockPull(void) {
+    waitFor(started);
+    assert(atomic_fetch_add(&inFlight, 1) == 0);
+    assert(MacWSQueueDispose(queue, 1) == kAudioQueueErr_InvalidRunState);
+    dispatch_semaphore_signal(pending);
+    waitFor(resumePull);
+    assert(atomic_fetch_sub(&inFlight, 1) == 1);
+}
+static void *disposeQueue(void *unused) {
+    assert(MacWSQueueDispose(queue, 1) == disposeError);
+    return NULL;
+}
+static void testConcurrentRetirement(AudioStreamBasicDescription *format) {
+    started = dispatch_semaphore_create(0);
+    pending = dispatch_semaphore_create(0);
+    joining = dispatch_semaphore_create(0);
+    resumePull = dispatch_semaphore_create(0);
+    duringPull = blockPull;
+    sizeReturned = 512 * 4;
+    assert(!activate(format));
+    MacWSPlaybackQueue *original = gPlaybackQueues;
+    assert(original && !MacWSQueueStart(queue, NULL));
+    for (int retry = 0; retry < 2; ++retry) {
+        // A native failure must restart the producer on its original queue.
+        disposeError = retry ? 0 : -33;
+        int before = atomic_load(&disposals);
+        dispatch_semaphore_signal(started);
+        waitFor(pending);
+        pthread_t owner;
+        assert(!pthread_create(&owner, NULL, disposeQueue, NULL));
+        waitFor(joining);
+        assert(MacWSQueueStart(queue, NULL) == kAudioQueueErr_InvalidRunState);
+        assert(MacWSQueueDispose(queue, 1) == kAudioQueueErr_InvalidRunState);
+        assert(atomic_load(&disposals) == before && atomic_load(&inFlight) == 1);
+        dispatch_semaphore_signal(resumePull);
+        assert(!pthread_join(owner, NULL));
+        assert(atomic_load(&disposals) == before + 1 && !atomic_load(&inFlight));
+        if (!retry) assert(gPlaybackQueues == original && ring->callbackCount == 1);
+        else assert(!gPlaybackQueues);
+    }
+    duringPull = NULL;
+    dispatch_release(started);
+    dispatch_release(pending);
+    dispatch_release(joining);
+    dispatch_release(resumePull);
 }
 int main(void) {
     setenv("CFProcessPath","/not/game",1);
@@ -124,6 +193,7 @@ int main(void) {
     assert(MacWSQueueDispose(queue,1)==-33 && gPlaybackQueues==p && joins==1 && pumps==2);
     disposeError=0;
     assert(!MacWSQueueDispose(queue,1) && !gPlaybackQueues && joins==2);
+    testConcurrentRetirement(&f);
     return 0;
 }
 """

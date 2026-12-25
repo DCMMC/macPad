@@ -327,3 +327,31 @@ confirm inspection of a skipped descriptor.
 #### AGX-SPAN missing n=1 sequence=300 inspected=0 entries=1 bytes=56 rejected=0x10 first=0x4f1959af0,0x44ff74410
 #### AGX-SPAN missing n=2 sequence=67390 inspected=0 entries=1 bytes=56 rejected=0x10 first=0x169f703f0,0x169f2aa40
 ~~~
+
+### Repeated acquisition and cancellation on the Mac
+
+Runtime-confirmed via the local [Objective-C++ replay](../../ports/cs2/moltenvk/replay_drawable.py).
+The replay now extracts the signaling helpers and `makeAvailable` from
+the same verified source as the acquisition and texture methods. It
+alternates normal presentation with returning an image when pending
+acquisitions are abandoned. Each cycle acquires the image one to three
+times, then checks a second cleanup, ownership of fences and semaphores,
+and the count of live textures and drawables.
+
+~~~text
+queued first=0 distinct=0 attempts=3 live=0 FAIL
+queued first=1 distinct=1 attempts=4 live=0 PASS
+reuse cycles=2048 live=0 drawables=0 late=0 PASS
+~~~
+
+The first line is the earlier MVKImage.mm control (SHA-256 prefix
+`9f50b019ae32b164`). The next two use the final file
+(`78901f3f9486c863`). The final source passed both lifetime replays
+under LLVM 23.1.8 with AddressSanitizer and UndefinedBehaviorSanitizer,
+and again in a separate build with ThreadSanitizer.
+Apple clang 17 also passed with UndefinedBehaviorSanitizer, malloc
+scribbling and guard edges. Its combined sanitizer attempt timed out
+during startup and is excluded. The native Metal stage and descriptor
+tests used the signed EB7D232F library separately. The lifetime tests
+model the layer and completion interleavings locally. They cannot
+measure frequency in a match.

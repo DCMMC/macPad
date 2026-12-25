@@ -11,13 +11,26 @@ def accessors(source: Path) -> str:
     owner = "MVKPresentableSwapchainImage::"
     methods = []
     for key in ("getCAMetalDrawable", "getMTLTexture(", "releaseMetalDrawable(",
-                "acquireAndSignalWhenAvailable(", "getPresentationSignaler("):
+                "acquireAndSignalWhenAvailable(", "getPresentationSignaler(", "makeAvailable("):
         if text.count(owner + key) != 1:
             raise ValueError("expected one swapchain image method for " + key)
         pos = text.index(owner + key)
         start = text.rindex("\n", 0, pos)
         end = text.index("\n}", pos) + 2
         methods.append(text[start:end].replace(owner, ""))
+    return "\n".join(methods)
+
+
+def signal_helpers(source: Path) -> str:
+    text = (source / "MoltenVK/MoltenVK/GPUObjects/MVKImage.mm").read_text()
+    methods = []
+    for key in ("track(const MVKSwapchainSignaler&", "signal(MVKSemaphore*",
+                "signal(MVKFence*", "signalAndUntrack(const MVKSwapchainSignaler&"):
+        signature = "static void " + key
+        if text.count(signature) != 1:
+            raise ValueError("expected one swapchain helper for " + key)
+        start = text.index(signature)
+        methods.append(text[start:text.index("\n}", start) + 2])
     return "\n".join(methods)
 
 
@@ -32,7 +45,7 @@ PROGRAM = r"""
 using std::lock_guard;
 using std::mutex;
 
-static int live, created, reads, late;
+static int live, drawables, created, reads, late;
 @protocol MTLTexture <NSObject>
 @property(readonly) unsigned pixelFormat;
 @end
@@ -51,12 +64,13 @@ static int live, created, reads, late;
 @property BOOL retired;
 @end
 @implementation Drawable
+- (instancetype)init { if ((self = [super init])) ++drawables; return self; }
 - (id<MTLTexture>)texture {
     ++reads;
     if (_retired) ++late;
     return _source;
 }
-- (void)dealloc { [_source release]; [super dealloc]; }
+- (void)dealloc { --drawables; [_source release]; [super dealloc]; }
 @end
 @interface Layer : NSObject
 @property unsigned attempts, invalid, empty;
@@ -86,17 +100,30 @@ struct Device {
     Device* getAnyQueue() { return this; }
     id<MTLCommandBuffer> getMTLCommandBuffer(int) { return nil; }
 };
-struct MVKSemaphore {
+struct Lifetime {
+    int refs = 1;
+    bool invalid = false;
+    void retain() { invalid |= refs < 1; ++refs; }
+    void release() { invalid |= refs <= 1; --refs; }
+    bool balanced() const { return refs == 1 && !invalid; }
+};
+struct MVKSemaphore : Lifetime {
     uint64_t deferSignal() { return 1; }
     bool isUsingCommandEncoding() { return false; }
+    bool signaled = false;
+    void encodeDeferredSignal(id<MTLCommandBuffer>, uint64_t token) {
+        invalid |= refs < 1 || token != 1;
+        signaled = true;
+    }
 };
-struct MVKFence { int signaled = 0; };
+struct MVKFence : Lifetime {
+    bool signaled = false;
+    void signal() { invalid |= refs < 1; signaled = true; }
+};
 struct MVKSwapchainSignaler { MVKFence *fence; MVKSemaphore *semaphore; uint64_t semaphoreSignalToken; };
-static void track(MVKSwapchainSignaler) {}
-static void signal(MVKSemaphore *, uint64_t, id<MTLCommandBuffer>) {}
-static void signal(MVKFence *f) { if (f) ++f->signaled; }
+@SIGNALS@
 struct Chain {
-    Layer *layer = [Layer new];
+    Layer *layer = [[Layer alloc] init];
     uint64_t counter = 0;
     uint64_t getNextAcquisitionID() { return ++counter; }
     ~Chain() { [layer release]; }
@@ -129,6 +156,8 @@ int main() {
     @autoreleasepool {
         Chain chain;
         Image image(&chain);
+        Device device;
+        image._device = &device;
         Layer *layer = chain.layer;
         layer.invalid = 1;
         layer.empty = 1;
@@ -154,7 +183,7 @@ int main() {
         ok &= !image.getMTLTexture(0) && image.result == VK_ERROR_OUT_OF_DATE_KHR && !live;
         layer.empty = 3;
         ok &= !image.getMTLTexture(0) && image.result == VK_ERROR_OUT_OF_POOL_MEMORY && !live;
-        image._mtlTextureHeadless = [Texture new];
+        image._mtlTextureHeadless = [[Texture alloc] init];
         ok &= image.getMTLTexture(0) == image._mtlTextureHeadless && layer.attempts == 10;
         [image._mtlTextureHeadless release];
         image._mtlTextureHeadless = nil;
@@ -195,7 +224,9 @@ int main() {
             picked.retired = YES;
             picked.source = nil;
             [picked release];
+            signalAndUntrack(next);
         }
+        for (const auto& fence : fences) ok &= fence.balanced() && fence.signaled;
         ok &= identity && distinct && layer.attempts == before + 3;
         ok &= image.getMTLTexture(0) == frames[2];
         ok &= !image.acquireAndSignalWhenAvailable(nullptr, nullptr);
@@ -207,6 +238,48 @@ int main() {
         ok &= !live && !late;
         printf("queued first=%d distinct=%d attempts=%u live=%d %s\n",
                identity, distinct, layer.attempts - before, live, ok ? "PASS" : "FAIL");
+        if (!ok) return 1;
+
+        // Alternate a normal presentation with abandoning outstanding
+        // acquisitions. The image may still own the last displayed pair.
+        // No completion can be delivered for an abandoned acquisition.
+        unsigned passes = 0;
+        for (unsigned i = 0; i < 2048 && ok; ++i) {
+            MVKFence waiting[3];
+            MVKSemaphore semaphores[3];
+            const unsigned count = 1 + (i % 3);
+            const bool abandon = (i & 1) != 0;
+            id<MTLTexture> active = nil;
+            for (unsigned n = 0; n < count; ++n) {
+                ok &= !image.acquireAndSignalWhenAvailable(&semaphores[n], &waiting[n]);
+                if (!n) active = image.getMTLTexture(0);
+                ok &= active && image.getMTLTexture(0) == active;
+                ok &= waiting[n].signaled == !n && semaphores[n].signaled == !n;
+                ok &= waiting[n].refs == 2 && semaphores[n].refs == 2;
+            }
+            if (!abandon) {
+                for (unsigned n = 0; n < count; ++n) {
+                    Drawable *picked = [layer.last retain];
+                    auto next = image.getPresentationSignaler();
+                    ok &= next.fence == &waiting[(n + 1) % count];
+                    picked.retired = YES;
+                    picked.source = nil;
+                    [picked release];
+                    signalAndUntrack(next);
+                    if (n + 1 < count) ok &= image.getMTLTexture(0) != nil;
+                }
+            }
+            image.makeAvailable();
+            image.makeAvailable();
+            ok &= image._availability.isAvailable && image._availabilitySignalers.empty();
+            ok &= !live && !drawables && !late;
+            for (unsigned n = 0; n < count; ++n)
+                ok &= waiting[n].balanced() && waiting[n].signaled &&
+                      semaphores[n].balanced() && semaphores[n].signaled;
+            if (ok) ++passes;
+        }
+        printf("reuse cycles=%u live=%d drawables=%d late=%d %s\n",
+               passes, live, drawables, late, ok ? "PASS" : "FAIL");
         return !ok;
     }
 }
@@ -221,7 +294,8 @@ def main() -> int:
         exe = Path(tmp) / "drawable"
         subprocess.run(["clang++", "-std=c++17", "-fno-objc-arc", "-Wall", "-Werror",
                         "-framework", "Foundation", "-x", "objective-c++", "-", "-o", str(exe)],
-                       input=PROGRAM.replace("@ACCESSORS@", accessors(args.source)), text=True, check=True)
+                       input=PROGRAM.replace("@ACCESSORS@", accessors(args.source))
+                                    .replace("@SIGNALS@", signal_helpers(args.source)), text=True, check=True)
         return subprocess.run([str(exe)], timeout=20).returncode
 
 

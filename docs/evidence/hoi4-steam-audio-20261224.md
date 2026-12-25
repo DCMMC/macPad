@@ -351,3 +351,26 @@ HOI-QUEUE-OBS scoped pid=80883 available=1
 #### MACWS-AUDIO queue retired pid=81280 pulls=4986 short=0 errors=0
 [2026-12-24 13:19:19] AppID 394360 no longer tracking PID 81280, exit code 0
 ~~~
+
+### Local retirement control
+
+Runtime-confirmed via [the AudioQueue fixture](../../misc/test_hoi4_audio_queue.py)
+on the arm64 Mac. The software cadence thread now runs a blocked in-memory
+pull in the test. The callback attempts to dispose its own queue. A
+different thread requests disposal, and a third attempts start and
+disposal while the owner waits for the pull to finish. The test requires
+a run-state error on each conflicting operation and verifies that the
+native disposal has not yet been called. The first simulated native
+disposal returns -33. The original producer restarts and completes a
+second pull before successful disposal.
+
+~~~text
+passed 12 runs address,undefined
+#### MACWS-AUDIO queue retired pid=81951 pulls=2 short=0 errors=0
+passed 5 runs thread
+#### MACWS-AUDIO queue retired pid=81975 pulls=2 short=0 errors=0
+~~~
+
+These runs used LLVM 23.1.8. AudioToolbox entry points were test doubles.
+The test exercises macPad's own start, join, retry and release code. It
+does not run a translated guest or establish a cause for exit 134.

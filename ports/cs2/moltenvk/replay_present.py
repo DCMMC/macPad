@@ -35,6 +35,7 @@ def extract(source: Path) -> str:
 
 PROGRAM = r"""
 #include <cstdio>
+#include <initializer_list>
 #include <mutex>
 using std::lock_guard;
 

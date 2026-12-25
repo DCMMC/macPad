@@ -62,7 +62,10 @@ The Objective-C++ replay in `replay_drawable.py` exercises the prepared
 accessors with a layer that retires its texture at presentation. It checks
 retries, repeated descriptor reads, replacement, cleanup, headless access,
 simultaneous initial lookups and two acquisitions queued behind a pending
-present. It takes the same `--source` argument. See the
+present. It also extracts the driver's signaling helpers and `makeAvailable`.
+Over 2,048 cycles it alternates presentation and abandonment with one to
+three acquisitions, checking the order and lifetime of textures, drawables,
+fences and semaphores. It takes the same `--source` argument. See the
 [December 25 trials](../../../docs/evidence/cs2-drawable-submit-20261225.md)
 and [older driver comparison](../../../docs/evidence/cs2-render-20261214.md)
 for the limits of these checks.
