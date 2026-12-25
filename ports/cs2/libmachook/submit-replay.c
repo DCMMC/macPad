@@ -15,8 +15,9 @@ typedef bool BOOL;
 #define NO false
 static bool macws_stray_agx_compat_enabled(void) {return false;}
 static bool macws_agx_opcode_zero_compat_enabled(void){return true;}
-static bool macws_runtime_diagnostics_enabled(void) {return false;}
-static bool macws_iogpu_error_diag_enabled(void) {return false;}
+static bool trace_ranges;
+static bool macws_runtime_diagnostics_enabled(void) {return trace_ranges;}
+static bool macws_iogpu_error_diag_enabled(void) {return trace_ranges;}
 static bool macws_kcmd_stray_subtype3_diag_enabled(void){return false;}
 struct macws_fast_submit_token { unsigned long long serial; };
 struct macws_submit_ring_token { unsigned long long serial; };
@@ -90,14 +91,25 @@ int main(void) {
     } while(0)
 
     unchanged(entry_size, 0);
+    // The diagnostic "missing" bit does not distinguish an empty span from
+    // a nonempty range that runs past its allocation. Compare both while
+    // plausible old command bytes are still present behind the cursor.
+    trace_ranges = true;
+    const uint64_t cursors[] = {state[5], state[7] + 1};
+    for (size_t i = 0; i < sizeof(cursors)/sizeof(cursors[0]); ++i) {
+        state[6] = cursors[i];
+        struct macws_submit_diag_result out = inspect(entry_size, 1);
+        CHECK(out.sequence == i + 1 && !out.fixed && !out.records);
+        CHECK(state[6] == cursors[i] && !memcmp(cmd, original, command_size));
+        CHECK(state[0x328 / 8] == (uintptr_t)list + list_size && !memcmp(list, segments, list_size));
+    }
+    trace_ranges = false;
+    state[6] = before;
     for (int i = 2; i <= 4; i++) {
         permissions(area + i * page, page, VM_PROT_READ);
         unchanged(entry_size, 1);
         permissions(area + i * page, page, rw);
     }
-    state[6] = state[5] + page + 1;
-    CHECK(!inspect(entry_size, 1).fixed);
-    state[6] = before;
     permissions(area, page * 2, VM_PROT_READ);
 
     // A hole before a valid region and a range crossing into it are invalid.

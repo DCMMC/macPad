@@ -355,3 +355,41 @@ during startup and is excluded. The native Metal stage and descriptor
 tests used the signed EB7D232F library separately. The lifetime tests
 model the layer and completion interleavings locally. They cannot
 measure frequency in a match.
+
+### Empty command and invalid range controls
+
+RE-confirmed via game libmachook E1D11A46 +0x1e108, +0x1e204,
++0x1e264 and +0x20788. The signed arm64 image loads start and cursor
+from storage +0x28 and +0x30, strips their upper bits and checks their
+difference. A nonpositive length sets the same 0x10 bit as an end
+outside the allocation. With span tracing active, equal addresses skip
+the additional `invalid-command` message. The later `missing` message
+uses the same trace flag at stack offset 0x29c.
+
+~~~text
+000000000001e108	ldp	x20, x10, [x9, #0x28]
+000000000001e204	subs	x22, x27, x6
+000000000001e208	b.ls	0x1e264
+000000000001e264	cmp	x27, x6
+000000000001e268	ldr	w8, [sp, #0x29c]
+000000000001e26c	csel	w8, wzr, w8, eq
+000000000001e274	b.ne	0x1e2a0
+000000000001e2a4	orr	w19, w19, #0x10
+0000000000020788	ldr	w8, [sp, #0x29c]
+~~~
+
+Runtime-confirmed via [the pinned parser replay](../../ports/cs2/libmachook/submit-replay.c).
+These inputs contain the same old bytes under both cursors. Neither
+input moved the cursor, altered a command or rewrote its segment list.
+The subsequent valid controls matched all 3,704 expected output bytes.
+
+~~~text
+#### AGX-SPAN missing n=1 sequence=1 inspected=0 entries=1 bytes=56 rejected=0x10 first=0xc00000000,0xc00000030
+#### AGX-SPAN invalid-command sequence=2 slot=0 self=0xc00004000 range=0xc0000c000..0xc00010001 limit=0xc00010000
+#### AGX-SPAN missing n=2 sequence=2 inspected=0 entries=1 bytes=56 rejected=0x10 first=0xc00000000,0xc00000030
+~~~
+
+**THEORY** The five isolated 0x10 records in the Mirage log are consistent
+with empty commands. There was no accompanying `invalid-command` line.
+Direct start and cursor samples on those submissions would discriminate
+between an empty command and lost log output. Keep both rejection checks.

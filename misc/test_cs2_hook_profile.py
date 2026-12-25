@@ -90,6 +90,14 @@ class CS2HookProfile(unittest.TestCase):
                 run = subprocess.run([str(exe)], input=before, capture_output=True, timeout=20)
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertEqual(run.stdout, expected)
+                trace = run.stderr.decode().splitlines()
+                missing = [line for line in trace if "AGX-SPAN missing" in line]
+                self.assertEqual(len(missing), 2, trace)
+                for seq, line in enumerate(missing, 1):
+                    self.assertIn(f"sequence={seq} inspected=0 entries=1 bytes=56 rejected=0x10 ", line)
+                invalid = [line for line in trace if "AGX-SPAN invalid-command" in line]
+                self.assertEqual(len(invalid), 1, trace)
+                self.assertIn("sequence=2 ", invalid[0])
             (root / "libmachook/mac_hooks.m").write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "after_sha256 mismatch"):
                 verify(root, MANIFEST, "after_sha256")
