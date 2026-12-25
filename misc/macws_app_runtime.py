@@ -1,4 +1,4 @@
-"""Summarize one short, trusted oslog/hostd excerpt for a single PID.
+"""Summarize a short oslog, log show --style compact or hostd excerpt for one PID.
 
     python3 -I -B misc/macws_app_runtime.py --pid 123 < launch.log
 
@@ -8,8 +8,11 @@ positions in that file, grouped by exact XPC identifier. Ambiguity counts
 lines matching more than one distinct bundle path. No paths or names are
 printed. The caller must pair the matrix with the correct process lifetime.
 
-Supply records from a single process lifetime. Counts refer to log lines,
-including retries. Neither presence nor absence of a line proves usable UI.
+Supply trusted records from a single process lifetime. Counts refer to log
+lines, including retries. The kernel and launchd can report the same event.
+The "services" field refers to kernel XPC denials. Separate "launchd" groups
+describe the requestor's lookup errors when present. Do not add the counts.
+Neither presence nor absence of a line proves usable UI.
 """
 import argparse
 from collections import Counter
@@ -33,7 +36,19 @@ def rules(pid):
     # Match the whole record, including the log producer. A PID in a user
     # message or a WebKit child's [PID=0] field never identifies the sender.
     log = r"<[A-Za-z]+> {1,8}\d\d:\d\d:\d\d {1,8}"
-    kernel = log + r"kernel_task\[0\]: "
+    compact = (r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} ")
+    kernel = (rf"(?:{log}kernel_task\[0\]: |"
+              rf"{compact}E  kernel\[0:[0-9a-f]{{1,16}}\] \(Sandbox\) )")
+    # On the device, launchd reports both the pid domain and the requestor.
+    # Only attribute identical pairs. Its short process name can differ from
+    # the kernel's spelling. A bare numeric error in client output is not
+    # evidence of a policy denial.
+    launchd = (compact + r"Df launchd\[1:[0-9a-f]{1,16}\] "
+               rf"\[pid/{pid} \[(?P<client>[^\[\]:]{{1,63}})\]:\] ")
+    lookup = r" lookup: name = (?P<service>[A-Za-z0-9.-]{1,255}), "
+    requestor = rf"requestor = (?P=client)\[{pid}\], error = "
+    instance = (r"instance = [0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}, "
+                r"flags = 0x20, ")
     sandbox = (kernel + r"Sandbox: hook\.\.execve\(\) killing [^\[\]:]+"
                rf"\[pid={pid}, uid=[0-9]+\]: ")
     caller = log + rf"[^\[\]:]+\[{pid}\]: "
@@ -55,6 +70,10 @@ def rules(pid):
             r'"Could not find attribute name in domain plist" '
             r"UserInfo=\{NSLocalizedFailureReason=Could not find attribute name in domain plist\}",
         "xpc-lookup-denied": denied + r"mach-lookup (?P<service>[\w.-]+) \(xpc\)",
+        "launchd-lookup-denied-159": (launchd + "denied" + lookup + instance +
+                                      requestor + "159: Sandbox restriction"),
+        "launchd-lookup-failed-3": (launchd + "failed" + lookup + requestor +
+                                    "3: No such process"),
         "dynamic-code-denied": denied + "dynamic-code-generation",
         "exec-path-failed": sandbox + r"\(err=2\) failed to set executable path",
         "exec-policy-failed": sandbox + r"\(err=1\) failed to apply exec policy",
@@ -213,6 +232,7 @@ def summarize(pid, data, truncated=False, *, services=None):
     patterns = rules(pid)
     counts = Counter()
     denials = Counter()
+    lookups = {}
     lines = data.split(b"\n", MAX_LINES)
     if len(lines) > MAX_LINES and lines[-1]:
         truncated = True
@@ -246,10 +266,15 @@ def summarize(pid, data, truncated=False, *, services=None):
                 counts[label] += 1
                 if services is not None and label == "xpc-lookup-denied":
                     denials[match["service"]] += 1
+                elif services is not None and label.startswith("launchd-lookup-"):
+                    lookups.setdefault(label, Counter())[match["service"]] += 1
                 break
     result = dict(acceptance="untested", counts=counts, truncated=truncated)
     if services is not None:
         result["services"] = _correlate(services, denials)
+        if lookups:
+            result["launchd"] = {key: _correlate(services, values)
+                                 for key, values in lookups.items()}
     return result
 
 

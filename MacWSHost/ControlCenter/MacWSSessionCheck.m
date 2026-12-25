@@ -128,11 +128,25 @@ static void Finish(NSObject *request, NSString *error) {
         @"pass": english ? @"Passed" : @"通过", @"fail": english ? @"Failed" : @"未通过",
         @"timeout": english ? @"Timed out" : @"超时",
         @"unavailable": english ? @"Unavailable" : @"无法检查",
-        @"terminated": english ? @"Web process exited" : @"网页进程已退出",
+        // WebKit can report termination even if the service never started.
+        @"terminated": english ? @"WebKit interrupted" : @"WebKit 加载中断",
     };
     NSMutableArray *lines = [NSMutableArray array];
     for (NSUInteger i = 0; i < outcomes.count; ++i)
         [lines addObject:[NSString stringWithFormat:@"%@ · %@", names[i], labels[outcomes[i]]]];
+    // Only compare checks in the same response. A failed navigation or an
+    // HTTP timeout alone says nothing about whether a content process ran.
+    if ([outcomes[0] isEqual:@"pass"] && [outcomes[1] isEqual:@"terminated"]) {
+        if (outcomes.count < 4) {
+            [lines addObject:english
+                ? @"WebKit couldn’t load a local page. Choose Include Network Check to test HTTPS separately."
+                : @"WebKit 未能加载本地网页。可选择“包含联网检查”单独验证 HTTPS 连接。"];
+        } else if ([outcomes[2] isEqual:@"pass"] && [outcomes[3] isEqual:@"terminated"]) {
+            [lines addObject:english
+                ? @"HTTPS retrieved the page, but WebKit couldn’t display either test page. Safari may show a blank page."
+                : @"HTTPS 已获取网页正文，但 WebKit 未能显示本地和在线测试页。Safari 可能显示空白页。"];
+        }
+    }
     return [lines componentsJoinedByString:@"\n"];
 }
 @end

@@ -23,6 +23,13 @@ DOC = ("1797276355.187 open-documents app=/Applications/Visual Studio Code.app "
        "pid=42183 nonce=84c4d50578de9639 count=1 result=appkit-accepted")
 EXT = ("1797279200.870 system-settings extension owner=54466 result=process-observed "
        "pid=54482 executable=/private/Example content=unverified")
+COMPACT_KERNEL = "2026-12-26 01:03:30.815 E  kernel[0:485f6c] (Sandbox) "
+COMPACT_LAUNCHD = "2026-12-26 01:03:30.815 Df launchd[1:485f6c] [pid/61097 [Safari]:] "
+DENIED_159 = (COMPACT_LAUNCHD + "denied lookup: name = com.apple.WebKit.WebContent, "
+              "instance = 9E950C51-A120-496F-937F-3055FE99AAA7, flags = 0x20, "
+              "requestor = Safari[61097], error = 159: Sandbox restriction")
+MISSING_3 = (COMPACT_LAUNCHD + "failed lookup: name = com.apple.Safari.SandboxBroker, "
+             "requestor = Safari[61097], error = 3: No such process")
 
 
 class RuntimeEvidence(unittest.TestCase):
@@ -206,6 +213,43 @@ class RuntimeEvidence(unittest.TestCase):
             dict(count=2, positions=[dict(app=0, record=0)]),
             dict(count=1, positions=[dict(framework=1, record=0)])],
             unmatched=2, ambiguous=0, truncated=True))
+
+    def test_compact_distinguishes_kernel_launchd_and_app_bundle_from_framework(self):
+        web, broker = "com.apple.WebKit.WebContent", "com.apple.Safari.SandboxBroker"
+        self.inventory(broker, web + ".Safari", frameworks=[[web]])
+        denied = DENIED.replace(KERNEL, COMPACT_KERNEL).replace("54723", "61097")
+        lines = [denied, DENIED_159, MISSING_3, MISSING_3, MISSING_3.replace(broker, "org.example.other")]
+        result = self.invoke("--pid", "61097", "--services-from", self.matrix, clip="\n".join(lines))
+        self.assertEqual(result["counts"], {"xpc-lookup-denied": 1, "launchd-lookup-denied-159": 1,
+                                             "launchd-lookup-failed-3": 3})
+        self.assertEqual(result["services"]["matches"],
+                         [dict(count=1, positions=[dict(framework=0, record=0)])])
+        self.assertEqual(result["launchd"]["launchd-lookup-denied-159"], result["services"])
+        self.assertEqual(result["launchd"]["launchd-lookup-failed-3"],
+                         dict(matches=[dict(count=2, positions=[dict(app=0, record=0)])],
+                              ambiguous=0, unmatched=1, truncated=False))
+        for value in ("Safari", "WebContent", "SandboxBroker", "other", "9E950C51", "61097"):
+            self.assertNotIn(value, json.dumps(result))
+        self.assertEqual(result["acceptance"], "untested")
+
+    def test_compact_requires_exact_domain_requestor_and_producer(self):
+        lines = [MISSING_3.replace("pid/61097", "pid/610970"),
+                 MISSING_3.replace("Safari[61097]", "Safari[6109]"),
+                 MISSING_3.replace("Safari[61097]", "Editor[61097]"),
+                 MISSING_3.replace("launchd[1:", "launchd[11:"),
+                 MISSING_3.replace("3: No such process", "159: Sandbox restriction"),
+                 MISSING_3.replace("failed lookup", "denied lookup"),
+                 DENIED_159.replace("flags = 0x20", "flags = 0x0"),
+                 DENIED_159.replace("9E950C51", "invalid"),
+                 DENIED_159.replace("pid/61097", "gui/61097"),
+                 DENIED_159.replace("launchd[1:", "Client[1:"),
+                 DENIED_159 + " extra", "echo " + MISSING_3]
+        self.assertEqual(runtime.summarize(61097, "\n".join(lines).encode())["counts"], {})
+        original = COMPACT_KERNEL + EXEC.split("kernel_task[0]: ", 1)[1]
+        derived = [original, original.replace("kernel[0:", "kernel[8:"),
+                   original.replace("(Sandbox)", "(Other)"), original.replace("54596", "545960")]
+        self.assertEqual(runtime.summarize(54596, "\n".join(derived).encode())["counts"],
+                         {"exec-path-failed": 1})
 
     def test_ambiguity_counts_lines_and_distinguishes_repeated_physical_paths(self):
         web = "com.apple.WebKit.WebContent"

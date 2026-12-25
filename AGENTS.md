@@ -384,6 +384,17 @@ Application-specific memory:
 
 **Import ownership and session controls on M1**
 
+- [M1 deployment and Safari, December 26](docs/evidence/macpad-m1-apps-safari-20261226.md).
+  On 20D67, the vendor Hex Fiend 2.18.1 DMG and Sublime Text 4200 ZIP
+  matched their source executables and failed before a window. TextEdit and
+  the pre-existing 4200 read each other's saved Chinese text. The isolated
+  WebKit trial listed all three framework services in the client PID domain
+  and still received an explicit WebContent lookup denial (159). Preserve
+  ordinary service ownership, instance and sandbox checks. The registration
+  experiment is absent from production. Keep launchd error 3 separate from
+  159 and count kernel and launchd records independently. The Control Center
+  message compares one completed report and never asserts a policy cause.
+
 - [Native WebKit callsite trace](docs/evidence/macpad-webkit-callsite-20261217.md),
   December 16–17. The installed macOS WebKit UUID is
   72317905-49DA-3A07-A8C1-D93B91F653CB and libxpc is

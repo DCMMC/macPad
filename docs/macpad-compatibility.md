@@ -6,6 +6,8 @@
 
 ## 按能力验收
 
+[12 月 26 日 M1 部署与网页服务对照](evidence/macpad-m1-apps-safari-20261226.md)验证了 TextEdit 和预置 Sublime Text 4200 双向编辑中文。两个原厂下载包都保持了主程序原始字节，仍在首个窗口前终止。独立的 macOS WebKit 测试中，即使进程已列出三个框架服务，WebContent 查询仍被系统拒绝。
+
 [M1 导入完整性、文件所有者与原生服务对照](evidence/macpad-import-ownership-20261216.md)记录了原版 Sublime 4200 的 152 个文件逐一匹配后仍被拒绝启动。预置版与系统 TextEdit 已能往返编辑同一份带非英文文件名的导入文稿。原生 Safari、独立 WebKit、应用内置服务和进程内通信分别验收。
 
 [应用包身份、XPC 与真实页面的同机对照](evidence/macpad-app-services-20261216.md)覆盖原厂 MarkEdit、带显式默认选项的 PKG 和一份可分别在包内、包外执行的原生程序。M1 上进程内消息往返成功，应用内置的独立服务未回包。WebKit 在已核对应用身份并挂到窗口后仍无法显示内容。
@@ -117,6 +119,8 @@ python3 -I -B misc/macws_app_matrix.py \
 
 本次 M1 的用户会话和网络正文通过。两个 macOS WebKit 测试都停在 `last=request`，返回 42，表示收到内容进程终止通知，其中包括未成功启动的情况。124 表示超时。Safari 还需独立验证页面内容和操作。详见[真机记录和复测步骤](evidence/macpad-native-import-session-20261215.md)。
 
+若临时需要查看公开测试页，可在预置 VS Code 中按 ⌘⇧P，选择 `Simple Browser: Show` 后输入 `https://example.com/`。遇到通知暂停提示时，等通知消失后再看正文。[同机验证](evidence/macpad-m1-apps-safari-20261226.md#另测工作区内浏览网页)只覆盖此页及翻页。此设备的 VS Code 以 root 运行，避免在其中登录账号。Safari 仍须单独验收。
+
 桌面图标异常时，显式“修复桌面”会先检查图形库和模糊结果，再检查图标服务进程是否稳定、能否实际渲染系统文稿图标。仅在手动修复中检查图标，不会打开个人文稿。文稿缩略图仍需单独验收。
 
 #### 按能力定位故障
@@ -166,7 +170,9 @@ python3 -I -B misc/macws_app_lifecycle_check.py \
 python3 -I -B misc/macws_app_runtime.py --pid 123 < launch.log
 ```
 
-脚本只读标准输入，识别部分 oslog 和 MacWSHostd.log 记录，输出事件类别和行数。默认不采集日志。最多读取 4 MiB 或 2 万行，单行限制 4096 字节，等待输入最多 10 秒。检查 `truncated`。拒绝、网页进程启动失败、扩展被观察到、窗口就绪和文稿回执分别计数。重试会产生多行，不能用这些行数推算用户点击次数或崩溃次数。无匹配记录也不能推断成功。原始日志和截图可能含私人资料，请勿提交。
+脚本从标准输入识别部分 oslog、`log show --style compact` 和 MacWSHostd.log 记录，输出事件类别和行数。默认不采集日志。最多读取 4 MiB 或 2 万行，单行限制 4096 字节，等待输入最多 10 秒。检查 `truncated`。拒绝、网页进程启动失败、扩展被观察到、窗口就绪和文稿回执分别计数。重试会产生多行，不能用这些行数推算用户点击次数或崩溃次数。无匹配记录也不能推断成功。原始日志和截图可能含私人资料，请勿提交。
+
+对紧凑格式，`services` 仍统计内核的 XPC 查询拒绝。`launchd` 分组仅在提供清单且识别到进程域与请求方一致的记录时出现。其中 `launchd-lookup-failed-3` 表示找不到服务进程，`launchd-lookup-denied-159` 表示日志明确写出了沙盒限制。同一请求可能同时出现在内核和 launchd 日志中，不能把两组相加。
 
 #### 将服务请求与实际文件对应
 

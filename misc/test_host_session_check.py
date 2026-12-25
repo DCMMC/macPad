@@ -106,7 +106,37 @@ int main(void) { @autoreleasepool {
     respond(&status, ready);
     assert([mode isEqual:@"network"]);
     respond(&answer, @{@"ok":@YES, @"message":@"login=timeout\nlocal=terminated\nnetwork=pass\nweb=fail"});
-    assert([summary(YES) isEqual:@"User session · Timed out\nLocal page · Web process exited\nHTTPS · Passed\nWeb page · Failed"]);
+    assert([summary(YES) isEqual:@"User session · Timed out\nLocal page · WebKit interrupted\nHTTPS · Passed\nWeb page · Failed"]);
+
+    // Both the old and current daemons can report the paired web failures.
+    // No prior result should affect the next offline report.
+    for (NSString *image in @[@"", @"\nimage=pass", @"\nimage=unavailable"]) {
+        begin(YES);
+        respond(&status, ready);
+        NSString *paired = [@"login=pass\nlocal=terminated\nnetwork=pass\nweb=terminated"
+                            stringByAppendingString:image];
+        respond(&answer, @{@"ok":@YES, @"message":paired});
+        assert([summary(YES) containsString:@"HTTPS retrieved the page"]);
+        assert([summary(NO) containsString:@"Safari 可能显示空白页"]);
+        assert([summary(NO) containsString:@"本地网页 · WebKit 加载中断"]);
+        assert([summary(NO) containsString:@"在线网页 · WebKit 加载中断"]);
+        assert(![summary(YES) containsString:@"Include Network Check"]);
+        begin(NO);
+        respond(&status, ready);
+        respond(&answer, @{@"ok":@YES, @"message":[@"login=pass\nlocal=terminated" stringByAppendingString:image]});
+        assert([summary(NO) containsString:@"包含联网检查"]);
+        assert([summary(YES) containsString:@"test HTTPS separately"]);
+        assert(![summary(YES) containsString:@"Safari"] && ![summary(NO) containsString:@"已获取"]);
+    }
+    for (NSString *mixed in @[@"login=fail\nlocal=terminated\nnetwork=pass\nweb=terminated",
+                              @"login=pass\nlocal=pass\nnetwork=pass\nweb=terminated",
+                              @"login=pass\nlocal=terminated\nnetwork=timeout\nweb=terminated",
+                              @"login=pass\nlocal=terminated\nnetwork=pass\nweb=fail"]) {
+        begin(YES);
+        respond(&status, ready);
+        respond(&answer, @{@"ok":@YES, @"message":mixed});
+        assert(![summary(YES) containsString:@"Safari"] && ![summary(NO) containsString:@"已获取"]);
+    }
 
     begin(NO);
     respond(&status, ready);
