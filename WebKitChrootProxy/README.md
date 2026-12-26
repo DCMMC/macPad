@@ -1,11 +1,13 @@
-# Unshipped WebKit launch-transport experiment
+# WebKit chroot launch proxies
 
-This subproject is deliberately **not** in the root aggregate build or default
-libmachook routing. It is not a Safari fix. An explicit one-shot September 13
-experiment preserved the native per-instance XPC launch context and started
-macOS Safari's SandboxBroker and WebContent executables. WebContent then hit
-JavaScriptCore's fatal Gigacage reservation failure. No allocator checks or
-security features were disabled; default routing was restored after diagnosis.
+These iOS-platform Application XPC bundles preserve launchd's one-shot
+service context, enter the macOS rootfs, and `exec` the stock Ventura
+WebContent, Networking, GPU and Safari SandboxBroker images.
 
-See `docs/evidence/settings-system-apps-safari-20260913.md` for exact evidence
-and remaining work before this transport can become a product dependency.
+September 2026 reached those real processes. WebContent then aborted in
+`Gigacage::ensureGigacage` because this iPad cannot reserve the 128 GiB
+virtual range JavaScriptCore requests. The shared proxy now exports
+`GIGACAGE_ENABLED=0`, which the installed JavaScriptCore accepts, and
+libmachook registers these bundles and remaps the original service names.
+
+This is the Safari launch transport. It is not an iPadOS WebKit substitute.

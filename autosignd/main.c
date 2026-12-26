@@ -11,6 +11,7 @@
 //
 // Protocol:
 //   "<chroot-path>\n"  sign/trustcache that chroot-absolute path
+//   "BUNDLE <path>\n" sign/trustcache every Mach-O in a published .app
 //   "DEBUG\n"         mark the connecting process CS_DEBUGGED
 //   "PING\n"          verify that the published socket has a live server
 //
@@ -38,6 +39,7 @@
 #include <time.h>
 #include <limits.h>
 #include <stdint.h>
+#include <dirent.h>
 #include <sys/mman.h>
 #include <CommonCrypto/CommonDigest.h>
 
@@ -550,6 +552,136 @@ static int code_signature_pages_are_valid(const char *path) {
 // grew three child executables by 64 bytes after sign_installed.sh had already
 // synchronized package/*.installed, causing the updater to restore them and
 // enter a verify/update loop.
+// Developer ID / Apple signatures carry a CMS blob in SuperBlob slot
+// 0x10000. Project ldid ad-hoc signatures omit that slot. Runtime-confirmed
+// on 2026-12-26: vendor Hex Fiend 2.18.1 and Sublime Text 4200 both have
+// CSSLOT_SIGNATURESLOT, while the already-converted device copies do not.
+// `ldid -h` never prints Authority=, so that text is not a usable witness.
+static int macho_slice_has_cms_signature(int fd, uint64_t slice_offset,
+                                         uint64_t slice_size) {
+    uint8_t header[32];
+    if (slice_size < 28 || !pread_all(fd, header, sizeof(header),
+                                      (off_t)slice_offset)) return 0;
+    int little_endian;
+    size_t header_size;
+    if (memcmp(header, "\xcf\xfa\xed\xfe", 4) == 0) {
+        little_endian = 1; header_size = 32;
+    } else if (memcmp(header, "\xfe\xed\xfa\xcf", 4) == 0) {
+        little_endian = 0; header_size = 32;
+    } else if (memcmp(header, "\xce\xfa\xed\xfe", 4) == 0) {
+        little_endian = 1; header_size = 28;
+    } else if (memcmp(header, "\xfe\xed\xfa\xce", 4) == 0) {
+        little_endian = 0; header_size = 28;
+    } else {
+        return 0;
+    }
+    uint32_t command_count = read_u32(header + 16, little_endian);
+    uint32_t commands_size = read_u32(header + 20, little_endian);
+    if ((uint64_t)header_size + commands_size > slice_size ||
+        commands_size > 32 * 1024 * 1024) return 0;
+    uint8_t *commands = malloc(commands_size);
+    if (!commands || !pread_all(fd, commands, commands_size,
+                                (off_t)(slice_offset + header_size))) {
+        free(commands);
+        return 0;
+    }
+    uint32_t signature_offset = 0, signature_size = 0;
+    size_t cursor = 0;
+    for (uint32_t index = 0; index < command_count; index++) {
+        if (cursor + 8 > commands_size) break;
+        uint32_t command = read_u32(commands + cursor, little_endian);
+        uint32_t command_size = read_u32(commands + cursor + 4, little_endian);
+        if (command_size < 8 || cursor + command_size > commands_size) break;
+        if (command == 0x1d && command_size >= 16) {
+            signature_offset = read_u32(commands + cursor + 8, little_endian);
+            signature_size = read_u32(commands + cursor + 12, little_endian);
+            break;
+        }
+        cursor += command_size;
+    }
+    free(commands);
+    if (!signature_size || (uint64_t)signature_offset + signature_size >
+                           slice_size || signature_size > 64 * 1024 * 1024)
+        return 0;
+    uint8_t *signature = malloc(signature_size);
+    if (!signature || !pread_all(fd, signature, signature_size,
+                                 (off_t)(slice_offset + signature_offset))) {
+        free(signature);
+        return 0;
+    }
+    int has_cms = 0;
+    if (signature_size >= 12 && read_u32(signature, 0) == 0xfade0cc0) {
+        uint32_t super_length = read_u32(signature + 4, 0);
+        uint32_t count = read_u32(signature + 8, 0);
+        if (super_length >= 12 && super_length <= signature_size &&
+            count <= (super_length - 12) / 8) {
+            for (uint32_t index = 0; index < count; index++) {
+                uint32_t type = read_u32(signature + 12 + index * 8, 0);
+                uint32_t offset = read_u32(signature + 12 + index * 8 + 4, 0);
+                if (type != 0x10000 || offset + 8 > super_length) continue;
+                uint32_t blob_length = read_u32(signature + offset + 4, 0);
+                if (blob_length > 8) {
+                    has_cms = 1;
+                    break;
+                }
+            }
+        }
+    }
+    free(signature);
+    return has_cms;
+}
+
+static int signature_is_adhoc(const char *path) {
+    struct stat status;
+    if (stat(path, &status) != 0 || !S_ISREG(status.st_mode)) return 0;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    uint8_t header[8];
+    int saw_slice = 0, has_cms = 0;
+    if (!pread_all(fd, header, sizeof(header), 0)) {
+        close(fd);
+        return 0;
+    }
+    if (memcmp(header, "\xca\xfe\xba\xbe", 4) == 0 ||
+        memcmp(header, "\xca\xfe\xba\xbf", 4) == 0 ||
+        memcmp(header, "\xbe\xba\xfe\xca", 4) == 0 ||
+        memcmp(header, "\xbf\xba\xfe\xca", 4) == 0) {
+        int little_endian = header[0] == 0xbe || header[0] == 0xbf;
+        int fat64 = header[3] == 0xbf || header[0] == 0xbf;
+        uint32_t count = read_u32(header + 4, little_endian);
+        size_t entry_size = fat64 ? 32 : 20;
+        if (count == 0 || count > 64) {
+            close(fd);
+            return 0;
+        }
+        size_t table_size = (size_t)count * entry_size;
+        uint8_t *table = malloc(table_size);
+        if (!table || !pread_all(fd, table, table_size, 8)) {
+            free(table);
+            close(fd);
+            return 0;
+        }
+        for (uint32_t index = 0; index < count; index++) {
+            const uint8_t *entry = table + (size_t)index * entry_size;
+            uint64_t offset = fat64 ? read_u64(entry + 8, little_endian)
+                                    : read_u32(entry + 8, little_endian);
+            uint64_t size = fat64 ? read_u64(entry + 16, little_endian)
+                                  : read_u32(entry + 12, little_endian);
+            if (offset > (uint64_t)status.st_size ||
+                size > (uint64_t)status.st_size - offset)
+                continue;
+            saw_slice = 1;
+            if (macho_slice_has_cms_signature(fd, offset, size)) has_cms = 1;
+        }
+        free(table);
+    } else {
+        saw_slice = 1;
+        has_cms = macho_slice_has_cms_signature(fd, 0, (uint64_t)status.st_size);
+    }
+    close(fd);
+    return saw_slice && !has_cms;
+}
+
 static int current_hashes_are_trusted(const char *path) {
     if (!code_signature_pages_are_valid(path)) return 0;
     char hashes[3][128] = {{0}};
@@ -816,16 +948,16 @@ static void process_path_recursive(const char *realpath,
     mark_seen(realpath);
     process_dependencies(realpath, executable_dir, depth);
 
-    if (current_hashes_are_trusted(realpath)) {
+    if (current_hashes_are_trusted(realpath) && signature_is_adhoc(realpath)) {
         logmsg("preserved already-trusted signature: %s", realpath);
         return;
     }
 
-    // An untrusted Apple/vendor signature still needs conversion: iOS AMFI can
-    // reject it despite a newly added stock CDHash because its platform and
-    // library-validation policy is not the MacWS chroot policy. Re-sign once,
-    // then register the resulting hashes. Subsequent requests take the exact
-    // trusted-byte fast path above.
+    // Trustcache membership is not enough. Runtime-confirmed on 2026-12-26:
+    // /Applications/Sublime Text.app kept its Developer ID signature, the
+    // vendor CDHash was already in Dopamine's cache, and AMFI still killed
+    // the launch with exec-policy / CT policy 0x20. Convert any Apple or
+    // vendor authority signature even when that stock hash is trusted.
     int sign_status = adhoc_sign(realpath, dependency);
     if (sign_status != 0) {
         logmsg("ad-hoc signing failed status=%d: %s", sign_status, realpath);
@@ -862,6 +994,94 @@ static void process_path(const char *realpath) {
     if (!directory_for_path(realpath, executable_dir, sizeof(executable_dir)))
         return;
     process_path_recursive(realpath, executable_dir, 0, 0);
+}
+
+static int is_macho_file(const char *path) {
+    uint8_t magic[4];
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, magic, sizeof(magic));
+    close(fd);
+    if (n != (ssize_t)sizeof(magic)) return 0;
+    uint32_t value = ((uint32_t)magic[0] << 24) | ((uint32_t)magic[1] << 16) |
+                     ((uint32_t)magic[2] << 8) | (uint32_t)magic[3];
+    switch (value) {
+        case 0xfeedface: case 0xcefaedfe:
+        case 0xfeedfacf: case 0xcffaedfe:
+        case 0xcafebabe: case 0xbebafeca:
+        case 0xcafebabf: case 0xbfbafeca:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static int bundle_path_allowed(const char *chroot_path) {
+    if (!chroot_path || chroot_path[0] != '/') return 0;
+    if (strstr(chroot_path, "/../") || strstr(chroot_path, "/./")) return 0;
+    size_t length = strlen(chroot_path);
+    if (length >= 3 && !strcmp(chroot_path + length - 3, "/..")) return 0;
+    if (length >= 4 && !strcmp(chroot_path + length - 4, ".app")) return 1;
+    return strstr(chroot_path, ".app/") != NULL;
+}
+
+// Walk a published application bundle and admit every Mach-O. Nested
+// frameworks and plugins are loaded by NSBundle without an exec, so signing
+// only the main image cannot make a freshly imported app launchable.
+static void process_bundle_tree(const char *rootfs_path, unsigned depth,
+                                unsigned *visited) {
+    if (depth > 32 || *visited >= 20000) return;
+    DIR *dir = opendir(rootfs_path);
+    if (!dir) return;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+            continue;
+        if (*visited >= 20000) break;
+        char child[PATH_MAX];
+        int n = snprintf(child, sizeof(child), "%s/%s", rootfs_path, entry->d_name);
+        if (n <= 0 || (size_t)n >= sizeof(child)) continue;
+        struct stat st;
+        if (lstat(child, &st) != 0) continue;
+        (*visited)++;
+        if (S_ISLNK(st.st_mode)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            process_bundle_tree(child, depth + 1, visited);
+            continue;
+        }
+        if (S_ISREG(st.st_mode) && is_macho_file(child))
+            process_path(child);
+    }
+    closedir(dir);
+}
+
+static int handle_bundle_request(const char *chroot_path) {
+    if (!bundle_path_allowed(chroot_path)) {
+        logmsg("rejected bundle path: %s", chroot_path ? chroot_path : "(null)");
+        return 0;
+    }
+    char real[PATH_MAX];
+    int n = snprintf(real, sizeof(real), "%s%s", ROOTFS, chroot_path);
+    if (n <= 0 || (size_t)n >= sizeof(real)) return 0;
+    struct stat st;
+    if (lstat(real, &st) != 0) {
+        logmsg("bundle missing: %s", real);
+        return 0;
+    }
+    clear_seen();
+    if (S_ISDIR(st.st_mode)) {
+        unsigned visited = 0;
+        logmsg("bundle admission begin: %s", real);
+        process_bundle_tree(real, 0, &visited);
+        logmsg("bundle admission end: %s visited=%u", real, visited);
+    } else if (S_ISREG(st.st_mode)) {
+        process_path(real);
+    } else {
+        clear_seen();
+        return 0;
+    }
+    clear_seen();
+    return 1;
 }
 
 // Map a chroot-absolute path to its rootfs location and process it.
@@ -995,6 +1215,8 @@ int main(int argc, char *argv[]) {
             }
         } else if (strcmp(buf, "PING") == 0) {
             // The reply below is the complete liveness contract.
+        } else if (!strncmp(buf, "BUNDLE ", 7)) {
+            ok = handle_bundle_request(buf + 7);
         } else if (buf[0]) {
             handle_request(buf);
         }

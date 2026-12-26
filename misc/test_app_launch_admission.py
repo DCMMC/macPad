@@ -467,6 +467,7 @@ int main(void) { @autoreleasepool {
         preparation = SOURCE.split('static BOOL PrepareSystemApplicationCode(', 1)[1].split(
             'static BOOL LaunchRootExecutable(', 1)[0]
         self.assertIn('macws_system_app_prepare.py', preparation)
+        self.assertIn('macws_user_app_admit.py', preparation)
         self.assertIn('result != 0', preparation)
         self.assertNotIn('ldid', preparation)
 

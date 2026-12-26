@@ -53,6 +53,18 @@ int main(int argc, char **argv) {
         self.assertIn('int status = capture(argv, inventory, inventory_size)', body)
         self.assertNotIn('capture_macho_metadata(', body)
 
+    def test_vendor_cms_slot_is_not_treated_as_adhoc(self):
+        source = (ROOT / 'autosignd/main.c').read_text()
+        body = source.split('static int signature_is_adhoc(')[1]
+        body = body.split('static int current_hashes_are_trusted(')[0]
+        self.assertIn('macho_slice_has_cms_signature', source)
+        self.assertIn('0x10000', source)
+        self.assertNotIn('ldid', body)
+        self.assertNotIn('Authority=', body)
+        preserve = source.split('if (current_hashes_are_trusted(realpath)')[1]
+        preserve = preserve.split('int sign_status = adhoc_sign', 1)[0]
+        self.assertIn('signature_is_adhoc(realpath)', preserve)
+
 
 if __name__ == '__main__':
     unittest.main()

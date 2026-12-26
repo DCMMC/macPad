@@ -19,8 +19,8 @@ class AgentsMemoryLedgerContract(unittest.TestCase):
         summary = self._initial_summary("**Workspace signing history and Control Center imports**")
         for witness in (
             "postinst.sh", "sign_installed.sh", "autosignd",
-            "macws_install_app.py", "UID 501", "preserves original signatures",
-            "does not invoke the workspace signing tools", "bounded code-page checks",
+            "macws_install_app.py", "UID 501", "asks `autosignd`",
+            "admit every Mach-O in the published bundle", "bounded code-page",
             "Keep whole-bundle scans off ordinary launches",
             "unsuitable CT policy 0x20", "Developer ID", "Sublime Text 4200",
             "No trial established that re-signing alone",

@@ -3962,7 +3962,32 @@ static BOOL PrepareSystemApplicationCode(NSString *rootPath,
     BOOL systemApp = [rootPath hasPrefix:@"/System/Applications/"] ||
         [rootPath hasPrefix:@"/System/Library/CoreServices/"] ||
         [rootPath hasPrefix:@"/System/Volumes/Preboot/Cryptexes/App/System/Applications/"];
-    if (!systemApp) return YES;
+    if (!systemApp) {
+        // User imports keep vendor signatures until this privileged helper
+        // asks autosignd to convert untrusted images and refresh Dopamine's
+        // trustcache. AMFI otherwise rejects Developer ID policy 0x20 before
+        // libmachook can run. Already-admitted bundles take the daemon's
+        // trusted-hash fast path.
+        NSRange mainImage = [rootPath rangeOfString:@".app/Contents/MacOS/"
+                                          options:NSBackwardsSearch];
+        if (mainImage.location == NSNotFound) return YES;
+        NSString *bundle = [rootPath substringToIndex:mainImage.location + 4];
+        const char *admit[] = {
+            "/var/jb/usr/bin/timeout", "-k", "5", "180",
+            "/var/jb/usr/bin/python3", "/var/jb/usr/macOS/bin/macws_user_app_admit.py",
+            bundle.fileSystemRepresentation, NULL,
+        };
+        CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
+        int result = RunCommandToLog(admit, YES,
+            "/var/mobile/Library/Logs/AppPluginTrust.host.log");
+        HostLog(@"launch-app user-admission bundle=%@ result=%d seconds=%.3f",
+                bundle, result, CFAbsoluteTimeGetCurrent() - began);
+        if (result != 0) {
+            *message = @"应用签名准入未完成，请查看 AppPluginTrust 日志";
+            return NO;
+        }
+        return YES;
+    }
     NSRange mainImage = [rootPath rangeOfString:@".app/Contents/MacOS/"
                                       options:NSBackwardsSearch];
     if (mainImage.location == NSNotFound) return YES;

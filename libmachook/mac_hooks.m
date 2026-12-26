@@ -48,6 +48,7 @@
 #include "macws_production_policy.h"
 #include "macws_diagnostics_policy.h"
 #include "macws_iosurface_protection_abi.h"
+#include "macws_webkit_services.h"
 #include "macws_iosurface_layout_abi.h"
 #include "macws_nocopy_abi.h"
 #include "Compatibility/MacWSWeChatPageAllocator.h"
@@ -11621,6 +11622,180 @@ int sandbox_init_new(const char *profile, uint64_t flags, char **errorbuf) {
     return 0;
 }
 
+extern int sandbox_apply(const void *profile) __attribute__((weak_import));
+int sandbox_apply_new(const void *profile) {
+    // Ventura WebKit UUID 72317905-49DA-3A07-A8C1-D93B91F653CB applies a
+    // compiled sandbox through sandbox_apply, not sandbox_init. RE-confirmed
+    // via that image: initializeSandbox+0xeac calls the sandbox_apply stub
+    // after compileAndCacheSandboxProfile, and a non-zero result logs
+    // "Could not apply compiled sandbox" then CRASH() at +0x1184
+    // (brk #0xc471). Runtime-confirmed on iPad13,6 / 20D67: WebContent and
+    // Networking both logged
+    // "Could not apply compiled sandbox: Operation not supported" and died
+    // at that breakpoint. libsandbox's sandbox_apply issues
+    // __mac_syscall("Sandbox", ...). The iOS host cannot enforce the macOS
+    // compiled profile, which is the same compatibility boundary already
+    // covered for sandbox_init. Returning success lets AuxiliaryProcess
+    // continue; it does not claim that a macOS sandbox was installed.
+    (void)profile;
+    static _Atomic bool logged = false;
+    if (!atomic_exchange_explicit(&logged, true, memory_order_relaxed)) {
+        fprintf(stderr,
+            "#### SANDBOX-COMPAT sandbox_apply -> 0 "
+            "(macOS compiled profiles unavailable on iOS host)\n");
+    }
+    return 0;
+}
+
+extern int _qtn_proc_init_with_self(void *process) __attribute__((weak_import));
+extern int _qtn_proc_apply_to_self(void *process) __attribute__((weak_import));
+extern uint32_t _qtn_proc_get_flags(void *process) __attribute__((weak_import));
+int macws_qtn_proc_init_with_self(void *process) {
+    // Ventura Safe Browsing service UUID
+    // 18400620-6C3A-3A53-B60E-727E08BEAA57 calls
+    // _qtn_proc_init_with_self at 0x1000029b4. RE-confirmed via that
+    // arm64e image: a non-zero result then loads errno and compares it
+    // with 0x5d at 0x1000029c4; only ENOATTR takes the stock
+    // _qtn_proc_init fallback at 0x1000029d0. Any other errno logs
+    // "Couldn't enable sandbox style file quarantine." and never reaches
+    // Service::main. Runtime-confirmed on iPad13,6 / 20D67: the chroot
+    // probe recorded init_self=-2 errno=103, and the launched service
+    // logged that quarantine failure and exited 1. libquarantine
+    // _qtn_proc_init_with_pid maps errno 0x67 to -2 because iOS has no
+    // macOS Quarantine policy. Translate only that foreign-policy errno
+    // so the original binary takes its own fallback. WebKit UUID
+    // 72317905-49DA-3A07-A8C1-D93B91F653CB already falls back on any
+    // non-zero init_with_self result at 0x1a1303198, without inspecting
+    // errno. This does not manufacture qtn success.
+    if (!_qtn_proc_init_with_self) {
+        errno = ENOSYS;
+        return -1;
+    }
+    int result = _qtn_proc_init_with_self(process);
+    int originalError = errno;
+    if (result != 0 && originalError == 103 /* ENOPOLICY */) {
+        static _Atomic bool logged = false;
+        if (!atomic_exchange_explicit(&logged, true, memory_order_relaxed)) {
+            fprintf(stderr,
+                "#### SANDBOX-COMPAT _qtn_proc_init_with_self "
+                "ENOPOLICY -> ENOATTR; stock _qtn_proc_init fallback "
+                "remains authoritative\n");
+        }
+        errno = 93; /* ENOATTR */
+        return result;
+    }
+    errno = originalError;
+    return result;
+}
+
+int macws_qtn_proc_apply_to_self(void *process) {
+    // Ventura WebKit UUID 72317905-49DA-3A07-A8C1-D93B91F653CB enables
+    // sandbox-style file quarantine after a successful sandbox_apply.
+    // RE-confirmed via that image: initializeSandbox+0xae0 calls
+    // _qtn_proc_alloc, +0xae8 _qtn_proc_init_with_self, +0xaf4 the
+    // _qtn_proc_init fallback, +0xb00 _qtn_proc_set_flags with w1=#2
+    // (QTN_FLAG_SANDBOX), then +0xb10 _qtn_proc_apply_to_self. A non-zero
+    // apply result logs "Couldn't enable sandbox style file quarantine"
+    // at +0x1130 and exit(77) at +0x1138. Runtime-confirmed on iPad13,6 /
+    // 20D67 after the sandbox_apply compatibility path: WebContent and
+    // Networking logged that -2 result and launchd recorded wait status
+    // 19712. A chroot probe of Ventura libquarantine UUID
+    // A2D17FF6-CBC6-3D19-89E1-F5E57191E8A3 then recorded
+    // "flags=0x2 apply=-2 errno=103". apply_to_pid+0x170 maps errno 103
+    // (ENOPOLICY) to -2; the helper at 0x18b3208f4 issues
+    // __sandbox_ms("Quarantine", 0x57, ...). iOS has no macOS Quarantine
+    // policy. Accept only that exact WebKit flag set. iconservicesagent
+    // still owns its separate flags 0x6 path. This does not claim that a
+    // macOS quarantine policy was installed.
+    if (!_qtn_proc_apply_to_self) {
+        errno = ENOSYS;
+        return -1;
+    }
+    int result = _qtn_proc_apply_to_self(process);
+    int savedError = errno;
+    uint32_t flags = _qtn_proc_get_flags ? _qtn_proc_get_flags(process) : 0;
+    if (result == -2 && savedError == 103 /* ENOPOLICY */ && flags == 2) {
+        static _Atomic bool logged = false;
+        if (!atomic_exchange_explicit(&logged, true, memory_order_relaxed)) {
+            fprintf(stderr,
+                "#### SANDBOX-COMPAT _qtn_proc_apply_to_self flags=0x2 "
+                "ENOPOLICY -> 0 (macOS Quarantine policy unavailable on "
+                "iOS host)\n");
+        }
+        errno = 0;
+        return 0;
+    }
+    errno = savedError;
+    return result;
+}
+
+static BOOL macws_rebind_safebrowsing_qtn_authenticated_import(
+        const struct mach_header_64 *header, uint64_t *authGot,
+        unsigned long authGotSize, uintptr_t slotOffset,
+        const char *symbolName, void *replacement) {
+    if (!header || !authGot || authGotSize != 0xe8 || !symbolName ||
+        !replacement || (slotOffset != 0x30 && slotOffset != 0x48)) {
+        return NO;
+    }
+    uint64_t *slot = (uint64_t *)((uint8_t *)authGot + slotOffset);
+    uintptr_t replacementTarget = (uintptr_t)ptrauth_strip(
+        replacement, ptrauth_key_function_pointer);
+    uintptr_t beforeTarget = (uintptr_t)ptrauth_strip(
+        (void *)*slot, ptrauth_key_function_pointer);
+    if (beforeTarget == replacementTarget) return YES;
+    Dl_info targetInfo = {0};
+    // Identify the live import by the quarantine image, not by dlsym.
+    // A static interpose can make RTLD_DEFAULT name the replacement while
+    // this prebuilt executable's authenticated slot still holds libquarantine.
+    if (!beforeTarget ||
+        !dladdr((void *)beforeTarget, &targetInfo) ||
+        !targetInfo.dli_fname ||
+        !strstr(targetInfo.dli_fname, "/libquarantine.dylib") ||
+        (targetInfo.dli_sname &&
+         strcmp(targetInfo.dli_sname, symbolName) != 0)) {
+        return NO;
+    }
+    // dyld_info -fixups on this exact UUID: both slots are auth-bind
+    // key=IA, addrDiv=1, diversity=0. The stubs at 0x100002bc0 and
+    // 0x100002bf0 load those slots and braa through the slot address.
+    uint64_t modifier = (uint64_t)slot & 0x0000FFFFFFFFFFFFull;
+    uint64_t signedTarget = macws_pac_sign(replacementTarget, modifier, 0);
+    ModifyExecutableRegion(slot, sizeof(*slot), ^{
+        *slot = signedTarget;
+    });
+    return (uintptr_t)ptrauth_strip(
+        (void *)*slot, ptrauth_key_function_pointer) == replacementTarget;
+}
+
+__attribute__((constructor))
+static void macws_install_safebrowsing_quarantine_imports(void) {
+    const struct mach_header_64 *header =
+        (const struct mach_header_64 *)_dyld_get_image_header(0);
+    static const uint8_t serviceUUID[16] = {
+        0x18, 0x40, 0x06, 0x20, 0x6c, 0x3a, 0x3a, 0x53,
+        0xb6, 0x0e, 0x72, 0x7e, 0x08, 0xbe, 0xaa, 0x57,
+    };
+    // CoreLocationAgent already showed that dyld can apply a static
+    // interpose to an ordinary arm64e probe and still leave a prebuilt
+    // Apple executable's authenticated GOT pointing at the original
+    // import. Rebind only this service's exact qtn slots.
+    if (!macws_macho_uuid_matches(header, serviceUUID)) return;
+
+    unsigned long authGotSize = 0;
+    uint64_t *authGot = (uint64_t *)getsectiondata(
+        header, "__DATA_CONST", "__auth_got", &authGotSize);
+    BOOL initRebound = macws_rebind_safebrowsing_qtn_authenticated_import(
+        header, authGot, authGotSize, 0x48, "_qtn_proc_init_with_self",
+        (void *)macws_qtn_proc_init_with_self);
+    BOOL applyRebound = macws_rebind_safebrowsing_qtn_authenticated_import(
+        header, authGot, authGotSize, 0x30, "_qtn_proc_apply_to_self",
+        (void *)macws_qtn_proc_apply_to_self);
+    fprintf(stderr,
+        "#### SANDBOX-COMPAT SafeBrowsing qtn authenticated imports "
+        "init=%s apply=%s\n",
+        initRebound ? "YES" : "NO", applyRebound ? "YES" : "NO");
+}
+
 extern int fileport_makefd(mach_port_t port);
 extern int fileport_makeport(int descriptor, mach_port_t *port);
 static bool macws_mach_msg_trace_enabled(void);
@@ -14118,6 +14293,9 @@ DYLD_INTERPOSE(macws_sandbox_ms, __sandbox_ms);
 DYLD_INTERPOSE(csr_get_active_config_new, csr_get_active_config);
 DYLD_INTERPOSE(sandbox_init_with_parameters_new, sandbox_init_with_parameters);
 DYLD_INTERPOSE(sandbox_init_new, sandbox_init);
+DYLD_INTERPOSE(sandbox_apply_new, sandbox_apply);
+DYLD_INTERPOSE(macws_qtn_proc_init_with_self, _qtn_proc_init_with_self);
+DYLD_INTERPOSE(macws_qtn_proc_apply_to_self, _qtn_proc_apply_to_self);
 DYLD_INTERPOSE(macws_fileport_makefd, fileport_makefd);
 DYLD_INTERPOSE(macws_fileport_makeport, fileport_makeport);
 DYLD_INTERPOSE(mach_port_construct_new, mach_port_construct);
@@ -14214,6 +14392,25 @@ static void macws_register_filecoordination_bundle_if_needed(
              "XPCServices%s", "/var/jb/usr/macOS/Frameworks",
              relativePath);
     xpc_add_bundle(path, 2);
+}
+
+static void macws_register_webkit_bundles_if_needed(void) {
+    static _Atomic bool registered = false;
+    if (atomic_exchange_explicit(&registered, true, memory_order_acq_rel))
+        return;
+    static const char *const relatives[] = {
+        "/WebKit.framework/Versions/A/XPCServices/WebContentProxy.xpc",
+        "/WebKit.framework/Versions/A/XPCServices/WebNetworkingProxy.xpc",
+        "/WebKit.framework/Versions/A/XPCServices/WebGPUProxy.xpc",
+        "/WebKit.framework/Versions/A/XPCServices/SafariSandboxProxy.xpc",
+        NULL,
+    };
+    for (const char *const *relative = relatives; *relative; relative++) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s%s",
+                 "/var/jb/usr/macOS/Frameworks", *relative);
+        xpc_add_bundle(path, 2);
+    }
 }
 
 static void macws_register_dock_helper_bundle_if_needed(void) {
@@ -14897,6 +15094,7 @@ kern_return_t bootstrap_look_up3_new(mach_port_t bp, const char *name,
                                       uint64_t flags) {
     const char *originalName = name;
     name = macws_private_bootstrap_service_name(name);
+    name = MacWSWebKitPrivateServiceName(name);
     macws_trace_xpc_name("bootstrap_look_up3", originalName);
     if (name != originalName)
         macws_trace_xpc_name("bootstrap_look_up3.mapped", name);
@@ -15020,6 +15218,11 @@ xpc_connection_t macws_xpc_connection_create_listener_early(
 xpc_connection_t macws_xpc_connection_create_early(
     const char *name, dispatch_queue_t targetq) {
     macws_trace_xpc_name("xpc_service", name);
+    if (MacWSWebKitServiceName(name)) {
+        macws_register_webkit_bundles_if_needed();
+        name = MacWSWebKitPrivateServiceName(name);
+        return xpc_connection_create(name, targetq);
+    }
     const MacWSServiceRoute *route = MacWSDesktopRoute(name);
     if (route)
         return MacWSCreateServiceConnection(

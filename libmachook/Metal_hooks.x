@@ -37,6 +37,7 @@
 #import "utils.h"
 #include "Compatibility/MacWSProcessEnvironment.h"
 #include "Compatibility/MacWSServiceConnection.h"
+#include "macws_webkit_services.h"
 
 #import <IOSurface/IOSurfaceRef.h>
 #import <sys/file.h>
@@ -24476,6 +24477,27 @@ xpc_connection_t hooked_xpc_connection_create(const char *name, dispatch_queue_t
             route, queue, orig_xpc_connection_create_mach_service);
     }
     name = macws_private_chroot_service_name(name);
+    if (MacWSWebKitServiceName(originalName)) {
+        extern void xpc_add_bundle(char *, int);
+        static const char *const relatives[] = {
+            "/WebKit.framework/Versions/A/XPCServices/WebContentProxy.xpc",
+            "/WebKit.framework/Versions/A/XPCServices/WebNetworkingProxy.xpc",
+            "/WebKit.framework/Versions/A/XPCServices/WebGPUProxy.xpc",
+            "/WebKit.framework/Versions/A/XPCServices/SafariSandboxProxy.xpc",
+            NULL,
+        };
+        static int registered = 0;
+        if (!registered) {
+            registered = 1;
+            for (const char *const *relative = relatives; *relative; relative++) {
+                char path[PATH_MAX];
+                snprintf(path, sizeof(path), "%s%s",
+                         JBROOT_PATH("/usr/macOS/Frameworks"), *relative);
+                xpc_add_bundle(path, 2);
+            }
+        }
+        name = MacWSWebKitPrivateServiceName(originalName);
+    }
     if (originalName && getenv("MACWS_XPC_DEBUG")) {
         fprintf(stderr, "#### XPC_TRACE service create: '%s'%s%s%s\n",
                 originalName,
@@ -24915,6 +24937,10 @@ __attribute__((constructor)) static void InitMetalHooks() {
         "/ExtensionFoundation.framework/Versions/A/XPCServices/ExtensionKitProxy.xpc",
         "/FileCoordination.framework/Versions/A/XPCServices/FileCoordinationProxy.xpc",
         "/FileCoordination.framework/Versions/A/XPCServices/ProgressReportingProxy.xpc",
+        "/WebKit.framework/Versions/A/XPCServices/WebContentProxy.xpc",
+        "/WebKit.framework/Versions/A/XPCServices/WebNetworkingProxy.xpc",
+        "/WebKit.framework/Versions/A/XPCServices/WebGPUProxy.xpc",
+        "/WebKit.framework/Versions/A/XPCServices/SafariSandboxProxy.xpc",
         NULL,
     };
     for (const char *const *relative = proxyRelativePaths; *relative; relative++) {

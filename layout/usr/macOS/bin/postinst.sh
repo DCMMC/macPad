@@ -943,6 +943,10 @@ DOCK_HELPER_PROXY_EXEC="/var/jb/usr/macOS/Frameworks/Dock.framework/Versions/A/X
 GEOD_PROXY_EXEC="/var/jb/usr/macOS/PrivateFrameworks/GeoServices.framework/Versions/A/XPCServices/GeodProxy.xpc/GeodProxy"
 WRITE_CONFIG_PROXY_EXEC="/var/jb/usr/macOS/PrivateFrameworks/SystemAdministration.framework/XPCServices/WriteConfigProxy.xpc/WriteConfigProxy"
 LOCATIOND_PROXY_EXEC="/var/jb/usr/macOS/PrivateFrameworks/CoreLocation.framework/XPCServices/LocationdProxy.xpc/LocationdProxy"
+WEBCONTENT_PROXY_EXEC="/var/jb/usr/macOS/Frameworks/WebKit.framework/Versions/A/XPCServices/WebContentProxy.xpc/WebContentProxy"
+WEBNETWORKING_PROXY_EXEC="/var/jb/usr/macOS/Frameworks/WebKit.framework/Versions/A/XPCServices/WebNetworkingProxy.xpc/WebNetworkingProxy"
+WEBGPU_PROXY_EXEC="/var/jb/usr/macOS/Frameworks/WebKit.framework/Versions/A/XPCServices/WebGPUProxy.xpc/WebGPUProxy"
+SAFARI_SANDBOX_PROXY_EXEC="/var/jb/usr/macOS/Frameworks/WebKit.framework/Versions/A/XPCServices/SafariSandboxProxy.xpc/SafariSandboxProxy"
 add_all_trustcache "$VIEWBRIDGE_PROXY_EXEC"
 add_all_trustcache "$HISERVICES_PROXY_EXEC"
 add_all_trustcache "$OPEN_SAVE_PANEL_PROXY_EXEC"
@@ -951,6 +955,10 @@ add_all_trustcache "$DOCK_HELPER_PROXY_EXEC"
 add_all_trustcache "$GEOD_PROXY_EXEC"
 add_all_trustcache "$WRITE_CONFIG_PROXY_EXEC"
 add_all_trustcache "$LOCATIOND_PROXY_EXEC"
+add_all_trustcache "$WEBCONTENT_PROXY_EXEC"
+add_all_trustcache "$WEBNETWORKING_PROXY_EXEC"
+add_all_trustcache "$WEBGPU_PROXY_EXEC"
+add_all_trustcache "$SAFARI_SANDBOX_PROXY_EXEC"
 add_all_trustcache "/var/jb/usr/macOS/bin/macwslocationd"
 EXTENSIONKIT_PROXY="/var/jb/usr/macOS/Frameworks/ExtensionFoundation.framework/Versions/A/XPCServices/ExtensionKitProxy.xpc/ExtensionKitProxy"
 add_all_trustcache "$EXTENSIONKIT_PROXY"
@@ -970,7 +978,11 @@ for proxy in \
     "$EXTENSIONKIT_PROXY" \
     "$GEOD_PROXY_EXEC" \
     "$WRITE_CONFIG_PROXY_EXEC" \
-    "$LOCATIOND_PROXY_EXEC"; do
+    "$LOCATIOND_PROXY_EXEC" \
+    "$WEBCONTENT_PROXY_EXEC" \
+    "$WEBNETWORKING_PROXY_EXEC" \
+    "$WEBGPU_PROXY_EXEC" \
+    "$SAFARI_SANDBOX_PROXY_EXEC"; do
     if [ -x "$proxy" ]; then
         chown root:wheel "$proxy"
         chmod 4755 "$proxy"
@@ -994,6 +1006,15 @@ add_all_trustcache "/var/jb/usr/macOS/Frameworks/FileCoordination.framework/Vers
 # restore their CDHashes on every postinst/re-jailbreak, exactly like the other
 # initial process images below.
 sign_and_trustcache "/var/mnt/rootfs/System/Library/PrivateFrameworks/ViewBridge.framework/Versions/A/XPCServices/ViewBridgeAuxiliary.xpc/Contents/MacOS/ViewBridgeAuxiliary"
+sign_and_trustcache "/var/mnt/rootfs/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"
+sign_and_trustcache "/var/mnt/rootfs/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking"
+sign_and_trustcache "/var/mnt/rootfs/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"
+sign_and_trustcache "/var/mnt/rootfs/System/Cryptexes/App/System/Applications/Safari.app/Contents/XPCServices/com.apple.Safari.SandboxBroker.xpc/Contents/MacOS/com.apple.Safari.SandboxBroker"
+sign_and_trustcache "/var/mnt/rootfs/System/Cryptexes/App/System/Applications/Safari.app/Contents/XPCServices/com.apple.WebKit.WebContent.Safari.xpc/Contents/MacOS/com.apple.WebKit.WebContent.Safari"
+# The stock Ventura Safe Browsing service is a direct outer-launchd target.
+# Its Apple signature is not admissible on this kernel, and autosignd cannot
+# run before launchdchrootexec enters the chroot.
+sign_and_trustcache "/var/mnt/rootfs/System/Library/PrivateFrameworks/SafariSafeBrowsing.framework/Versions/A/com.apple.Safari.SafeBrowsing.Service"
 sign_and_trustcache "/var/mnt/rootfs/System/Library/CoreServices/UIKitSystem.app/Contents/MacOS/UIKitSystem"
 sign_and_trustcache "/var/mnt/rootfs/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/HIServices.framework/Versions/A/XPCServices/com.apple.hiservices-xpcservice.xpc/Contents/MacOS/com.apple.hiservices-xpcservice"
 sign_and_trustcache "/var/mnt/rootfs/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService"
@@ -1450,7 +1471,8 @@ add_all_trustcache /var/mnt/rootfs/usr/local/lib/.jbroot/usr/lib/libroot.dylib
 # invariant applies equally to newly installed AppKit and Electron bundles.
 # Restore every *already-signed* executable in /Applications so launch-by-path
 # remains cold-boot safe without growing a hard-coded application list.
-for application_bundle in /var/mnt/rootfs/Applications/*.app; do
+for application_bundle in /var/mnt/rootfs/Applications/*.app \
+    /var/mnt/rootfs/Users/mobile/Applications/*.app; do
     [ -d "$application_bundle" ] || continue
     trust_existing_app_bundle \
         "$application_bundle" \

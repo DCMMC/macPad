@@ -226,7 +226,7 @@ int main(void) {
         "locationd.desktop.agent", "locationd.desktop.registration", "locationd.desktop.spi",
         "locationd.desktop.synchronous", "locationd.simulation", "geod",
         "frontboard.systemappservices", "ViewBridgeAuxiliary", "extensionkitservice",
-        "hiservices-xpcservice",
+        "hiservices-xpcservice", "Safari.SafeBrowsing.Service",
     };
     for (size_t i = 0; i < COUNT(common); ++i) {
         char name[128], expected[128];

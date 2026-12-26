@@ -1,6 +1,9 @@
 @import Darwin;
 #include "macws_macho_arch.h"
 #include "macws_cs2_runtime.h"
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/time.h>
 
 #define CS_LAUNCH_TYPE_SYSTEM_SERVICE 1
 int posix_spawnattr_set_launch_type_np(posix_spawnattr_t *attr, int launch_type);
@@ -88,6 +91,34 @@ int main(int argc, char *argv[], char *envp[]) {
     if (!getenv("HOME")) setenv("HOME", "/Users/root", 1);
     if (!getenv("TMPDIR")) setenv("TMPDIR", "/tmp", 1);
     setenv("MallocNanoZone", "0", 1);
+    // Runtime-confirmed on this iPad: a chroot process can reserve 32 GiB of
+    // virtual address space, while 64/96/128 GiB return ENOMEM. Ventura
+    // JavaScriptCore requests a 128 GiB Gigacage and honors GIGACAGE_ENABLED.
+    setenv("GIGACAGE_ENABLED", "0", 1);
+    // First GUI/CLI spawn is this iOS image, before libmachook exists. Ask
+    // autosignd to admit the target while we can still reach the daemon.
+    if (execPath[0] == '/') {
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd >= 0) {
+            struct timeval tv = { .tv_sec = 30, .tv_usec = 0 };
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+            struct sockaddr_un addr;
+            memset(&addr, 0, sizeof(addr));
+            addr.sun_family = AF_UNIX;
+            strncpy(addr.sun_path, "/tmp/autosignd.sock", sizeof(addr.sun_path) - 1);
+            if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+                char line[PATH_MAX + 2];
+                int n = snprintf(line, sizeof(line), "%s\n", execPath);
+                if (n > 0 && (size_t)n < sizeof(line) &&
+                    write(fd, line, (size_t)n) == n) {
+                    char ack[8];
+                    (void)read(fd, ack, sizeof(ack));
+                }
+            }
+            close(fd);
+        }
+    }
     // setenv("DYLD_PRINT_SEARCHING", "1", 1);
     // setenv("DYLD_PRINT_LIBRARIES", "1", 1);
     // setenv("DYLD_PRINT_LIBRARIES_POST_LAUNCH", "1", 1);

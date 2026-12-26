@@ -266,6 +266,7 @@ int main(int argc, char *argv[], char *envp[]) {
     static char home[] = "HOME=/Users/root";
     static char temporaryDirectory[] = "TMPDIR=/tmp";
     static char nanoZone[] = "MallocNanoZone=0";
+    static char gigacage[] = "GIGACAGE_ENABLED=0";
     static char rootEnvironment[MACWS_CHROOT_ROOT_ENV_SIZE];
 
     // Every entry route must establish the same real chroot namespace as
@@ -302,11 +303,12 @@ int main(int argc, char *argv[], char *envp[]) {
             MacWSHasEnvironmentKey(*entry, "HOME") ||
             MacWSHasEnvironmentKey(*entry, "TMPDIR") ||
             MacWSHasEnvironmentKey(*entry, "MallocNanoZone") ||
+            MacWSHasEnvironmentKey(*entry, "GIGACAGE_ENABLED") ||
             MacWSHasEnvironmentKey(*entry, MACWS_CHROOT_ROOT_KEY))
             continue;
-        // Five canonical values plus NULL remain. Reject an oversized launch
+        // Six canonical values plus NULL remain. Reject an oversized launch
         // context instead of silently discarding trailing one-shot XPC data.
-        if (environmentCount + 6 >= MACWS_MAX_ENVIRONMENT) MacWSExit(119);
+        if (environmentCount + 7 >= MACWS_MAX_ENVIRONMENT) MacWSExit(119);
         targetEnvironment[environmentCount++] = *entry;
     }
     // Settings panes are sandboxed ExtensionKit processes.  They cannot fork,
@@ -322,6 +324,7 @@ int main(int argc, char *argv[], char *envp[]) {
     targetEnvironment[environmentCount++] = home;
     targetEnvironment[environmentCount++] = temporaryDirectory;
     targetEnvironment[environmentCount++] = nanoZone;
+    targetEnvironment[environmentCount++] = gigacage;
     targetEnvironment[environmentCount++] = rootEnvironment;
     targetEnvironment[environmentCount] = (char *)0;
 

@@ -49,6 +49,7 @@ class XPCTransport(unittest.TestCase):
                       PROBE.replace("/* cases */", "\n".join(cases)))
             subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
                             "-D_POSIX_C_SOURCE=200809L", "-I", HOOKS / "Compatibility",
+                            "-I", ROOT / "include",
                             "-x", "c", "-", "-o", program], input=source, text=True, check=True)
             subprocess.run([program], check=True, timeout=5)
 
@@ -72,6 +73,7 @@ STUBS = r'''
 #include <stdint.h>
 #define getprogname() "IndependentClient"
 #include "MacWSDesktopServices.h"
+#include "macws_webkit_services.h"
 
 typedef void *dispatch_queue_t;
 typedef const char *xpc_connection_t;
@@ -94,6 +96,11 @@ static const char *bundle(const char *name, void *q) {
 #define AUTHD_SERVICE_NEW "com.apple.macosbooter.authd"
 #define macws_trace_xpc_name(a,b) ((void)0)
 #define macws_register_dock_helper_bundle_if_needed() (++dock)
+#define macws_register_webkit_bundles_if_needed() ((void)0)
+#define JBROOT_PATH(path) "/var/jb" path
+static void xpc_add_bundle(char *path, int flags) { (void)path; (void)flags; }
+#include <stdio.h>
+#include <limits.h>
 static xpc_connection_t MacWSCreateServiceConnection(
         const MacWSServiceRoute *route, dispatch_queue_t q,
         const char *(*create)(const char *, void *, uint64_t)) {
@@ -124,9 +131,9 @@ int main(void) {
     check("org.example.Echo", "org.example.Echo", BUNDLE);
     check("com.apple.FileCoordination", "com.apple.FileCoordination", BUNDLE);
     check("com.apple.ProgressReporting", "com.apple.ProgressReporting", BUNDLE);
-    check("com.apple.WebKit.WebContent", "com.apple.WebKit.WebContent", BUNDLE);
+    check("com.apple.WebKit.WebContent", "com.apple.macosbooter.WebKit.WebContent", BUNDLE);
     check(MACWS_DOCK_HELPER_SERVICE_ORIG, MACWS_DOCK_HELPER_SERVICE_NEW, BUNDLE);
-    check("com.apple.WebKit.Networking", "com.apple.WebKit.Networking", BUNDLE);
+    check("com.apple.WebKit.Networking", "com.apple.macosbooter.WebKit.Networking", BUNDLE);
     assert(dock == 1 && tracked == 2);
     printf("constructors=2 tracked=%d\n", tracked);
     return 0;

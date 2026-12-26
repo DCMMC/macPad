@@ -7,6 +7,7 @@ import os
 import plistlib
 import secrets
 import stat
+import sys
 
 from macws_verify_code_signature import verify_stream
 from . import bundle
@@ -14,11 +15,40 @@ from .archive import MAX_CHOICES, ZipChoices, bundles, extract
 from .components import directory
 from .inspection import visit_component_images
 from .license import PackageReview, ReviewRequired
-from .maintenance import LIBRARY, STALE, check_library, library, publish
+from .maintenance import LIBRARY, STALE, check_library, library, publish, refresh_fingerprint
 
 
 COMPONENT_BYTES = 64 << 20
 USER_FOLDERS = ("Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures")
+def _live_admission_root(root):
+    """True only for the device rootfs, including /var -> /private/var."""
+    resolved = Path(root).resolve()
+    live = {Path("/").resolve(), Path("/var/mnt/rootfs").resolve(),
+            Path("/private/var/mnt/rootfs")}
+    return resolved in live
+
+
+def _admit_published_bundle(root, path):
+    """Re-sign and trustcache a published user bundle on the live device.
+
+    Temporary test roots never talk to autosignd. Admission mutates Mach-O
+    signatures, so the install receipt is rewritten afterwards.
+    Runtime-confirmed on 2026-12-26: Path("/var/mnt/rootfs").resolve() is
+    /private/var/mnt/rootfs, so a literal /var comparison skipped admission
+    after a successful Hex Fiend publication.
+    """
+    if not _live_admission_root(root):
+        return
+    try:
+        helper_dir = str(Path(__file__).resolve().parents[1])
+        if helper_dir not in sys.path:
+            sys.path.insert(0, helper_dir)
+        from macws_user_app_admit import admit
+        if admit(path):
+            refresh_fingerprint(root, path)
+    except (OSError, RuntimeError, ValueError, ImportError) as error:
+        # Publication already succeeded. The next launch retries admission.
+        print("USER-APP-ADMISSION deferred: " + str(error), file=sys.stderr)
 
 
 def _initialize_user_folders(home):
@@ -188,4 +218,5 @@ def install(source: Path, root: Path, *, reader=None, selected=None, preview=Fal
                     skipped = _initialize_user_folders(home)
                     if skipped:
                         result["unavailableFolders"] = skipped
+                    _admit_published_bundle(root, result["path"])
             return result

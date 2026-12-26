@@ -334,14 +334,16 @@ Application-specific memory:
   and [the htop dependency failure](https://github.com/DCMMC/MacWSBootingGuide/blob/cb2db2f34f57d2e87d319a64a3182f58e4cae433/docs/evidence/autosignd-dependency-closure-20260906.md).
   Those observations cover specific installations and launches.
 - Control Center imports use `macws_install_app.py` as UID 501. The importer
-  preserves original signatures and does not invoke the workspace signing
-  tools. It checks the selected main executable and performs bounded code-page
-  checks on auxiliary components. Keep whole-bundle scans off ordinary launches.
-  Report incomplete coverage separately. Only restore an auxiliary executable's
-  missing owner execute bit in staging for a DOS ZIP member without Unix modes,
-  after positive native image and code-page checks. Preserve explicit modes.
-  Keep the traversal order stable across update preview and confirmation. See
-  `docs/evidence/macpad-import-integrity-20261215.md`.
+  still extracts and publishes the vendor tree first, then asks `autosignd`
+  to admit every Mach-O in the published bundle and refreshes the install
+  receipt. It checks the selected main executable and performs bounded code-page
+  checks on auxiliary components. First launch repeats that admission if the
+  main image is still untrusted. Keep whole-bundle scans off ordinary launches
+  of already-admitted apps. Report incomplete coverage separately. Only restore
+  an auxiliary executable's missing owner execute bit in staging for a DOS ZIP
+  member without Unix modes, after positive native image and code-page checks.
+  Preserve explicit modes. Keep the traversal order stable across update preview
+  and confirmation. See `docs/evidence/macpad-import-integrity-20261215.md`.
 - In the AMFI message `unsuitable CT policy 0x20`, the value `0x20` (decimal
   32) identifies the Developer ID policy in [Apple's CoreTrust header](https://github.com/apple-oss-distributions/xnu/blob/xnu-8792.81.2/EXTERNAL_HEADERS/coretrust/CTEvaluate.h#L182).
   Code-page integrity alone cannot establish OS admission. The two Sublime
@@ -394,6 +396,14 @@ Application-specific memory:
   experiment is absent from production. Keep launchd error 3 separate from
   159 and count kernel and launchd records independently. The Control Center
   message compares one completed report and never asserts a policy cause.
+- [M1 admission and Safari pages, December 26](docs/evidence/macpad-user-app-admission-safari-20261226.md).
+  After publication, autosignd re-signed those same vendor Hex Fiend and
+  Sublime Text 4200 copies and added the new CDHashes. Both then reached
+  real windows, including a later relaunch of the already admitted images.
+  Ventura Safari on the same desktop showed the example.com and apple.com
+  page bodies after the private Safe Browsing service stayed on the Ventura
+  message set. Keep that result limited to these two apps and these two
+  pages.
 
 - [Native WebKit callsite trace](docs/evidence/macpad-webkit-callsite-20261217.md),
   December 16–17. The installed macOS WebKit UUID is
@@ -425,7 +435,9 @@ Application-specific memory:
   named application service lookup error 3, HTML import Cocoa 4099 and
   explicit WebKit service denials. Keep those outcomes separate. A desktop
   Mac passed all four. Safari in the mobile session remained blank with
-  offline content, example.com and apple.com.
+  offline content, example.com and apple.com. Later on December 26 the
+  same M1 Safari showed local HTML, example.com and apple.com bodies; see
+  `docs/evidence/macpad-user-app-admission-safari-20261226.md`.
 
 **Shared compatibility checks (M1, 2026-12-15)**
 
@@ -511,6 +523,8 @@ Application-specific memory:
   their own launch profiles. Keep Steam IPC dispatch outside the GUI queue.
 - On iPad13,6 / 20D67, Hex Fiend 2.18.1 failed exec policy. Archive extraction,
   code-page consistency, OS admission and usable UI require separate evidence.
+  After the December 26 admission path, the same vendor copy reached a real
+  window; see `docs/evidence/macpad-user-app-admission-safari-20261226.md`.
   A panel-only launch may enter the full workspace only from the exact
   AppKit metrics generation.
   Do not count zero IDs or transient windows. On stop, check the owner PID

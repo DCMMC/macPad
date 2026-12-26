@@ -288,7 +288,30 @@ static inline const char *MacWSDesktopServiceName(const char *name, const char *
     // already owns the real process identity; only the scene workspace needs
     // to cross into Ventura UIKitSystem.
     const MacWSServiceRoute *route = MacWSDesktopRoute(name);
-    return route ? route->listener : name;
+    if (route) return route->listener;
+    // Application-scoped WebKit/Safari helpers cannot activate the copied
+    // macOS XPC bundles in this launchd domain. Keep the original per-instance
+    // protocol and remap only the service identifier to the registered proxy.
+    if (!strcmp(name, "com.apple.WebKit.WebContent"))
+        return "com.apple.macosbooter.WebKit.WebContent";
+    if (!strcmp(name, "com.apple.WebKit.Networking"))
+        return "com.apple.macosbooter.WebKit.Networking";
+    if (!strcmp(name, "com.apple.WebKit.GPU"))
+        return "com.apple.macosbooter.WebKit.GPU";
+    if (!strcmp(name, "com.apple.Safari.SandboxBroker"))
+        return "com.apple.macosbooter.Safari.SandboxBroker";
+    // Ventura SafariSafeBrowsing UUID 6A89EF01-C784-3B39-B585-04E41A143B84
+    // creates its listener at Service::main+0x40 with
+    // xpc_connection_create_mach_service("com.apple.Safari.SafeBrowsing.Service",
+    // main queue, LISTENER). LookupContext::ensureConnection uses the same
+    // public name. Runtime on iPadOS 16.3.1: that lookup reached the iPadOS
+    // user/501 service, whose message 8 is ClientInUse and does not reply,
+    // while Ventura message 8 is GetSafeBrowsingEnabledState. Keep the stock
+    // Ventura service and its clients on a private bootstrap name; leave the
+    // iPadOS service and its public name untouched.
+    if (!strcmp(name, "com.apple.Safari.SafeBrowsing.Service"))
+        return "com.apple.macosbooter.Safari.SafeBrowsing.Service";
+    return name;
 }
 
 #endif

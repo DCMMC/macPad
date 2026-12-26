@@ -251,6 +251,29 @@ def _match(parent, name, token, slot, *, check_bytes=True):
     return row
 
 
+def refresh_fingerprint(root, path):
+    """Rewrite the receipt after privileged admission mutates signed images."""
+    if not valid_path(path) or not path.startswith(LIBRARY):
+        raise ValueError(STALE)
+    name = path[len(LIBRARY):]
+    with directory(root, "Users", "mobile") as home, directory(home, "Applications") as apps:
+        with directory(apps, name) as app:
+            token = _identity(app)
+        with _store(home) as store, directory(store, token) as slot:
+            row = _match(apps, name, token, slot, check_bytes=False)
+            with directory(apps, name) as app:
+                row["sha256"] = _fingerprint(app, row)
+            data = json.dumps(row, ensure_ascii=False).encode("utf-8")
+            if len(data) > _MAX_RECEIPT:
+                raise ValueError(STALE)
+            fd = os.open(RECEIPT, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, dir_fd=slot)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(fd)
+            return token
+
+
 def receipt_for(root, path):
     """A UI hint only. An explicit mutation rechecks the bytes under lock."""
     if not valid_path(path) or not path.startswith(LIBRARY):

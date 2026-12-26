@@ -100,6 +100,7 @@ CSNAMEDDATAD_PLIST="$GUI_LAUNCHD_DIR/com.macwsguide.csnameddatad.plist"
 CORESERVICESD_PLIST="$GUI_LAUNCHD_DIR/com.macwsguide.coreservicesd.plist"
 AUTHD_PLIST="$GUI_LAUNCHD_DIR/com.macwsguide.authd.plist"
 DESKTOP_SERVICES_HELPER_PLIST="$GUI_LAUNCHD_DIR/com.macwsguide.desktopserviceshelper.plist"
+SAFARI_SAFEBROWSING_PLIST="$GUI_LAUNCHD_DIR/com.macwsguide.safari-safebrowsing.plist"
 FINDER_DESKTOP_PLIST="$GUI_LAUNCHD_DIR/com.macwsguide.finder-desktop.plist"
 DOCK_PLIST="$GUI_LAUNCHD_DIR/com.macwsguide.dock.plist"
 SYSTEMUI_PLIST="$GUI_LAUNCHD_DIR/com.macwsguide.systemuiserver.plist"
@@ -137,6 +138,7 @@ CSNAMEDDATAD_LABEL=com.macwsguide.csnameddatad
 CORESERVICESD_LABEL=com.macwsguide.coreservicesd
 AUTHD_LABEL=com.macwsguide.authd
 DESKTOP_SERVICES_HELPER_LABEL=com.macwsguide.desktopserviceshelper
+SAFARI_SAFEBROWSING_LABEL=com.macwsguide.safari-safebrowsing
 FINDER_DESKTOP_LABEL=com.macwsguide.finder-desktop
 DOCK_LABEL=com.macwsguide.dock
 SYSTEMUI_LABEL=com.macwsguide.systemuiserver
@@ -245,6 +247,7 @@ CSNAMEDDATAD_BIN=/System/Library/Frameworks/CoreServices.framework/Versions/A/Fr
 CORESERVICESD_BIN=/System/Library/CoreServices/coreservicesd
 AUTHD_BIN=/System/Library/Frameworks/Security.framework/Versions/A/XPCServices/authd.xpc/Contents/MacOS/authd
 DESKTOP_SERVICES_HELPER_BIN=/System/Library/PrivateFrameworks/DesktopServicesPriv.framework/Versions/A/Resources/DesktopServicesHelper
+SAFARI_SAFEBROWSING_BIN=/System/Library/PrivateFrameworks/SafariSafeBrowsing.framework/Versions/A/com.apple.Safari.SafeBrowsing.Service
 CSNAMEDDATA_PROXY=/var/jb/usr/macOS/Frameworks/HIServices.framework/Versions/A/XPCServices/HIServicesProxy.xpc/HIServicesProxy
 DOCK_HELPER_PROXY=/var/jb/usr/macOS/Frameworks/Dock.framework/Versions/A/XPCServices/DockHelperProxy.xpc/DockHelperProxy
 QUICKLOOK_UI_PROXY=/var/jb/usr/macOS/Frameworks/QuickLookUI.framework/Versions/A/XPCServices/QuickLookUIServiceProxy.xpc/QuickLookUIServiceProxy
@@ -777,6 +780,8 @@ stop_ws_dependents() {
     launchctl remove "$INTEROP_LABEL" 2>/dev/null
     launchctl unload "$DESKTOP_SERVICES_HELPER_PLIST" 2>/dev/null
     launchctl remove "$DESKTOP_SERVICES_HELPER_LABEL" 2>/dev/null
+    launchctl unload "$SAFARI_SAFEBROWSING_PLIST" 2>/dev/null
+    launchctl remove "$SAFARI_SAFEBROWSING_LABEL" 2>/dev/null
     launchctl unload "$AUTHD_PLIST" 2>/dev/null
     launchctl remove "$AUTHD_LABEL" 2>/dev/null
     # This file is an output witness from the current interopd generation, not
@@ -2807,6 +2812,39 @@ PLIST
 </plist>
 PLIST
 
+    # Ventura Safari waits for GetSafeBrowsingEnabledState before it sends a
+    # remote navigation decision. The public Mach name is owned by the iPadOS
+    # Safe Browsing service, whose message numbers do not match Ventura.
+    # Publish the stock Ventura service on the private name selected by
+    # libmachook. The original protocol and message numbers stay unchanged.
+    cat > "$SAFARI_SAFEBROWSING_PLIST" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>${SAFARI_SAFEBROWSING_LABEL}</string>
+    <key>POSIXSpawnType</key><string>Adaptive</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>${CHROOTEXEC}</string><string>0</string><string>0</string>
+        <string>${ROOTFS}</string><string>${SAFARI_SAFEBROWSING_BIN}</string>
+    </array>
+    <key>MachServices</key>
+    <dict><key>com.apple.macosbooter.Safari.SafeBrowsing.Service</key><true/></dict>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key><string>/var/root</string>
+        <key>TMPDIR</key><string>/tmp</string>
+    </dict>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key><integer>3</integer>
+    <key>StandardOutPath</key><string>${LOGDIR}/safari-safebrowsing.log</string>
+    <key>StandardErrorPath</key><string>${LOGDIR}/safari-safebrowsing.log</string>
+</dict>
+</plist>
+PLIST
+
     # A macOS Aqua login session normally launches Finder, Dock,
     # SystemUIServer and ControlCenter as per-user LaunchAgents.  The chroot
     # deliberately has no loginwindow domain, so map the stock Ventura agents'
@@ -3744,7 +3782,8 @@ publish_desktop_operation_services() {
     }
     chown root:wheel "$CSNAMEDDATA_PROXY" || return 1
     chmod 4755 "$CSNAMEDDATA_PROXY" || return 1
-    for plist in "$AUTHD_PLIST" "$DESKTOP_SERVICES_HELPER_PLIST"; do
+    for plist in "$AUTHD_PLIST" "$DESKTOP_SERVICES_HELPER_PLIST" \
+                 "$SAFARI_SAFEBROWSING_PLIST"; do
         if [ ! -f "$plist" ]; then
             log "ERROR: required macOS desktop-operation job is missing: $plist"
             return 1
@@ -3758,9 +3797,14 @@ publish_desktop_operation_services() {
         log "ERROR: DesktopServicesHelper launch target is missing: $DESKTOP_SERVICES_HELPER_BIN"
         return 1
     }
+    [ -x "$ROOTFS$SAFARI_SAFEBROWSING_BIN" ] || {
+        log "ERROR: Ventura Safe Browsing launch target is missing: $SAFARI_SAFEBROWSING_BIN"
+        return 1
+    }
     for plist_label in \
         "$AUTHD_PLIST:$AUTHD_LABEL" \
-        "$DESKTOP_SERVICES_HELPER_PLIST:$DESKTOP_SERVICES_HELPER_LABEL"; do
+        "$DESKTOP_SERVICES_HELPER_PLIST:$DESKTOP_SERVICES_HELPER_LABEL" \
+        "$SAFARI_SAFEBROWSING_PLIST:$SAFARI_SAFEBROWSING_LABEL"; do
         plist=${plist_label%%:*}
         label=${plist_label#*:}
         launchctl list "$label" >/dev/null 2>&1 || launchctl load "$plist" || return 1
@@ -3794,7 +3838,29 @@ publish_desktop_operation_services() {
         tail -n 30 "$LOGDIR/authd.log" 2>/dev/null || true
         return 1
     }
-    log "Private Ventura authd and DesktopServicesHelper contracts ready."
+    local safebrowsing_pid="" safebrowsing_waited=0
+    while [ "$safebrowsing_waited" -lt 10 ]; do
+        safebrowsing_pid=$(launchd_job_pid "$SAFARI_SAFEBROWSING_LABEL")
+        case "$safebrowsing_pid" in
+            ''|'-'|*[!0-9]*) ;;
+            *) kill -0 "$safebrowsing_pid" 2>/dev/null && break ;;
+        esac
+        sleep 1
+        safebrowsing_waited=$((safebrowsing_waited + 1))
+    done
+    case "$safebrowsing_pid" in
+        ''|'-'|*[!0-9]*)
+            log "ERROR: Ventura Safe Browsing service did not publish a live process."
+            tail -n 30 "$LOGDIR/safari-safebrowsing.log" 2>/dev/null || true
+            return 1
+            ;;
+    esac
+    kill -0 "$safebrowsing_pid" 2>/dev/null || {
+        log "ERROR: Ventura Safe Browsing service exited during startup."
+        tail -n 30 "$LOGDIR/safari-safebrowsing.log" 2>/dev/null || true
+        return 1
+    }
+    log "Private Ventura authd, DesktopServicesHelper and Safe Browsing contracts ready."
 }
 
 run_defaults_utility() {
